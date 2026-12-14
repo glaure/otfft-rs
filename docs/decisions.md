@@ -266,3 +266,20 @@ D19: the AVX2 stages of Dif16
     1.52x the AVX2 `Dif8` time at every length. A guess, not tested: AVX2 has 16 `ymm` registers,
     fewer than the 16-point butterfly needs, so it spills (as in D13).
 *   **Limit:** the `Dit` classes, SSE2 and NEON are open. One CPU measured.
+
+
+D20: the first stage (s = 1) of Dif4 and Dif8 in AVX2
+-----------------------------------------------------
+*   **What:** with `s = 1` one `__m256d` holds the butterflies `p` and `p + 1`: each lane has its own
+    twiddle factor, and `_mm256_permute2f128_pd` sorts the lanes into the outputs of `p` and of
+    `p + 1`. `avx2::radix4_first` (from n = 8) and a branch of `avx2::radix8_stage` (from n = 16,
+    so that there are two butterflies). Same operations as the scalar stage, no FMA: the result
+    stays equal bit for bit (D17, tested).
+*   **Why:** the C++ kernels vectorise this stage (`fwdcore<N,1>`); D17 and D18 had left it scalar.
+*   **Measured (B13):** `Dif4` 0.22 to 0.47 of the earlier time up to N = 2^18; `Dif8` 0.66 to
+    0.98 up to 2^18, and 1.05 to 1.08 from 2^19.
+*   **Rejected:** a size limit that keeps the scalar stage for large `N` in `Dif8` (a threshold from
+    one CPU; the choice per length is README step 8).
+*   **Limit:** `Dif16` and the radix-2 stage keep a scalar first stage. `Kernel::default_for` is
+    still `Dif8`, although B13 has `Dif4` faster at most lengths: the default changes only after
+    a run that measures both together. One CPU measured.

@@ -407,3 +407,39 @@ B12: AVX2 `Dif16` next to scalar `Dif16` and AVX2 `Dif8`
 0.85 at N = 64 and 0.78 at 2^20; at N = 16 and 32 there is no difference (N = 16 is one stage of
 stride 1, which is scalar). It gains less than `Dif8` does (B11) and takes 1.19x to 1.52x the
 AVX2 `Dif8` time at every length. Nothing here says what the order is on another CPU.
+
+
+B13: the first stage (`s = 1`) of `Dif4` and `Dif8` in AVX2
+-----------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0, rustfft 6.4.1). Load
+    average below 1.4 (single passes, so noise of about 5% applies, B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'otfft-rs-(Dif4|Dif8)-Avx2'`, run
+    before and after the change, in place, no scaling, no copy, median of criterion's estimate.
+    "before" is the scalar first stage, "after" the AVX2 one; the other stages are the same.
+
+| N         | Dif4 before | Dif4 after | after / before | Dif8 before | Dif8 after | after / before |
+|----------:|------------:|-----------:|---------------:|------------:|-----------:|---------------:|
+| 16        | 140 ns      | 32 ns      | 0.23 | 74 ns     | 59 ns     | 0.80 |
+| 32        | 258 ns      | 78 ns      | 0.30 | 112 ns    | 77 ns     | 0.68 |
+| 64        | 503 ns      | 112 ns     | 0.22 | 231 ns    | 165 ns    | 0.72 |
+| 256       | 1.93 µs     | 441 ns     | 0.23 | 926 ns    | 611 ns    | 0.66 |
+| 1024      | 8.13 µs     | 2.41 µs    | 0.30 | 4.33 µs   | 3.37 µs   | 0.78 |
+| 2048      | 17.18 µs    | 5.69 µs    | 0.33 | 8.75 µs   | 6.62 µs   | 0.76 |
+| 4096      | 32.97 µs    | 10.44 µs   | 0.32 | 20.35 µs  | 16.17 µs  | 0.79 |
+| 8192      | 72.16 µs    | 25.50 µs   | 0.35 | 44.19 µs  | 40.15 µs  | 0.91 |
+| 16384     | 147.72 µs   | 55.34 µs   | 0.37 | 96.33 µs  | 82.35 µs  | 0.85 |
+| 32768     | 301.60 µs   | 119.90 µs  | 0.40 | 229.87 µs | 195.73 µs | 0.85 |
+| 65536     | 598.33 µs   | 241.91 µs  | 0.40 | 455.85 µs | 430.67 µs | 0.94 |
+| 131072    | 1.35 ms     | 630.45 µs  | 0.47 | 940.77 µs | 860.21 µs | 0.91 |
+| 262144    | 2.74 ms     | 1.26 ms    | 0.46 | 2.05 ms   | 2.01 ms   | 0.98 |
+| 1048576   | 26.16 ms    | 22.19 ms   | 0.85 | 19.33 ms  | 20.86 ms  | 1.08 |
+
+**Reading:** the AVX2 `Dif4` takes 0.22 to 0.47 of its earlier time up to N = 2^18 and 0.85 at
+2^20, and is now faster than the AVX2 `Dif8` at most lengths up to 2^18. The AVX2 `Dif8` takes
+0.66 to 0.98 of its earlier time up to 2^18 and is **slower** from 2^19: a second harness (best
+of 15, input copied before each transform, not in the repository) gave 1.05 to 1.07 at 2^19 to
+2^22, and 1.08 at 2^20 above. It confirmed the `Dif4` gain at N = 16, 1024 and 65536, with finite
+and with NaN data (the benchmark transforms in place without scaling, so its data overflows). Why
+the scalar radix-4 first stage was so slow is not known, nor the cause of the loss at large `N`.
+Writing all outputs of one butterfly before those of the next, as the C++ kernel does, was
+slower still and is not kept. One CPU only.

@@ -195,7 +195,7 @@ impl Kernel {
 
     /// Whether the class has stages in AVX2 form: the `Dif` classes, whose radix-4, radix-8 and
     /// radix-16 stages with a stride of 2 or more are vectorised (D17, D18, D19), and the first
-    /// stage (stride 1) of `Dif8`. The `Dit` classes are scalar so far.
+    /// stage (stride 1) of `Dif4` and `Dif8` (D20). The `Dit` classes are scalar so far.
     pub fn has_avx2(self) -> bool {
         matches!(self, Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16)
     }
@@ -728,9 +728,15 @@ impl ComplexFft {
     /// `radix4_stage` in the instruction set of the plan, when it has a form for this stride.
     fn radix4_stage_isa(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
         #[cfg(target_arch = "x86_64")]
-        if self.isa == Isa::Avx2 && s >= 2 {
+        if self.isa == Isa::Avx2 {
             // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix4_stage(src, dst, &self.twiddle, n, s, inverse) };
+            return unsafe {
+                if s == 1 {
+                    avx2::radix4_first(src, dst, &self.twiddle, inverse)
+                } else {
+                    avx2::radix4_stage(src, dst, &self.twiddle, n, s, inverse)
+                }
+            };
         }
         self.radix4_stage(src, dst, n, s, inverse);
     }
