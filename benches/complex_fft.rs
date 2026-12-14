@@ -56,5 +56,31 @@ fn bench(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench);
+/// The same transform with a scale, for the classes at the best instruction set of this CPU.
+/// The unitary scale keeps the values bounded when the transform is repeated in place; with 1/N
+/// they would sink into the subnormal numbers, which are slow.
+fn bench_unitary(c: &mut Criterion) {
+    let mut group = c.benchmark_group("complex_fwd_unitary");
+    for log2n in [4, 5, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20] {
+        let n = 1usize << log2n;
+        group.throughput(Throughput::Elements(n as u64));
+        let data = input(n);
+        for &kernel in Kernel::ALL {
+            let fft = ComplexFft::with_kernel(n, kernel).unwrap();
+            let mut x: Vec<_> =
+                data.iter().map(|&(re, im)| otfft_rs::Complex::new(re, im)).collect();
+            let mut scratch = vec![otfft_rs::Complex::default(); fft.scratch_len()];
+            let name = format!("otfft-rs-{kernel:?}");
+            group.bench_with_input(BenchmarkId::new(name, n), &n, |b, _| {
+                b.iter(|| {
+                    fft.process(black_box(&mut x), &mut scratch, Direction::Forward, Scale::Unitary)
+                        .unwrap()
+                })
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench, bench_unitary);
 criterion_main!(benches);

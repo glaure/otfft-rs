@@ -29,7 +29,10 @@ Rules
     | `invn_alloc`    | inverse   | 1/N       |
 
     `process(x, scratch, Direction, Scale)` takes the direction and the scale as arguments; the
-    methods above are shortcuts for it. (`the_scales_are_those_of_the_cpp_library`)
+    methods above are shortcuts for it. The last stage of the transform applies the scale (D21);
+    the result has the bits of the unscaled one times the factor, for every class, instruction
+    set and both directions, lengths 1 to 2^11. (`the_scales_are_those_of_the_cpp_library`,
+    `a_scaled_transform_has_the_bits_of_the_unscaled_one_times_the_factor`)
 *   **CFFT-6** `[done]` A pure tone with `f` cycles over the length gives a spectrum with the value 1
     in bin `f` and 0 elsewhere after `fwd`. (`a_pure_tone_lands_in_one_bin`)
 *   **CFFT-7** `[done]` A plan holds only read-only data (the twiddle factors), is `Send + Sync` and

@@ -48,11 +48,12 @@ inputs.
    `Dif16` (D17, D18, D19, B10 to B12; from N = 256 to 2^18 they are 1.6x to 2x, `Dif4` and `Dif8`, and 1.5x
    to 1.6x, `Dif16`, as fast as their scalar forms). Since then the first stage (`s = 1`) of `Dif4`
    and `Dif8` is vectorised (D20, B13: `Dif4` 2x to 4x faster up to N = 2^18; `Dif8` up to 1.5x faster
-   there and 5% to 8% slower from 2^19).
+   there and 5% to 8% slower from 2^19), and the last stage applies the scale (D21, B14).
    Next, in this order (after a review of the C++ library on 2026-12-14):
-   1. Done: the first stage (`s = 1`) of `Dif8` and `Dif4` in AVX2, two values of `p` at once, as the C++
-      kernels do. The result stays equal to the scalar one bit for bit.
-   2. Scaling inside the last stage instead of a separate pass (C++ `scalepz2` in its end stages).
+   1. Done: the first stage (`s = 1`) of `Dif8` and `Dif4` in AVX2, two values of `p` at once, as the
+      C++ kernels do. The result stays equal to the scalar one bit for bit.
+   2. Done: scaling inside the last stage instead of a separate pass (C++ `scalepz2` in its end
+      stages).
    3. Compare with the C++ library on the same machine: `cargo bench --features fftw --bench vs_fftw`
       follows the method of the C++ benchmark. So far the two were only timed with different programs.
    4. Decide on FMA (C++ D21). It gives up the equality with the scalar result bit for bit (D17).

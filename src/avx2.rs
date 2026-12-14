@@ -153,7 +153,14 @@ pub(crate) unsafe fn radix4_first(
 /// # Safety
 /// The CPU must support AVX2.
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix4_last(src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool) {
+pub(crate) unsafe fn radix4_last<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    let kv = _mm256_set1_pd(k);
     assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 4 * s && dst.len() >= 4 * s);
     let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
     for q in (0..s).step_by(2) {
@@ -166,8 +173,8 @@ pub(crate) unsafe fn radix4_last(src: &[Complex], dst: &mut [Complex], s: usize,
                 load(sp.add(q + 3 * s)),
                 inverse,
             );
-            for (k, v) in o.into_iter().enumerate() {
-                store(dp.add(q + k * s), v);
+            for (j, v) in o.into_iter().enumerate() {
+                store(dp.add(q + j * s), scale_if::<SCALE>(v, kv));
             }
         }
     }
@@ -178,6 +185,13 @@ pub(crate) unsafe fn radix4_last(src: &[Complex], dst: &mut [Complex], s: usize,
 #[target_feature(enable = "avx2")]
 fn scale(z: __m256d, k: __m256d) -> __m256d {
     _mm256_mul_pd(z, k)
+}
+
+/// `scale` in a stage that scales its outputs, `z` itself otherwise.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn scale_if<const SCALE: bool>(z: __m256d, k: __m256d) -> __m256d {
+    if SCALE { scale(z, k) } else { z }
 }
 
 /// The twiddle factors of two neighbouring butterflies, `w0` in the low lane and `w1` in the
@@ -198,14 +212,16 @@ fn twiddle_pair(w0: Complex, w1: Complex, inverse: bool) -> (__m256d, __m256d) {
 /// # Safety
 /// The CPU must support AVX2.
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix8_stage(
+pub(crate) unsafe fn radix8_stage<const SCALE: bool>(
     src: &[Complex],
     dst: &mut [Complex],
     twiddle: &[Complex],
     n: usize,
     s: usize,
     inverse: bool,
+    k: f64,
 ) {
+    let kv = _mm256_set1_pd(k);
     const TILE: usize = 8;
     let total = twiddle.len(); // the length of the plan
     assert!(s.is_power_of_two() && n >= 8 && n * s == total && total >= 16);
@@ -247,28 +263,32 @@ pub(crate) unsafe fn radix8_stage(
             let even = dft4(a[0][u], a[1][u], a[2][u], a[3][u], inverse);
             let odd = dft4(b[0][u], b[1][u], b[2][u], b[3][u], inverse);
             let out = q + s * 8 * p;
-            for k in 0..4 {
+            for i in 0..4 {
                 if s == 1 {
                     // `p = t` and `q = 0`; `step` is 1. `span` is even, so `t + 1 < span`.
                     let tw = |rr: usize| twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse);
-                    let ((ar, ai), (br, bi)) = (tw(2 * k), tw(2 * k + 1));
-                    let (e, o) = (mul(even[k], ar, ai), mul(odd[k], br, bi));
-                    // SAFETY: `8 * (t + 1) + 2 * k + 1 < 8 * span = total`.
+                    let ((ar, ai), (br, bi)) = (tw(2 * i), tw(2 * i + 1));
+                    let e = scale_if::<SCALE>(mul(even[i], ar, ai), kv);
+                    let o = scale_if::<SCALE>(mul(odd[i], br, bi), kv);
+                    // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span = total`.
                     unsafe {
-                        // low lanes: outputs `2k` and `2k + 1` of `t`; high lanes: of `t + 1`
-                        store(dp.add(8 * t + 2 * k), _mm256_permute2f128_pd::<0x20>(e, o));
-                        store(dp.add(8 * (t + 1) + 2 * k), _mm256_permute2f128_pd::<0x31>(e, o));
+                        // low lanes: outputs `2i` and `2i + 1` of `t`; high lanes: of `t + 1`
+                        store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(e, o));
+                        store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(e, o));
                     }
                     continue;
                 }
-                for (rr, v) in [(2 * k, even[k]), (2 * k + 1, odd[k])] {
+                for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
                     let w = twiddle[rr * p * step];
                     let w = if inverse { w.conj() } else { w };
                     // SAFETY: `out + s * rr + 1 < s * 8 * (p + 1) <= s * n = total`.
                     unsafe {
                         store(
                             dp.add(out + s * rr),
-                            mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                            scale_if::<SCALE>(
+                                mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                                kv,
+                            ),
                         )
                     };
                 }
@@ -298,14 +318,16 @@ fn dft8(u: [__m256d; 8], inverse: bool) -> [__m256d; 8] {
 /// # Safety
 /// The CPU must support AVX2.
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix16_stage(
+pub(crate) unsafe fn radix16_stage<const SCALE: bool>(
     src: &[Complex],
     dst: &mut [Complex],
     twiddle: &[Complex],
     n: usize,
     s: usize,
     inverse: bool,
+    k: f64,
 ) {
+    let kv = _mm256_set1_pd(k);
     const TILE: usize = 8;
     const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
     const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
@@ -356,15 +378,18 @@ pub(crate) unsafe fn radix16_stage(
             let even = dft8(std::array::from_fn(|j| a[j][u]), inverse);
             let odd = dft8(std::array::from_fn(|j| b[j][u]), inverse);
             let out = q + s * 16 * p;
-            for k in 0..8 {
-                for (rr, v) in [(2 * k, even[k]), (2 * k + 1, odd[k])] {
+            for i in 0..8 {
+                for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
                     let w = twiddle[rr * p * step];
                     let w = if inverse { w.conj() } else { w };
                     // SAFETY: `out + s * rr + 1 < s * 16 * (p + 1) <= s * n = total`.
                     unsafe {
                         store(
                             dp.add(out + s * rr),
-                            mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                            scale_if::<SCALE>(
+                                mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                                kv,
+                            ),
                         )
                     };
                 }
