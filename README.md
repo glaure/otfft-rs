@@ -46,11 +46,26 @@ inputs.
 4. [ ] SIMD: AVX2 and SSE2 with run-time selection (`std::arch`, `is_x86_feature_detected!`),
    scalar fallback; later NEON. Started: the `Isa` choice and the AVX2 stages of `Dif4`, `Dif8` and
    `Dif16` (D17, D18, D19, B10 to B12; from N = 256 to 2^18 they are 1.6x to 2x, `Dif4` and `Dif8`, and 1.5x
-   to 1.6x, `Dif16`, as fast as their scalar forms); the `Dit` classes and SSE2 are next.
+   to 1.6x, `Dif16`, as fast as their scalar forms).
+   Next, in this order (after a review of the C++ library on 2026-12-14):
+   1. The first stage (`s = 1`) of `Dif8` and `Dif4` in AVX2, two values of `p` at once, as the C++
+      kernels do. The result stays equal to the scalar one bit for bit.
+   2. Scaling inside the last stage instead of a separate pass (C++ `scalepz2` in its end stages).
+   3. Compare with the C++ library on the same machine: `cargo bench --features fftw --bench vs_fftw`
+      follows the method of the C++ benchmark. So far the two were only timed with different programs.
+   4. Decide on FMA (C++ D21). It gives up the equality with the scalar result bit for bit (D17).
+   5. The `Dit` classes in AVX2, then SSE2; later NEON.
+
+   Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),
+   and for large N the classes `TwoPhase` and `FourStep` (D43, D63).
 5. [ ] Real FFT and DCT-II (C++: `RealFFT`, `RealDCT`).
+   The C++ library has since made it much faster; start from its D44, D45, D50, D66, D67 and D71.
 6. [ ] Other lengths: mixed radix 3, 5, 7 and Bluestein for large prime factors (C++ roadmap R1.4,
    R1.5; keep the prime-length bug of issue #16 out: use `usize`/`u64` for index products).
+   Also from the C++ library: large prime factors go to Bluestein (D13), which pads to a smooth length
+   and makes the spectrum of its kernel once (D41, D42); AVX passes for radix 3, 5 and 7 (D28, D64).
 7. [ ] Threads (rayon, optional feature), thresholds at the measured break-even (C++ D17).
+   The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
 8. [ ] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times
    every kernel of step 3 per power-of-two length, checks each result against the direct sum or
    a reference kernel, prints a table, and writes a tuning file that the library can load to pick
