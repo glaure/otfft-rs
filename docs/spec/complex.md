@@ -57,7 +57,8 @@ Rules
     returns it. Every available instruction set gives the same bits as `Isa::Scalar` for every class
     and both directions, lengths 1 to 2^11, and the result of CFFT-2 and CFFT-3. Only the `Dif`
     classes (`Dif4`, `Dif8`, `Dif16`) have vectorised stages so far (D17, D18, D19); the `Dit`
-    classes run their scalar stages. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
+    classes run their scalar stages. The first stage (stride 1) of `Dif8` is vectorised too, that
+    of `Dif4` and `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`)
 *   **CFFT-11** `[gap]` Speed: scalar radix 8 in tiles, finished by one radix-4 or radix-2 stage
     (D9), 2.3x to 5.5x slower than RustFFT (`docs/benchmarks.md`, B3). That is the default class. Right: at least as fast as the C++ library at the
