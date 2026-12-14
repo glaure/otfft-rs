@@ -283,3 +283,22 @@ D20: the first stage (s = 1) of Dif4 and Dif8 in AVX2
 *   **Limit:** `Dif16` and the radix-2 stage keep a scalar first stage. `Kernel::default_for` is
     still `Dif8`, although B13 has `Dif4` faster at most lengths: the default changes only after
     a run that measures both together. One CPU measured.
+
+
+D21: the last stage applies the scale
+-------------------------------------
+*   **What:** `process` hands the factor to the transform, and whichever stage is last (by class
+    and length) multiplies its outputs by it, in the scalar and the AVX2 form. A stage that can
+    be last has a `const SCALE: bool` parameter, so a stage that does not scale has no
+    multiplication. The multiplication is applied to the finished outputs, as the separate pass
+    did, so the results are the same bit for bit (tested for every class and `Isa`). The scalar
+    stages with work arrays are `inline(never)`.
+*   **Why:** README step 4: the separate pass was a scalar loop over all of the data.
+*   **Measured (B14):** unitary transforms up to 27% faster; small for large `N`.
+*   **Rejected:** scaling the inputs of the last stage, as the C++ kernels do (`scalepz2`): for
+    1/sqrt(N) it rounds differently from the result so far. Inlined scalar stages: with two
+    forms of each in the dispatch, N = 16 and 32 were up to 33% slower (measured with a
+    harness outside the repository; that the size of the function was the reason is a guess that
+    `inline(never)` supports).
+*   **Limit:** `Dif4` at N = 32 is slower when scaled (B14). `Dif16` and the `Dit` classes are
+    tested but not measured. One CPU measured.

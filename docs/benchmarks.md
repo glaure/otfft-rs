@@ -443,3 +443,39 @@ and with NaN data (the benchmark transforms in place without scaling, so its dat
 the scalar radix-4 first stage was so slow is not known, nor the cause of the loss at large `N`.
 Writing all outputs of one butterfly before those of the next, as the C++ kernel does, was
 slower still and is not kept. One CPU only.
+
+
+B14: the scale applied in the last stage
+----------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0, rustfft 6.4.1). Load
+    average 1.1 to 2.1 during the runs (single passes, so noise of at least 5% applies).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot
+    'complex_fwd_unitary/otfft-rs-(Dif4|Dif8)/'` before and after the change (`Scale::Unitary`,
+    AVX2), and `'complex_fwd/otfft-rs-(Dif4|Dif8)-Avx2/'` after it (no scale; "before" is the
+    "after" column of B13). In place, median of criterion's estimate. "before" scales in a
+    separate scalar pass over the data.
+
+| N         | Dif4 before | Dif4 after | after / before | Dif8 before | Dif8 after | after / before | Dif4 unscaled | Dif8 unscaled |
+|----------:|------------:|-----------:|---------------:|------------:|-----------:|---------------:|--------------:|--------------:|
+| 16        | 41 ns       | 30 ns      | 0.73 | 68 ns     | 66 ns     | 0.98 | 0.80 | 0.93 |
+| 32        | 90 ns       | 102 ns     | 1.14 | 89 ns     | 79 ns     | 0.89 | 1.11 | 0.91 |
+| 64        | 128 ns      | 120 ns     | 0.93 | 199 ns    | 176 ns    | 0.88 | 1.02 | 0.99 |
+| 256       | 492 ns      | 427 ns     | 0.87 | 720 ns    | 599 ns    | 0.83 | 0.97 | 1.02 |
+| 1024      | 2.66 µs     | 2.35 µs    | 0.88 | 3.74 µs   | 3.54 µs   | 0.95 | 0.95 | 0.97 |
+| 2048      | 5.84 µs     | 5.74 µs    | 0.98 | 7.20 µs   | 6.58 µs   | 0.91 | 0.95 | 1.03 |
+| 4096      | 11.07 µs    | 9.99 µs    | 0.90 | 18.33 µs  | 15.93 µs  | 0.87 | 0.98 | 1.03 |
+| 8192      | 28.04 µs    | 28.00 µs   | 1.00 | 41.65 µs  | 43.11 µs  | 1.04 | 1.01 | 0.97 |
+| 16384     | 58.93 µs    | 56.53 µs   | 0.96 | 84.09 µs  | 84.91 µs  | 1.01 | 0.97 | 0.96 |
+| 32768     | 131.43 µs   | 124.27 µs  | 0.95 | 203.08 µs | 204.96 µs | 1.01 | 1.03 | 1.00 |
+| 65536     | 258.35 µs   | 237.73 µs  | 0.92 | 437.32 µs | 438.10 µs | 1.00 | 1.01 | 0.92 |
+| 131072    | 644.25 µs   | 620.03 µs  | 0.96 | 904.70 µs | 850.27 µs | 0.94 | 0.95 | 0.93 |
+| 262144    | 1.32 ms     | 1.24 ms    | 0.94 | 2.19 ms   | 1.97 ms   | 0.90 | 1.01 | 0.94 |
+| 1048576   | 22.70 ms    | 21.43 ms   | 0.94 | 23.02 ms  | 21.53 ms  | 0.94 | 1.00 | 0.95 |
+
+The last two columns are unscaled time after / before.
+
+**Reading:** a unitary transform takes 0.73 to 1.01 of the earlier time with `Dif4` and 0.83 to
+1.04 with `Dif8`, except `Dif4` at N = 32 (1.14; a second harness gave 1.05 to 1.13, cause not
+known). The gain is small where memory or the earlier stages dominate. A first version with the
+scalar stages inlined was 6% to 33% slower than before at N = 16 and 32, also unscaled; see D21.
+`Dif16` and the `Dit` classes were not measured. One CPU only.

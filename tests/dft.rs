@@ -306,3 +306,33 @@ fn an_unavailable_isa_is_refused_and_detect_is_available() {
     }
     assert_eq!(ComplexFft::new(64).unwrap().isa(), Isa::detect());
 }
+
+/// The scale is applied in the last stage of the transform: for every class and instruction set,
+/// both directions and lengths 1 to 2^11 (every kind of last stage), the scaled result has the
+/// bits of the unscaled one (checked against the direct sum above) times the factor.
+#[test]
+fn a_scaled_transform_has_the_bits_of_the_unscaled_one_times_the_factor() {
+    for &kernel in Kernel::ALL {
+        for &isa in Isa::ALL.iter().filter(|i| i.is_available()) {
+            for log_n in 0..=11 {
+                let n = 1usize << log_n;
+                let input = signal(n);
+                let fft = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();
+                let mut scratch = vec![Complex::default(); fft.scratch_len()];
+                for dir in [Direction::Forward, Direction::Inverse] {
+                    let mut run = |scale| {
+                        let mut x = input.clone();
+                        fft.process(&mut x, &mut scratch, dir, scale).unwrap();
+                        x
+                    };
+                    let unscaled = run(Scale::None);
+                    for (scale, k) in [(Scale::Length, 1.0 / n as f64), (Scale::Unitary, 1.0 / (n as f64).sqrt())] {
+                        let want: Vec<Complex> =
+                            unscaled.iter().map(|v| Complex::new(v.re * k, v.im * k)).collect();
+                        assert_eq!(run(scale), want, "{kernel:?} {isa:?} n={n} {dir:?} {scale:?}");
+                    }
+                }
+            }
+        }
+    }
+}

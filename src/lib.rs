@@ -210,6 +210,22 @@ impl Kernel {
     }
 }
 
+/// `v * k` in a stage that scales, `v` itself otherwise (no multiplication by 1).
+#[inline]
+fn scale_if<const SCALE: bool>(v: Complex, k: f64) -> Complex {
+    if SCALE { v.scale(k) } else { v }
+}
+
+/// Calls a stage that can be the last one, with `SCALE` set if there is a factor.
+macro_rules! scaled {
+    ($factor:expr, $plan:ident.$stage:ident($($arg:expr),*)) => {
+        match $factor {
+            Some(k) => $plan.$stage::<true>($($arg,)* k),
+            None => $plan.$stage::<false>($($arg,)* 1.0),
+        }
+    };
+}
+
 /// Plan of a complex in-place FFT of a power-of-two length. The plan holds only the twiddle
 /// factors, so it can be shared between threads; every call brings its own scratch buffer.
 #[derive(Clone, Debug)]
@@ -281,15 +297,12 @@ impl ComplexFft {
                 return Err(Error::WrongBufferLength { expected: self.n, got: buf.len() });
             }
         }
-        self.stockham(x, scratch, dir);
-        let k = match scale {
-            Scale::None => return Ok(()),
-            Scale::Length => 1.0 / self.n as f64,
-            Scale::Unitary => 1.0 / (self.n as f64).sqrt(),
+        let factor = match scale {
+            Scale::None => None,
+            Scale::Length => Some(1.0 / self.n as f64),
+            Scale::Unitary => Some(1.0 / (self.n as f64).sqrt()),
         };
-        for v in x.iter_mut() {
-            *v = v.scale(k);
-        }
+        self.stockham(x, scratch, dir, factor);
         Ok(())
     }
 
@@ -297,17 +310,20 @@ impl ComplexFft {
     /// length `n` with stride `s` into `r` of length `n/r` with stride `r*s`; the class (`Kernel`)
     /// sets the largest radix, and one smaller stage ends the run when `log2(N)` does not fit. The
     /// data moves between `x` and `y`, and no bit reversal is needed.
-    fn stockham(&self, x: &mut [Complex], y: &mut [Complex], dir: Direction) {
+    ///
+    /// `factor` is the scale: the last stage multiplies its outputs by it, so no separate pass
+    /// over the data is needed. For `n = 1` there is no stage and the factor is 1.
+    fn stockham(&self, x: &mut [Complex], y: &mut [Complex], dir: Direction, factor: Option<f64>) {
         let total = self.n;
         let inverse = dir == Direction::Inverse;
         if self.kernel == Kernel::Dit4 {
-            return self.stockham_dit4(x, y, inverse);
+            return self.stockham_dit4(x, y, inverse, factor);
         }
         if self.kernel == Kernel::Dit8 {
-            return self.stockham_dit8(x, y, inverse);
+            return self.stockham_dit8(x, y, inverse, factor);
         }
         if self.kernel == Kernel::Dit16 {
-            return self.stockham_dit16(x, y, inverse);
+            return self.stockham_dit16(x, y, inverse, factor);
         }
         let radix = self.kernel.radix();
         let mut n = total;
@@ -317,11 +333,11 @@ impl ComplexFft {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
             if n >= 16 && radix >= 16 {
-                self.radix16_stage_isa(src, dst, n, s, inverse);
+                scaled!(factor.filter(|_| n == 16), self.radix16_stage_isa(src, dst, n, s, inverse));
                 n /= 16;
                 s *= 16;
             } else if n >= 8 && radix >= 8 {
-                self.radix8_stage_isa(src, dst, n, s, inverse);
+                scaled!(factor.filter(|_| n == 8), self.radix8_stage_isa(src, dst, n, s, inverse));
                 n /= 8;
                 s *= 8;
             } else if n >= 8 {
@@ -329,16 +345,10 @@ impl ComplexFft {
                 n /= 4;
                 s *= 4;
             } else if n == 4 {
-                self.radix4_last_isa(src, dst, s, inverse);
+                scaled!(factor, self.radix4_last_isa(src, dst, s, inverse));
                 n = 1;
             } else {
-                // n == 2: the only twiddle factor is 1
-                for q in 0..s {
-                    let a = src[q];
-                    let b = src[q + s];
-                    dst[q] = a + b;
-                    dst[q + s] = a - b;
-                }
+                scaled!(factor, self.radix2(src, dst, s));
                 n = 1;
             }
             in_x = !in_x;
@@ -352,7 +362,7 @@ impl ComplexFft {
     /// stage with the same `n` and `s` (the DFT matrix is symmetric): the inputs of a butterfly are
     /// multiplied by the twiddle factors, then a 4-point DFT follows. The stages run in the reverse
     /// order of the DIF ones: from `n = 4` (or 2) with `s = N/n` up to `n = N` with `s = 1`.
-    fn stockham_dit4(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool) {
+    fn stockham_dit4(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
         if self.n == 1 {
             return;
         }
@@ -362,17 +372,11 @@ impl ComplexFft {
         while n <= self.n {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+            let k = factor.filter(|_| n == self.n);
             match n {
-                2 => {
-                    // the only twiddle factor is 1
-                    for q in 0..s {
-                        let (a, b) = (src[q], src[q + s]);
-                        dst[q] = a + b;
-                        dst[q + s] = a - b;
-                    }
-                }
-                4 => self.radix4_last(src, dst, s, inverse),
-                _ => self.dit4_stage(src, dst, n, s, inverse),
+                2 => scaled!(k, self.radix2(src, dst, s)),
+                4 => scaled!(k, self.radix4_last(src, dst, s, inverse)),
+                _ => scaled!(k, self.dit4_stage(src, dst, n, s, inverse)),
             }
             in_x = !in_x;
             n *= 4;
@@ -385,7 +389,8 @@ impl ComplexFft {
 
     /// One radix-4 DIT stage with twiddles: `src` to `dst`, current length `n` (at least 8),
     /// stride `s`. Input `4p + k` is multiplied by `w^(kp)`, output `p + k n/4` is the DFT.
-    fn dit4_stage(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    #[inline(never)]
+    fn dit4_stage<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         let m = n / 4;
         let step = self.n / n;
         for p in 0..m {
@@ -409,17 +414,17 @@ impl ComplexFft {
                 } else {
                     Complex::new(bmd.im, -bmd.re)
                 };
-                dst[q + s * p] = apc + bpd;
-                dst[q + s * (p + m)] = amc + jbmd;
-                dst[q + s * (p + 2 * m)] = apc - bpd;
-                dst[q + s * (p + 3 * m)] = amc - jbmd;
+                dst[q + s * p] = scale_if::<SCALE>(apc + bpd, k);
+                dst[q + s * (p + m)] = scale_if::<SCALE>(amc + jbmd, k);
+                dst[q + s * (p + 2 * m)] = scale_if::<SCALE>(apc - bpd, k);
+                dst[q + s * (p + 3 * m)] = scale_if::<SCALE>(amc - jbmd, k);
             }
         }
     }
 
     /// Stockham autosort, decimation in time, radix 8: the transpose of the `Dif8` stages, run
     /// from the shortest sub-transform (`n` = 2, 4 or 8, by `log2(N) % 3`) up to `n = N`.
-    fn stockham_dit8(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool) {
+    fn stockham_dit8(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
         if self.n == 1 {
             return;
         }
@@ -433,17 +438,11 @@ impl ComplexFft {
         while n <= self.n {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+            let k = factor.filter(|_| n == self.n);
             match n {
-                2 => {
-                    // the only twiddle factor is 1
-                    for q in 0..s {
-                        let (a, b) = (src[q], src[q + s]);
-                        dst[q] = a + b;
-                        dst[q + s] = a - b;
-                    }
-                }
-                4 => self.radix4_last(src, dst, s, inverse),
-                _ => self.dit8_stage(src, dst, n, s, inverse),
+                2 => scaled!(k, self.radix2(src, dst, s)),
+                4 => scaled!(k, self.radix4_last(src, dst, s, inverse)),
+                _ => scaled!(k, self.dit8_stage(src, dst, n, s, inverse)),
             }
             in_x = !in_x;
             n *= 8;
@@ -457,7 +456,8 @@ impl ComplexFft {
     /// One radix-8 DIT stage: `src` to `dst`, current length `n` (a multiple of 8), stride `s`.
     /// Input `8p + r` is multiplied by `w^(rp)`, output `p + k n/8` is the 8-point DFT. Not tiled
     /// (D15). For `n = 8` all twiddle factors are 1.
-    fn dit8_stage(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    #[inline(never)]
+    fn dit8_stage<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         let m = n / 8;
         let step = self.n / n;
         let r = std::f64::consts::FRAC_1_SQRT_2;
@@ -481,9 +481,9 @@ impl ComplexFft {
                 let d = [u[0] - u[4], u[1] - u[5], u[2] - u[6], u[3] - u[7]];
                 let b = [d[0], (d[1] + mj(d[1])).scale(r), mj(d[2]), (mj(d[3]) - d[3]).scale(r)];
                 let (even, odd) = (dft4(a), dft4(b));
-                for k in 0..4 {
-                    dst[q + s * (p + 2 * k * m)] = even[k];
-                    dst[q + s * (p + (2 * k + 1) * m)] = odd[k];
+                for j in 0..4 {
+                    dst[q + s * (p + 2 * j * m)] = scale_if::<SCALE>(even[j], k);
+                    dst[q + s * (p + (2 * j + 1) * m)] = scale_if::<SCALE>(odd[j], k);
                 }
             }
         }
@@ -491,7 +491,7 @@ impl ComplexFft {
 
     /// Stockham autosort, decimation in time, radix 16: the transpose of the `Dif16` stages, run
     /// from the shortest sub-transform (`n` = 2, 4, 8 or 16, by `log2(N) % 4`) up to `n = N`.
-    fn stockham_dit16(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool) {
+    fn stockham_dit16(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
         if self.n == 1 {
             return;
         }
@@ -506,18 +506,12 @@ impl ComplexFft {
         while n <= self.n {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+            let k = factor.filter(|_| n == self.n);
             match n {
-                2 => {
-                    // the only twiddle factor is 1
-                    for q in 0..s {
-                        let (a, b) = (src[q], src[q + s]);
-                        dst[q] = a + b;
-                        dst[q + s] = a - b;
-                    }
-                }
-                4 => self.radix4_last(src, dst, s, inverse),
-                8 => self.dit8_stage(src, dst, 8, s, inverse),
-                _ => self.dit16_stage(src, dst, n, s, inverse),
+                2 => scaled!(k, self.radix2(src, dst, s)),
+                4 => scaled!(k, self.radix4_last(src, dst, s, inverse)),
+                8 => scaled!(k, self.dit8_stage(src, dst, 8, s, inverse)),
+                _ => scaled!(k, self.dit16_stage(src, dst, n, s, inverse)),
             }
             in_x = !in_x;
             n *= 16;
@@ -531,7 +525,8 @@ impl ComplexFft {
     /// One radix-16 DIT stage: `src` to `dst`, current length `n` (a multiple of 16), stride `s`.
     /// Input `16p + r` is multiplied by `w^(rp)`, output `p + k n/16` is the 16-point DFT (two
     /// 8-point DFTs, as in `radix16_stage`). Not tiled (D16). For `n = 16` all twiddles are 1.
-    fn dit16_stage(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    #[inline(never)]
+    fn dit16_stage<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
         const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
         let m = n / 16;
@@ -582,9 +577,9 @@ impl ComplexFft {
                     }
                 });
                 let (even, odd) = (dft8(a), dft8(b));
-                for k in 0..8 {
-                    dst[q + s * (p + 2 * k * m)] = even[k];
-                    dst[q + s * (p + (2 * k + 1) * m)] = odd[k];
+                for j in 0..8 {
+                    dst[q + s * (p + 2 * j * m)] = scale_if::<SCALE>(even[j], k);
+                    dst[q + s * (p + (2 * j + 1) * m)] = scale_if::<SCALE>(odd[j], k);
                 }
             }
         }
@@ -595,7 +590,11 @@ impl ComplexFft {
     /// the even outputs, the differences times `exp(-+2 pi i j / 16)` give the odd ones. Tiles of
     /// `TILE` butterflies, as in `radix8_stage`: the sixteen input streams are `N/16` elements
     /// apart, so the stage reads a pair of streams at a time.
-    fn radix16_stage(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    // The scalar stages with work arrays are `inline(never)`: there are two forms of each, with
+    // and without the scale, and inlining them into the dispatch made short transforms slower
+    // (D21).
+    #[inline(never)]
+    fn radix16_stage<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         const TILE: usize = 8;
         const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
         const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
@@ -655,11 +654,11 @@ impl ComplexFft {
                 let even = dft8(std::array::from_fn(|j| a[j][u]));
                 let odd = dft8(std::array::from_fn(|j| b[j][u]));
                 let out = q + s * 16 * p;
-                for k in 0..8 {
-                    for (r, v) in [(2 * k, even[k]), (2 * k + 1, odd[k])] {
+                for i in 0..8 {
+                    for (r, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
                         let w = self.twiddle[r * p * step];
                         let w = if inverse { w.conj() } else { w };
-                        dst[out + s * r] = v * w;
+                        dst[out + s * r] = scale_if::<SCALE>(v * w, k);
                     }
                 }
             }
@@ -673,7 +672,8 @@ impl ComplexFft {
     /// The eight input streams are `N/8` elements apart, a power of two, so they fall in the same
     /// cache sets. The stage therefore works on tiles of `TILE` elements: it reads a pair of
     /// streams at a time, and finishes a cache line before it goes to the next stream.
-    fn radix8_stage(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    #[inline(never)]
+    fn radix8_stage<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         const TILE: usize = 8;
         let step = self.n / n;
         let span = self.n / 8; // distance of the input streams, and number of butterflies
@@ -714,11 +714,11 @@ impl ComplexFft {
                 let (even, odd) = (dft4([a[0][u], a[1][u], a[2][u], a[3][u]]),
                                    dft4([b[0][u], b[1][u], b[2][u], b[3][u]]));
                 let out = q + s * 8 * p;
-                for k in 0..4 {
-                    for (r, v) in [(2 * k, even[k]), (2 * k + 1, odd[k])] {
+                for i in 0..4 {
+                    for (r, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
                         let w = self.twiddle[r * p * step];
                         let w = if inverse { w.conj() } else { w };
-                        dst[out + s * r] = v * w;
+                        dst[out + s * r] = scale_if::<SCALE>(v * w, k);
                     }
                 }
             }
@@ -742,33 +742,43 @@ impl ComplexFft {
     }
 
     /// `radix8_stage` in the instruction set of the plan, when it has a form for this stride.
-    fn radix8_stage_isa(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    fn radix8_stage_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx2 && self.n >= 16 {
             // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix8_stage(src, dst, &self.twiddle, n, s, inverse) };
+            return unsafe { avx2::radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k) };
         }
-        self.radix8_stage(src, dst, n, s, inverse);
+        self.radix8_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 
     /// `radix16_stage` in the instruction set of the plan, when it has a form for this stride.
-    fn radix16_stage_isa(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
+    fn radix16_stage_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx2 && s >= 2 {
             // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix16_stage(src, dst, &self.twiddle, n, s, inverse) };
+            return unsafe { avx2::radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k) };
         }
-        self.radix16_stage(src, dst, n, s, inverse);
+        self.radix16_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 
     /// `radix4_last` in the instruction set of the plan.
-    fn radix4_last_isa(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool) {
+    fn radix4_last_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx2 && s >= 2 {
             // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix4_last(src, dst, s, inverse) };
+            return unsafe { avx2::radix4_last::<SCALE>(src, dst, s, inverse, k) };
         }
-        self.radix4_last(src, dst, s, inverse);
+        self.radix4_last::<SCALE>(src, dst, s, inverse, k);
+    }
+
+    /// A radix-2 stage with `n = 2`, where the only twiddle factor is 1: the last stage of a
+    /// `Dif` class or the first one of a `Dit` class, when `log2(N)` leaves a remainder of 1.
+    fn radix2<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, k: f64) {
+        for q in 0..s {
+            let (a, b) = (src[q], src[q + s]);
+            dst[q] = scale_if::<SCALE>(a + b, k);
+            dst[q + s] = scale_if::<SCALE>(a - b, k);
+        }
     }
 
     /// One radix-4 DIF stage of the Stockham FFT with twiddles: `src` to `dst`, current length
@@ -808,7 +818,7 @@ impl ComplexFft {
 
     /// The last stage when `log2(N)` leaves a remainder of 2: radix 4 with `n = 4`, so `p = 0` and
     /// all three twiddle factors are 1. `s = N/4` is the stride.
-    fn radix4_last(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool) {
+    fn radix4_last<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool, k: f64) {
         for q in 0..s {
             let a = src[q];
             let b = src[q + s];
@@ -824,10 +834,10 @@ impl ComplexFft {
             } else {
                 Complex::new(bmd.im, -bmd.re)
             };
-            dst[q] = apc + bpd;
-            dst[q + s] = amc + jbmd;
-            dst[q + 2 * s] = apc - bpd;
-            dst[q + 3 * s] = amc - jbmd;
+            dst[q] = scale_if::<SCALE>(apc + bpd, k);
+            dst[q + s] = scale_if::<SCALE>(amc + jbmd, k);
+            dst[q + 2 * s] = scale_if::<SCALE>(apc - bpd, k);
+            dst[q + 3 * s] = scale_if::<SCALE>(amc - jbmd, k);
         }
     }
 
