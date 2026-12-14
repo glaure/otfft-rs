@@ -108,6 +108,46 @@ pub(crate) unsafe fn radix4_stage(
     }
 }
 
+/// The AVX2 form of `ComplexFft::radix4_stage` for the first stage (`s = 1`), `n` a power of two
+/// and at least 8: the butterflies `p` and `p + 1` (`p` even) in one vector, as in
+/// `radix8_stage`. `twiddle` is the table of the plan (`n` entries, so the step is 1).
+///
+/// # Safety
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn radix4_first(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    inverse: bool,
+) {
+    let n = twiddle.len();
+    assert!(n >= 8 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
+    let m = n / 4; // even
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    for p in (0..m).step_by(2) {
+        let tw = |k: usize| twiddle_pair(twiddle[k * p], twiddle[k * (p + 1)], inverse);
+        let ((w1r, w1i), (w2r, w2i), (w3r, w3i)) = (tw(1), tw(2), tw(3));
+        // SAFETY: `p + 1 < m`, so the loads are below `4 * m = n` and the stores below
+        // `4 * (p + 2) <= n`, the asserted lengths.
+        unsafe {
+            let [o0, o1, o2, o3] = dft4(
+                load(sp.add(p)),
+                load(sp.add(p + m)),
+                load(sp.add(p + 2 * m)),
+                load(sp.add(p + 3 * m)),
+                inverse,
+            );
+            let (o1, o2, o3) = (mul(o1, w1r, w1i), mul(o2, w2r, w2i), mul(o3, w3r, w3i));
+            // low lanes: the outputs of `p`; high lanes: of `p + 1`
+            store(dp.add(4 * p), _mm256_permute2f128_pd::<0x20>(o0, o1));
+            store(dp.add(4 * p + 2), _mm256_permute2f128_pd::<0x20>(o2, o3));
+            store(dp.add(4 * p + 4), _mm256_permute2f128_pd::<0x31>(o0, o1));
+            store(dp.add(4 * p + 6), _mm256_permute2f128_pd::<0x31>(o2, o3));
+        }
+    }
+}
+
 /// The AVX2 form of `ComplexFft::radix4_last`: `s` a power of two and at least 2.
 ///
 /// # Safety
@@ -140,9 +180,20 @@ fn scale(z: __m256d, k: __m256d) -> __m256d {
     _mm256_mul_pd(z, k)
 }
 
-/// The AVX2 form of `ComplexFft::radix8_stage`: current length `n` (at least 8), stride `s`,
-/// with `s` a power of two and at least 2, so that two neighbouring butterflies `t` and `t + 1`
-/// (`t` even) share `p` and the twiddle factors. Same tiles as the scalar stage, in pairs.
+/// The twiddle factors of two neighbouring butterflies, `w0` in the low lane and `w1` in the
+/// high lane, as the real and imaginary parts that `mul` takes; conjugated for the inverse.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn twiddle_pair(w0: Complex, w1: Complex, inverse: bool) -> (__m256d, __m256d) {
+    let (w0, w1) = if inverse { (w0.conj(), w1.conj()) } else { (w0, w1) };
+    (_mm256_set_pd(w1.re, w1.re, w0.re, w0.re), _mm256_set_pd(w1.im, w1.im, w0.im, w0.im))
+}
+
+/// The AVX2 form of `ComplexFft::radix8_stage`: current length `n` (at least 8), stride `s`, a
+/// power of two. Same tiles as the scalar stage, in pairs of butterflies `t` and `t + 1` (`t`
+/// even). With `s >= 2` the two share `p`, the twiddle factors and neighbouring outputs. With
+/// `s = 1` (the first stage, `n` at least 16) they are `p = t` and `p = t + 1`: each lane has its
+/// own twiddle factor, and the two lanes go to outputs that are 8 elements apart.
 ///
 /// # Safety
 /// The CPU must support AVX2.
@@ -157,7 +208,7 @@ pub(crate) unsafe fn radix8_stage(
 ) {
     const TILE: usize = 8;
     let total = twiddle.len(); // the length of the plan
-    assert!(s >= 2 && s.is_power_of_two() && n >= 8 && n * s == total);
+    assert!(s.is_power_of_two() && n >= 8 && n * s == total && total >= 16);
     assert!(src.len() >= total && dst.len() >= total);
     let step = total / n;
     let span = total / 8; // distance of the input streams, and number of butterflies; even
@@ -197,6 +248,19 @@ pub(crate) unsafe fn radix8_stage(
             let odd = dft4(b[0][u], b[1][u], b[2][u], b[3][u], inverse);
             let out = q + s * 8 * p;
             for k in 0..4 {
+                if s == 1 {
+                    // `p = t` and `q = 0`; `step` is 1. `span` is even, so `t + 1 < span`.
+                    let tw = |rr: usize| twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse);
+                    let ((ar, ai), (br, bi)) = (tw(2 * k), tw(2 * k + 1));
+                    let (e, o) = (mul(even[k], ar, ai), mul(odd[k], br, bi));
+                    // SAFETY: `8 * (t + 1) + 2 * k + 1 < 8 * span = total`.
+                    unsafe {
+                        // low lanes: outputs `2k` and `2k + 1` of `t`; high lanes: of `t + 1`
+                        store(dp.add(8 * t + 2 * k), _mm256_permute2f128_pd::<0x20>(e, o));
+                        store(dp.add(8 * (t + 1) + 2 * k), _mm256_permute2f128_pd::<0x31>(e, o));
+                    }
+                    continue;
+                }
                 for (rr, v) in [(2 * k, even[k]), (2 * k + 1, odd[k])] {
                     let w = twiddle[rr * p * step];
                     let w = if inverse { w.conj() } else { w };
