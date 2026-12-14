@@ -375,3 +375,35 @@ B11: AVX2 `Dif8` next to scalar `Dif8` and AVX2 `Dif4`
 and 0.83 at 2^20, and 0.86 and 1.01 at N = 32 and 16, where the stride-1 first stage is a larger
 part of the work. It takes 0.50 to 0.77 of the AVX2 `Dif4` time at every length. Nothing here says
 what the order is on another CPU, or for SSE2.
+
+
+B12: AVX2 `Dif16` next to scalar `Dif16` and AVX2 `Dif8`
+--------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0, rustfft 6.4.1). Load
+    average below 1.3 at the start and in the run (a single pass, so noise of about 5% applies,
+    B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'otfft-rs-(Dif8|Dif16)'`, in place, no
+    scaling, no copy, median of criterion's estimate. `-Avx2` is `Isa::Avx2`, the others are
+    `Isa::Scalar`. No FMA (D17).
+
+| N         | Dif16     | Dif16-Avx2 | Dif8      | Dif8-Avx2 | Dif16-Avx2 / Dif16 | Dif16-Avx2 / Dif8-Avx2 |
+|----------:|----------:|-----------:|----------:|----------:|-------------------:|-----------------------:|
+| 16        | 96 ns     | 98 ns      | 73 ns     | 75 ns     | 1.02 | 1.30 |
+| 32        | 163 ns    | 162 ns     | 133 ns    | 110 ns    | 0.99 | 1.47 |
+| 64        | 318 ns    | 271 ns     | 337 ns    | 228 ns    | 0.85 | 1.19 |
+| 256       | 1.87 µs   | 1.28 µs    | 1.52 µs   | 887 ns    | 0.68 | 1.45 |
+| 1024      | 8.48 µs   | 5.39 µs    | 7.65 µs   | 4.19 µs   | 0.64 | 1.28 |
+| 2048      | 19.86 µs  | 12.34 µs   | 16.59 µs  | 8.65 µs   | 0.62 | 1.43 |
+| 4096      | 44.34 µs  | 29.47 µs   | 38.85 µs  | 19.86 µs  | 0.66 | 1.48 |
+| 8192      | 92.86 µs  | 62.32 µs   | 83.18 µs  | 45.14 µs  | 0.67 | 1.38 |
+| 16384     | 192.30 µs | 119.76 µs  | 184.85 µs | 91.02 µs  | 0.62 | 1.32 |
+| 32768     | 451.29 µs | 275.72 µs  | 425.41 µs | 225.48 µs | 0.61 | 1.22 |
+| 65536     | 991.12 µs | 610.24 µs  | 862.76 µs | 460.45 µs | 0.62 | 1.33 |
+| 131072    | 2.11 ms   | 1.37 ms    | 1.74 ms   | 900.40 µs | 0.65 | 1.52 |
+| 262144    | 4.65 ms   | 2.88 ms    | 3.99 ms   | 2.03 ms   | 0.62 | 1.42 |
+| 1048576   | 35.55 ms  | 27.89 ms   | 24.17 ms  | 19.39 ms  | 0.78 | 1.44 |
+
+**Reading:** the AVX2 `Dif16` takes 0.61 to 0.68 of the scalar `Dif16` time from N = 256 to 2^18,
+0.85 at N = 64 and 0.78 at 2^20; at N = 16 and 32 there is no difference (N = 16 is one stage of
+stride 1, which is scalar). It gains less than `Dif8` does (B11) and takes 1.19x to 1.52x the
+AVX2 `Dif8` time at every length. Nothing here says what the order is on another CPU.
