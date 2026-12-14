@@ -212,3 +212,99 @@ pub(crate) unsafe fn radix8_stage(
         }
     }
 }
+
+/// The 8-point DFT of `u`, in the order of the `dft8` closure of the scalar `radix16_stage`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn dft8(u: [__m256d; 8], inverse: bool) -> [__m256d; 8] {
+    let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+    let a: [__m256d; 4] = std::array::from_fn(|j| _mm256_add_pd(u[j], u[j + 4]));
+    let d: [__m256d; 4] = std::array::from_fn(|j| _mm256_sub_pd(u[j], u[j + 4]));
+    let b1 = scale(_mm256_add_pd(d[1], mul_j(d[1], inverse)), r);
+    let b3 = scale(_mm256_sub_pd(mul_j(d[3], inverse), d[3]), r);
+    let even = dft4(a[0], a[1], a[2], a[3], inverse);
+    let odd = dft4(d[0], b1, mul_j(d[2], inverse), b3, inverse);
+    [even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3]]
+}
+
+/// The AVX2 form of `ComplexFft::radix16_stage`: current length `n` (at least 16), stride `s`,
+/// with `s` a power of two and at least 2, so that the butterflies `t` and `t + 1` (`t` even)
+/// share `p` and the twiddle factors. Same tiles as the scalar stage, in pairs.
+///
+/// # Safety
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn radix16_stage(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+) {
+    const TILE: usize = 8;
+    const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+    const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+    let total = twiddle.len(); // the length of the plan
+    assert!(s >= 2 && s.is_power_of_two() && n >= 16 && n * s == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let step = total / n;
+    let span = total / 16; // distance of the input streams, and number of butterflies; even
+    let shift = s.trailing_zeros();
+    let len = TILE.min(span); // even, divides `span`
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+    let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+    // multiplication by `cr + i * sg * ci`
+    let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
+    let zero = _mm256_setzero_pd();
+    let mut a = [[zero; TILE / 2]; 8];
+    let mut b = [[zero; TILE / 2]; 8];
+    for t0 in (0..span).step_by(len) {
+        for j in 0..8 {
+            for u in 0..len / 2 {
+                // Indices are below `16 * span = total`: `t0 + 2 * u + 1 < span`, `j + 8 < 16`.
+                // SAFETY: in bounds by the assertion on the lengths, see above.
+                let (x, y) = unsafe {
+                    (
+                        load(sp.add(j * span + t0 + 2 * u)),
+                        load(sp.add((j + 8) * span + t0 + 2 * u)),
+                    )
+                };
+                let d = _mm256_sub_pd(x, y);
+                a[j][u] = _mm256_add_pd(x, y);
+                // times exp(-+2 pi i j / 16)
+                b[j][u] = match j {
+                    0 => d,
+                    1 => mc(d, C1, S1),
+                    2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                    3 => mc(d, S1, C1),
+                    4 => mul_j(d, inverse),
+                    5 => mc(d, -S1, C1),
+                    6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                    _ => mc(d, -C1, S1),
+                };
+            }
+        }
+        for u in 0..len / 2 {
+            let t = t0 + 2 * u;
+            let (p, q) = (t >> shift, t & (s - 1)); // `q` is even and `q + 1 < s`
+            let even = dft8(std::array::from_fn(|j| a[j][u]), inverse);
+            let odd = dft8(std::array::from_fn(|j| b[j][u]), inverse);
+            let out = q + s * 16 * p;
+            for k in 0..8 {
+                for (rr, v) in [(2 * k, even[k]), (2 * k + 1, odd[k])] {
+                    let w = twiddle[rr * p * step];
+                    let w = if inverse { w.conj() } else { w };
+                    // SAFETY: `out + s * rr + 1 < s * 16 * (p + 1) <= s * n = total`.
+                    unsafe {
+                        store(
+                            dp.add(out + s * rr),
+                            mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                        )
+                    };
+                }
+            }
+        }
+    }
+}

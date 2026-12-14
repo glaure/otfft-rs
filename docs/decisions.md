@@ -251,3 +251,18 @@ D18: the AVX2 stages of Dif8
 *   **Measured (B11):** the AVX2 `Dif8` takes 0.48 to 0.68 of the scalar `Dif8` time from N = 64 to
     2^18, and 0.83 at 2^20; it takes 0.50 to 0.77 of the AVX2 `Dif4` time from N = 16.
 *   **Limit:** the other classes, SSE2 and NEON are open. One CPU measured.
+
+
+D19: the AVX2 stages of Dif16
+-----------------------------
+*   **What:** `avx2::radix16_stage` for a stride `s` of 2 or more, with the tiles of the scalar stage
+    (D13) in pairs of butterflies, as in D18. Same operations and order as the scalar stage, no
+    FMA: the result equals the scalar one bit for bit (D17, tested). `Kernel::has_avx2` is now true
+    for all three `Dif` classes. A trailing radix-8 or radix-4 stage of `Dif16` uses the AVX2
+    stages of D18 and D17 (the radix-8 one since D18); the first stage (`s = 1`) and the radix-2
+    stage stay scalar.
+*   **Why:** README step 4, and D12: every class stays.
+*   **Measured (B12):** 0.61 to 0.68 of the scalar `Dif16` time from N = 256 to 2^18, and 1.19x to
+    1.52x the AVX2 `Dif8` time at every length. A guess, not tested: AVX2 has 16 `ymm` registers,
+    fewer than the 16-point butterfly needs, so it spills (as in D13).
+*   **Limit:** the `Dit` classes, SSE2 and NEON are open. One CPU measured.
