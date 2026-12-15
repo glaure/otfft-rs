@@ -487,3 +487,18 @@ D32: the SSE2 stage of Dit8
     the default class with SSE2 are still open (D28).
 *   **Limit:** slower than `Dit4` by 2.1 to 2.8 at N=4096 and from 2^15 to 2^18 (B24), as the AVX2 form (D26); the stage is
     not tiled (untested guess). `Dit16` and NEON are open. One CPU measured.
+
+
+D33: the SSE2 stage of Dit16
+----------------------------
+*   **What:** `sse2::dit16_stage` with `dft16`, the scalar stage with one `Complex` per vector: the
+    inputs are multiplied by the twiddle factors, then the 16-point DFT follows (two 8-point DFTs, of
+    the sums and of the differences times `exp(-+2 pi i j / 16)`), the same operations in the same
+    order, so the result equals the scalar bits (tested, D17). No special case for `s = 1` (D28).
+    `Kernel::has_sse2` is true for `Dit16`, so for every class; the radix-2 stage stays scalar.
+*   **Why:** README step 6, one kernel per commit.
+*   **Measured (B25):** 0.49 to 1.22 of the scalar `Dit16` time, 1.08 to 4.07 of the SSE2 `Dit4` time. `detect()` and the
+    default class with SSE2 are still open (D28).
+*   **Limit:** slower than the scalar `Dit16` at N=4096 and from 2^16 (1.06 to 1.22), and far behind `Dit4` from N=2048
+    (B25); `Dit4` is the better class with SSE2 for `Dit`. Untested guesses: no tiling, register spills (D27). NEON is
+    open. One CPU measured.
