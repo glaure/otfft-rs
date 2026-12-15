@@ -32,6 +32,23 @@ Rules
     `large_lengths_with_big_index_products`, `forward_then_inverse_returns_the_signal`,
     `a_prime_of_a_million_is_fast`, `zero_is_refused_and_wrong_buffers_change_nothing` in
     `tests/bluestein.rs`)
+*   **CFFT-16** `[done]` `ComplexFft::with_threads(t)` returns the plan set to run on `t` threads when
+    `len() >= ComplexFft::THREADS_MIN_LEN` (2^20, the measured break-even, B29); `with_threads_from(t,
+    min_len)` sets the length. Only a power-of-two plan of length 4 or more can: any other plan, and
+    `t <= 1`, a length below the minimum, come back on one thread. `threads()` returns the number in
+    use. A threaded plan splits `N = A B` in two phases of `B` transforms of length `A` and `A` of
+    length `B` (the class and instruction set of the plan), with transposes and the twiddle factors
+    between them, `process` keeps its signature and scratch length, and the rows of each phase go to
+    `t` threads (`std::thread::scope`, no dependency, no `unsafe`, D46). The result is the DFT in both
+    directions and all scales, in every bin, for every length 4 to 2^11 with 2, 3, 4, 7 and 64
+    threads, and in sample bins at 2^20 with 4 threads, where `fwd` then `inv` gives back the input; every
+    class works; a threaded plan can be shared between threads and cloned. Speed: from 2^20 the
+    threads win, 1.13x (2 threads) to 2.39x (12 threads) at 2^20; below 2^19 they lose (B29).
+    (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
+    `every_class_works_in_a_threaded_plan`,
+    `large_threaded_transform_matches_the_direct_sum_and_round_trips`,
+    `a_plan_that_cannot_use_threads_stays_on_one`, `a_threaded_plan_can_be_shared_between_threads` in
+    `tests/threads.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)

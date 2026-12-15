@@ -24,8 +24,10 @@ Rules
     scalar stages (CFFT-14, D44); Bluestein for the others (CFFT-15, D45). Open: radix-specific
     butterflies, SIMD, the real FFT and DCT for these lengths, the break-even between Bluestein and the
     generic stages.
-*   **PLN-5** `[planned]` Threads through an optional `rayon` feature, with thresholds at the
-    measured break-even (C++ CFFT-11, D17). README step 7.
+*   **PLN-5** `[planned]` Threads with thresholds at the measured break-even (C++ CFFT-11, D17). README
+    step 7. Done: `ComplexFft::with_threads` for power-of-two lengths with `std::thread`, from 2^20
+    (CFFT-16, D46, B29). Open: the real FFT, the DCT, mixed radix and Bluestein on threads, a
+    thread pool (the cost of a call is mostly thread starts), thresholds per class and thread count.
 *   **PLN-6** `[planned]` Benchmarks against `realfft` (with the real FFT) and a table that compares
     with the C++ numbers in `docs/benchmarks.md` of the fork, run on the same machine. The complex
     comparison with RustFFT is done (BLD-7), and the one with FFTW, with the method of the C++

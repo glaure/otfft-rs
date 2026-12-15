@@ -938,3 +938,36 @@ is not faster at any length. What is left: at the shortest lengths (N = 16 to 64
 time of `realfft` forward and 1.4 to 1.8 inverse, and at 2^20 1.9 forward and 2.1 inverse, unchanged by the split
 (1.00). Neither was investigated; the copy of the input and the inner complex transform of length N/2 are the
 candidates. One CPU only.
+
+
+B29: threaded two-phase transform against one thread
+----------------------------------------------------
+*   **Machine, compiler:** as B1 (Ryzen 9 3900X: 12 cores, 24 hardware threads; rustc 1.100.0).
+    Two passes, one for 2^19 and 2^21 with the load average at 3.6 when it started, one for the other
+    lengths at 0.5, so noise of 5% (B3, B4) and more applies to 2^19 and 2^21.
+*   **Command:** `cargo bench --bench threads -- --noplot` (the second pass with the filter
+    `"threads/.* threads/(524288|2097152)$"`), median of criterion's estimate, 1 s of measurement per
+    entry. In place, forward, no scaling, `ComplexFft::new(n)` (`Dif4` up to 2^19, then `Dif8`, `Avx2`)
+    made with `with_threads_from(t, 0)`; the one-thread column is the plain plan. The ratio is the time
+    with one thread divided by the time with `t` threads: above 1 the threads win. The scratch buffer
+    is allocated outside the timing.
+
+| N     | 1 thread | 2 threads | 4 threads | 8 threads | 12 threads |
+|------:|---------:|----------:|----------:|----------:|-----------:|
+| 2^12 | 10 µs | 304 µs (0.03x) | 516 µs (0.02x) | 965 µs (0.01x) | 1.29 ms (0.01x) |
+| 2^14 | 52 µs | 478 µs (0.11x) | 586 µs (0.09x) | 1.06 ms (0.05x) | 1.50 ms (0.03x) |
+| 2^16 | 228 µs | 1.12 ms (0.20x) | 948 µs (0.24x) | 1.26 ms (0.18x) | 1.61 ms (0.14x) |
+| 2^17 | 578 µs | 2.15 ms (0.27x) | 1.52 ms (0.38x) | 1.68 ms (0.34x) | 1.99 ms (0.29x) |
+| 2^18 | 1.23 ms | 3.92 ms (0.31x) | 2.68 ms (0.46x) | 2.46 ms (0.50x) | 2.71 ms (0.46x) |
+| 2^19 | 5.93 ms | 8.21 ms (0.72x) | 5.36 ms (1.11x) | 4.62 ms (1.28x) | 4.50 ms (1.32x) |
+| 2^20 | 21.50 ms | 19.02 ms (1.13x) | 13.15 ms (1.64x) | 9.89 ms (2.17x) | 9.01 ms (2.39x) |
+| 2^21 | 47.14 ms | 40.69 ms (1.16x) | 30.28 ms (1.56x) | 24.48 ms (1.93x) | 23.64 ms (1.99x) |
+| 2^22 | 98.04 ms | 86.67 ms (1.13x) | 62.39 ms (1.57x) | 55.93 ms (1.75x) | 55.36 ms (1.77x) |
+
+*   **Reading:** up to 2^18 the threads lose by factors of 2 to 120: a call costs at least the thread starts
+    (about 270 µs with 2 threads and 1.3 ms with 12 here, in 5 phases) and more as the length grows. At 2^19 two threads lose (0.72) and
+    four or more win by 1.1 to 1.3. From 2^20 every count wins: 1.13 (2 threads) to 2.39 (12 threads),
+    and at 2^22 1.13 to 1.77. `THREADS_MIN_LEN` is 2^20 (D46).
+*   **Also:** the one-thread plan takes 21.5 ms at 2^20 against 1.2 ms at 2^18, 17 times more for 4
+    times the length: a cache effect. Not investigated here; the two-phase scheme with one thread
+    might be faster than the plain plan at these lengths (open, not measured).

@@ -29,6 +29,7 @@ mod bluestein;
 mod dct;
 mod mixed;
 mod real;
+mod threads;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
@@ -354,6 +355,8 @@ pub struct ComplexFft {
     roots: Vec<Vec<Complex>>,
     /// The data of a Bluestein plan (D45), for a length with a prime factor above 7.
     bluestein: Option<Box<bluestein::Bluestein>>,
+    /// The two-phase plan on several threads (D46); `None` for one thread.
+    threaded: Option<Box<threads::TwoPhase>>,
 }
 
 impl ComplexFft {
@@ -384,11 +387,12 @@ impl ComplexFft {
                 radices: Vec::new(),
                 roots: Vec::new(),
                 bluestein: Some(Box::new(bluestein)),
+                threaded: None,
             });
         };
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
         let roots = radices.iter().map(|&r| mixed::roots(r)).collect();
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots, bluestein: None })
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots, bluestein: None, threaded: None })
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -407,7 +411,7 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new(), bluestein: None })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new(), bluestein: None, threaded: None })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
@@ -426,6 +430,35 @@ impl ComplexFft {
 
     pub fn is_empty(&self) -> bool {
         false
+    }
+
+    /// Shortest length that `with_threads` runs on several threads (D46).
+    pub const THREADS_MIN_LEN: usize = 1 << 20;
+
+    /// The same plan, run on `threads` threads from the length `THREADS_MIN_LEN` (D46); shorter
+    /// plans, and `threads <= 1`, stay on one thread. See `with_threads_from`.
+    pub fn with_threads(self, threads: usize) -> Self {
+        self.with_threads_from(threads, Self::THREADS_MIN_LEN)
+    }
+
+    /// The same plan, run on `threads` threads when `len() >= min_len`. Only a power-of-two length
+    /// of at least 4 can: the transform is split in two phases of shorter transforms of the class
+    /// and instruction set of this plan, and the rows of each phase go to the threads. The scratch
+    /// buffer and the results keep their meaning (the results differ from the one-thread plan by
+    /// rounding only). Otherwise the plan comes back unchanged, on one thread.
+    pub fn with_threads_from(mut self, threads: usize, min_len: usize) -> Self {
+        let possible = self.n >= 4
+            && self.n.is_power_of_two()
+            && self.radices.is_empty()
+            && self.bluestein.is_none();
+        self.threaded = (possible && threads > 1 && self.n >= min_len)
+            .then(|| Box::new(threads::TwoPhase::new(&self, threads)));
+        self
+    }
+
+    /// The number of threads a call uses: 1 unless `with_threads` made a threaded plan.
+    pub fn threads(&self) -> usize {
+        self.threaded.as_ref().map_or(1, |t| t.threads())
     }
 
     /// Length of the scratch buffer that `process` needs: `len()`, or for a Bluestein plan (D45)
@@ -468,6 +501,9 @@ impl ComplexFft {
         let inverse = dir == Direction::Inverse;
         if let Some(b) = &self.bluestein {
             return b.run(x, y, inverse, factor);
+        }
+        if let Some(t) = &self.threaded {
+            return t.run(&self.twiddle, x, y, dir, factor);
         }
         if !self.radices.is_empty() {
             return self.stockham_mixed(x, y, inverse, factor);

@@ -30,3 +30,7 @@ harness = false
 name = "vs_fftw"
 harness = false
 required-features = ["fftw"]
+
+[[bench]]
+name = "threads"
+harness = false
