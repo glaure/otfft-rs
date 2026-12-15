@@ -132,3 +132,68 @@ pub(crate) unsafe fn radix4_last<const SCALE: bool>(
         }
     }
 }
+
+/// The SSE2 form of `ComplexFft::radix8_stage`: current length `n` (at least 8), stride `s`, both
+/// powers of two, `twiddle` the table of the plan (`n * s` entries). Same tiles as the scalar
+/// stage (the eight input streams are `total / 8` apart, a power of two, so they share cache
+/// sets): a tile of `TILE` butterflies is read stream by stream, then written butterfly by
+/// butterfly. The scale `k` is applied if `SCALE`.
+///
+/// # Safety
+/// The CPU must support SSE2.
+#[target_feature(enable = "sse2")]
+pub(crate) unsafe fn radix8_stage<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    const TILE: usize = 8;
+    let total = twiddle.len(); // the length of the plan
+    assert!(s.is_power_of_two() && n >= 8 && n * s == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let kv = _mm_set1_pd(k);
+    let step = total / n;
+    let span = total / 8; // distance of the input streams, and number of butterflies
+    let shift = s.trailing_zeros();
+    let len = TILE.min(span); // a power of two, so it divides `span`
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    let r = _mm_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+    let zero = _mm_setzero_pd();
+    let mut a = [[zero; TILE]; 4];
+    let mut b = [[zero; TILE]; 4];
+    for t0 in (0..span).step_by(len) {
+        for j in 0..4 {
+            for u in 0..len {
+                // Indices are below `8 * span = total`: `t0 + u < span`, `j + 4 < 8`.
+                // SAFETY: in bounds by the assertion on the lengths, see above.
+                let (x, y) = unsafe { (load(sp.add(j * span + t0 + u)), load(sp.add((j + 4) * span + t0 + u))) };
+                let d = _mm_sub_pd(x, y);
+                a[j][u] = _mm_add_pd(x, y);
+                // times exp(-+2 pi i j / 8): 1, (1 -+ i)/sqrt 2, -+i, (-1 -+ i)/sqrt 2
+                b[j][u] = match j {
+                    0 => d,
+                    1 => _mm_mul_pd(_mm_add_pd(d, mul_j(d, inverse)), r),
+                    2 => mul_j(d, inverse),
+                    _ => _mm_mul_pd(_mm_sub_pd(mul_j(d, inverse), d), r),
+                };
+            }
+        }
+        for u in 0..len {
+            let t = t0 + u;
+            let (p, q) = (t >> shift, t & (s - 1));
+            let [e0, e1, e2, e3] = dft4(a[0][u], a[1][u], a[2][u], a[3][u], inverse);
+            let [o0, o1, o2, o3] = dft4(b[0][u], b[1][u], b[2][u], b[3][u], inverse);
+            let out = q + s * 8 * p;
+            for (rr, v) in [(0, e0), (1, o0), (2, e1), (3, o1), (4, e2), (5, o2), (6, e3), (7, o3)] {
+                let (wr, wi) = factor(twiddle[rr * p * step], inverse);
+                let v = mul(v, wr, wi);
+                // SAFETY: `out + s * rr < s * 8 * (p + 1) <= s * n = total`.
+                unsafe { store(dp.add(out + s * rr), if SCALE { _mm_mul_pd(v, kv) } else { v }) };
+            }
+        }
+    }
+}
