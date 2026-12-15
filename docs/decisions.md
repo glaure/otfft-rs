@@ -895,6 +895,26 @@ D53: the real FFT and the DCT-II for every even length
     full complex transform of the real input or a different algorithm); a stored scratch buffer in the plan for the
     Bluestein case (the plans are immutable and can be shared between threads, README design notes; allocation per call is a cost only there).
 *   **Limit:** B37: 1.5x to 5.0x the time of `realfft` (5.0x at N = 24; the mixed-radix half is 2.1x to 5.3x RustFFT, B36);
-    the Bluestein case allocates on each call; the AVX2 split is used only when the half plan has `Isa::Avx2` (a mixed-radix half is
+    the Bluestein case allocates on each call; the AVX2 split is used only when the half plan has `Isa::Avx2` (a mixed-radix half was
     scalar, so its split is too); one CPU. No threads for these plans.
 *   **Not done:** odd lengths; SIMD for the mixed-radix half (README step 6); the scratch buffer without allocation.
+
+
+D54: AVX2 stages for the mixed radix
+------------------------------------
+*   **Decision:** a mixed-radix plan has `Isa::Avx2` on a CPU with AVX2 (`Isa::Scalar` otherwise, also with only SSE2 or
+    on ARM), and `mixed::stage` then calls `avx2::plain::mixed_stage::<R, SCALE>` when `s >= 2`. One `__m256d` holds the
+    values `q` and `q + 1` of a butterfly (the inputs `q + s * (p + j * m)` are adjacent in `q`); the butterfly is the
+    scalar one of D52 on registers, with the same operations in the same order, and the twiddle factor of `p` is
+    broadcast. The last `q` of an odd `s` and the whole first stage (`s = 1`) use the scalar butterfly. The stage is
+    compiled with `avx2` only, without fused multiply-add, so its result equals the scalar stage bit for bit; the
+    `fused` copy that the macro makes is unused (`dead_code` allowed). `with_kernel_isa` is still for powers of two.
+*   **Why:** README step 6 (the C++ library has AVX passes for the radices 3, 5, 7, its D28, D64; not read here). Bit
+    equality keeps the results of an AVX2 CPU and of any other the same, as for the power-of-two classes (D17).
+*   **Rejected:** fused multiply-add for mixed plans (it would give other bits than the scalar stage and `detect()`
+    never picks `Avx2Fma`); vectorising the first stage over `p` (the twiddle factors differ per lane and the outputs
+    interleave, so it needs gathers or transposes; not tried).
+*   **Limit:** B38: 0.15 to 0.92 of the time of B36; the stage with `s = 1` (and every stage of lengths like 7, where `s`
+    is 1 for one stage only) stays scalar; the real FFT with a mixed half uses the AVX2 split since the half plan has
+    `Isa::Avx2`; one CPU; forward only.
+*   **Not done:** SSE2 and NEON stages for mixed radix; the first stage in SIMD.

@@ -762,6 +762,106 @@ macro_rules! stages {
             }
         }
 
+        /// The DFT of `R` values (2, 3, 4, 5 or 7) in two lanes: the same additions and products in
+        /// the same order as `mixed::dft`, so `plain` gives the scalar bits.
+        #[inline]
+        #[allow(dead_code)] // the `fused` copy is not used: mixed plans have `Isa::Avx2` only (D54)
+        #[target_feature(enable = $features)]
+        fn mixed_dft<const R: usize>(a: [__m256d; R], inverse: bool) -> [__m256d; R] {
+            let mut out = [_mm256_setzero_pd(); R];
+            match R {
+                2 => {
+                    out[0] = _mm256_add_pd(a[0], a[1]);
+                    out[1] = _mm256_sub_pd(a[0], a[1]);
+                }
+                4 => out.copy_from_slice(&dft4(a[0], a[1], a[2], a[3], inverse)),
+                _ => {
+                    let h = R / 2;
+                    let (cos, sin) = crate::mixed::trig(R);
+                    let mut sum = [_mm256_setzero_pd(); 3];
+                    let mut dif = [_mm256_setzero_pd(); 3];
+                    let mut x0 = a[0];
+                    for j in 0..h {
+                        sum[j] = _mm256_add_pd(a[j + 1], a[R - 1 - j]);
+                        dif[j] = _mm256_sub_pd(a[j + 1], a[R - 1 - j]);
+                        x0 = _mm256_add_pd(x0, sum[j]);
+                    }
+                    out[0] = x0;
+                    for m in 1..=h {
+                        let (mut t, mut u) = (a[0], _mm256_setzero_pd());
+                        for j in 1..=h {
+                            let idx = (j * m) % R;
+                            let (c, sg) = if idx <= h { (cos[idx - 1], sin[idx - 1]) } else { (cos[R - idx - 1], -sin[R - idx - 1]) };
+                            t = _mm256_add_pd(t, _mm256_mul_pd(sum[j - 1], _mm256_set1_pd(c)));
+                            u = _mm256_add_pd(u, _mm256_mul_pd(dif[j - 1], _mm256_set1_pd(sg)));
+                        }
+                        let u = mul_j(u, inverse);
+                        out[m] = _mm256_add_pd(t, u);
+                        out[R - m] = _mm256_sub_pd(t, u);
+                    }
+                }
+            }
+            out
+        }
+
+        /// The AVX2 form of `mixed::stage` for the radix `R`: two values `q`, `q + 1` per register
+        /// where `s` has pairs, and the scalar butterfly for the last `q` of an odd `s`. `s` is at
+        /// least 2 (the stage with `s = 1` is scalar).
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[allow(clippy::too_many_arguments, dead_code)]
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn mixed_stage<const R: usize, const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            assert!(s >= 2 && n.is_multiple_of(R) && twiddle.len().is_multiple_of(n));
+            assert!(src.len() >= n * s && dst.len() >= n * s);
+            let m = n / R;
+            let step = twiddle.len() / n; // twiddle index of `exp(-2 pi i / n)`
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let kv = _mm256_set1_pd(k);
+            let pairs = s & !1;
+            for p in 0..m {
+                let mut w = [Complex::new(1.0, 0.0); R];
+                for (t, v) in w.iter_mut().enumerate().skip(1) {
+                    *v = if inverse { twiddle[t * p * step].conj() } else { twiddle[t * p * step] };
+                }
+                for q in (0..pairs).step_by(2) {
+                    // Indices are below `s * n`: `q + 1 < s`, `p + j * m < n`, `R * p + t < n`.
+                    // SAFETY: in bounds by the assertion on the lengths, see above.
+                    let a: [__m256d; R] = std::array::from_fn(|j| unsafe { load(sp.add(q + s * (p + j * m))) });
+                    let y = mixed_dft::<R>(a, inverse);
+                    for (t, v) in y.into_iter().enumerate() {
+                        let v = if p == 0 || t == 0 {
+                            v
+                        } else {
+                            mul(v, _mm256_set1_pd(w[t].re), _mm256_set1_pd(w[t].im))
+                        };
+                        let v = if SCALE { _mm256_mul_pd(v, kv) } else { v };
+                        // SAFETY: `q + 1 < s`, `R * p + t < n`, so the index is below `n * s`.
+                        unsafe { store(dp.add(q + s * (R * p + t)), v) };
+                    }
+                }
+                if pairs < s {
+                    // the last value of an odd `s`: scalar, same butterfly
+                    let q = pairs;
+                    let a: [Complex; R] = std::array::from_fn(|j| src[q + s * (p + j * m)]);
+                    let y = if inverse { crate::mixed::dft::<R, true>(a) } else { crate::mixed::dft::<R, false>(a) };
+                    for (t, v) in y.iter().enumerate() {
+                        let out = if p == 0 || t == 0 { *v } else { *v * w[t] };
+                        dst[q + s * (R * p + t)] = crate::scale_if::<SCALE>(out, k);
+                    }
+                }
+            }
+        }
+
         }
     };
 }
