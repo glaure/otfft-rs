@@ -1526,3 +1526,25 @@ B44: four-way comparison: otfft-rs, the C++ library, RustFFT and FFTW (through i
     128 and 256 (the call overhead of `RealFft` and its split).
 *   **Not claimed:** why a library is faster at a length (the C++ and FFTW sources were not read or profiled for this); results on
     another CPU or with more than one thread.
+
+
+B45: mixed radix with radix 8 and the power of two first
+--------------------------------------------------------
+*   **Machine, compiler:** as B44. `cargo bench --features fftw --bench four_way -- --lib otfft-rs --kinds complex,real --sizes smooth,prime`, two
+    passes, the faster of the two. "Before" and the other libraries are the columns of B44 (same method, an earlier run on the same machine).
+
+| N | before (B44) | after | after / before | best of C++, RustFFT, FFTW (B44) | after / best |
+|--:|-------------:|------:|---------------:|---------------------------------:|-------------:|
+| 480 | 1.34 µs | 1.23 µs | 0.91 | 735 ns (C++) | 1.67 |
+| 1000 | 3.42 µs | 2.90 µs | 0.85 | 1.85 µs (C++) | 1.57 |
+| 3000 | 11.12 µs | 10.79 µs | 0.97 | 6.52 µs (FFTW) | 1.66 |
+| 10080 | 42.87 µs | 37.71 µs | 0.88 | 24.82 µs (C++) | 1.52 |
+| 100000 | 504 µs | 497 µs | 0.99 | 318 µs (C++) | 1.56 |
+| 1000000 | 19.26 ms | 17.27 ms | 0.90 | 10.01 ms (C++) | 1.72 |
+
+*   **Primes (Bluestein) were not changed** (12.5 µs, 238 µs, 2.9 ms for 1009, 10007, 100003). The real FFT with a mixed half: 952 ns,
+    2.02 µs, 6.94 µs, 23.5 µs, 285 µs and 6.56 ms for 480 to 10^6, which is within 5% of B44 except 100000 (0.93x) and 1000
+    (0.96x); not a clear gain.
+*   **Profile (perf, cycles per call at 480 before the change):** the first stage 34%, radix 4 25%, radix 3 24%, radix 2 9%, the copy
+    of the result 5%; at 1000 radix 5 47% and the first stage 29%. Cycles per call after: 480 5260 (was 5750 with the
+    unrolled butterflies and 5900 before), 1000 12250 (13570, 15070), 10080 154.6K (174K).

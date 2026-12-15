@@ -21,9 +21,23 @@ use std::arch::x86_64::*;
 /// Repeats the block `$b` with `$i` set to 0, 1, ... `$n - 1` (a literal), as separate code:
 /// the loops of the register transforms are unrolled by construction, not by the optimiser.
 macro_rules! unroll {
+    (1, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } }};
+    (3, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } { let $i = 2_usize; $b } }};
     (2, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } }};
     (4, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } { let $i = 2_usize; $b } { let $i = 3_usize; $b } }};
     (8, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } { let $i = 2_usize; $b } { let $i = 3_usize; $b } { let $i = 4_usize; $b } { let $i = 5_usize; $b } { let $i = 6_usize; $b } { let $i = 7_usize; $b } }};
+}
+
+/// `unroll!` for the half `h` of an odd radix (1, 2 or 3).
+macro_rules! unroll_h {
+    ($n:expr, $i:ident, $b:block) => {
+        match $n {
+            1 => unroll!(1, $i, $b),
+            2 => unroll!(2, $i, $b),
+            3 => unroll!(3, $i, $b),
+            _ => unreachable!("1, 2 or 3"),
+        }
+    };
 }
 
 /// `unroll!` for a count that is a constant of the function (2, 4 or 8).
@@ -790,7 +804,6 @@ macro_rules! stages {
         /// The DFT of `R` values (2, 3, 4, 5 or 7) in two lanes: the same additions and products in
         /// the same order as `mixed::dft`, so `plain` gives the scalar bits.
         #[inline]
-        #[allow(dead_code)] // the `fused` copy is not used: mixed plans have `Isa::Avx2` only (D54)
         #[target_feature(enable = $features)]
         fn mixed_dft<const R: usize>(a: [__m256d; R], inverse: bool) -> [__m256d; R] {
             let mut out = [_mm256_setzero_pd(); R];
@@ -800,30 +813,48 @@ macro_rules! stages {
                     out[1] = _mm256_sub_pd(a[0], a[1]);
                 }
                 4 => out.copy_from_slice(&dft4(a[0], a[1], a[2], a[3], inverse)),
+                8 => {
+                    // the arithmetic of `small::dft8`: two 4-point DFTs, the odd one's factors
+                    let e = dft4(a[0], a[2], a[4], a[6], inverse);
+                    let o = dft4(a[1], a[3], a[5], a[7], inverse);
+                    let w = |w: Complex| {
+                        let w = if inverse { w.conj() } else { w };
+                        (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+                    };
+                    let (w1r, w1i) = w(crate::small::W16[2]);
+                    let (w3r, w3i) = w(crate::small::W16[6]);
+                    let o = [o[0], mul(o[1], w1r, w1i), mul_j(o[2], inverse), mul(o[3], w3r, w3i)];
+                    for i in 0..4 {
+                        out[i] = _mm256_add_pd(e[i], o[i]);
+                        out[i + 4] = _mm256_sub_pd(e[i], o[i]);
+                    }
+                }
                 _ => {
                     let h = R / 2;
                     let (cos, sin) = crate::mixed::trig(R);
                     let mut sum = [_mm256_setzero_pd(); 3];
                     let mut dif = [_mm256_setzero_pd(); 3];
                     let mut x0 = a[0];
-                    for j in 0..h {
+                    unroll_h!(h, j, {
                         sum[j] = _mm256_add_pd(a[j + 1], a[R - 1 - j]);
                         dif[j] = _mm256_sub_pd(a[j + 1], a[R - 1 - j]);
                         x0 = _mm256_add_pd(x0, sum[j]);
-                    }
+                    });
                     out[0] = x0;
-                    for m in 1..=h {
+                    unroll_h!(h, mm, {
+                        let m = mm + 1;
                         let (mut t, mut u) = (a[0], _mm256_setzero_pd());
-                        for j in 1..=h {
+                        unroll_h!(h, jj, {
+                            let j = jj + 1;
                             let idx = (j * m) % R;
                             let (c, sg) = if idx <= h { (cos[idx - 1], sin[idx - 1]) } else { (cos[R - idx - 1], -sin[R - idx - 1]) };
                             t = _mm256_add_pd(t, _mm256_mul_pd(sum[j - 1], _mm256_set1_pd(c)));
                             u = _mm256_add_pd(u, _mm256_mul_pd(dif[j - 1], _mm256_set1_pd(sg)));
-                        }
+                        });
                         let u = mul_j(u, inverse);
                         out[m] = _mm256_add_pd(t, u);
                         out[R - m] = _mm256_sub_pd(t, u);
-                    }
+                    });
                 }
             }
             out

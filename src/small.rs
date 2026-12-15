@@ -12,7 +12,7 @@ const C8: f64 = 0.923_879_532_511_286_7; // cos(pi / 8)
 const S8: f64 = 0.382_683_432_365_089_8; // sin(pi / 8)
 
 /// `exp(-2 pi i k / 16)` for `k < 8`.
-const W16: [Complex; 8] = [
+pub(crate) const W16: [Complex; 8] = [
     Complex::new(1.0, 0.0),
     Complex::new(C8, -S8),
     Complex::new(R, -R),
@@ -48,7 +48,7 @@ pub(crate) fn dft4<const INV: bool>(x: [Complex; 4]) -> [Complex; 4] {
 }
 
 #[inline(always)]
-fn dft8<const INV: bool>(x: [Complex; 8]) -> [Complex; 8] {
+pub(crate) fn dft8<const INV: bool>(x: [Complex; 8]) -> [Complex; 8] {
     let e = dft4::<INV>([x[0], x[2], x[4], x[6]]);
     let o = dft4::<INV>([x[1], x[3], x[5], x[7]]);
     let o = [o[0], o[1] * dir::<INV>(W16[2]), mj::<INV>(o[2]), o[3] * dir::<INV>(W16[6])];
