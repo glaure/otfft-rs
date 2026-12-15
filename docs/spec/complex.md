@@ -64,8 +64,8 @@ Rules
     from them by rounding only (below 1e-13 of the largest value); both give the result of CFFT-2
     and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Every class
     has vectorised stages (D17, D18, D19, D25, D26, D27); the radix-2 stage and a stage with a
-    single butterfly stay scalar. `Isa::Sse2` has stages for `Dif4` and `Dif8` only so far
-    (`Kernel::has_sse2`, D28, D29). The first stage (stride 1) of `Dif4` and `Dif8` is
+    single butterfly stay scalar. `Isa::Sse2` has stages for `Dif4`, `Dif8` and `Dif16` only so far
+    (`Kernel::has_sse2`, D28 to D30). The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`,
     `avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose`,

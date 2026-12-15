@@ -447,3 +447,16 @@ D29: the SSE2 stage of Dif8
 *   **Measured (B21):** 0.63 to 0.91 of the scalar `Dif8` time, 0.93 to 1.61 of the SSE2 `Dif4` time. Still
     open: `detect()` and the default class with SSE2 (D28); on this CPU it would be `Dif4`.
 *   **Limit:** the other classes and NEON are open. One CPU measured.
+
+
+D30: the SSE2 stage of Dif16
+----------------------------
+*   **What:** `sse2::radix16_stage` (with `dft8`), the scalar stage with one `Complex` per vector: the
+    same tiles of 8 butterflies (D8), the same operations in the same order, so the result equals
+    the scalar bits (tested, D17). The multiplications by `exp(-+2 pi i j / 16)` use the same
+    factor pair as the twiddle factors (D28). `Kernel::has_sse2` is true for `Dif16`. The other
+    stages of `Dif16` are those of `Dif8` and `Dif4` (D28, D29).
+*   **Why:** README step 6, one kernel per commit.
+*   **Measured (B22):** 0.61 to 0.72 of the scalar `Dif16` time, 1.05 to 1.87 of the SSE2 `Dif4` time. `detect()` and
+    the default class with SSE2 are still open (D28).
+*   **Limit:** the `Dit` classes and NEON are open. One CPU measured.
