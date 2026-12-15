@@ -155,6 +155,24 @@ pub(crate) fn stage<const SCALE: bool>(
     #[cfg(not(target_arch = "x86_64"))]
     let _ = isa;
     #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2 && s == 1 {
+        macro_rules! first {
+            ($r:literal) => {
+                // SAFETY: a plan has `Isa::Avx2` only if the CPU has AVX2 (`Isa::is_available`).
+                unsafe { crate::avx2::plain::mixed_first::<$r, SCALE>(src, dst, twiddle, n, inverse, k) }
+            };
+        }
+        match r {
+            2 => first!(2),
+            3 => first!(3),
+            4 => first!(4),
+            5 => first!(5),
+            7 => first!(7),
+            _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
     if isa == Isa::Avx2 && s >= 2 {
         macro_rules! wide {
             ($r:literal) => {
@@ -206,7 +224,7 @@ mod tests {
         }
         for r in [2, 3, 4, 5, 7] {
             for s in [1, 2, 3, 4, 5, 6, 7, 9, 12, 15] {
-                for mult in [1, 2, 3, 5] {
+                for mult in [1, 2, 3, 4, 5, 8] {
                     let n = r * mult;
                     let total = n * s;
                     let twiddle: Vec<Complex> =
