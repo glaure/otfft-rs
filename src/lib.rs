@@ -234,10 +234,13 @@ impl Kernel {
         )
     }
 
-    /// Whether the class has stages in NEON form (`Isa::Neon`, D34): `Dif4`, `Dif8`, `Dif16`,
-    /// `Dit4` and `Dit8` so far; the others run their scalar stages.
+    /// Whether the class has stages in NEON form (`Isa::Neon`, D34): every class has (D34 to D39).
+    /// The radix-2 stage stays scalar.
     pub fn has_neon(self) -> bool {
-        matches!(self, Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16 | Kernel::Dit4 | Kernel::Dit8)
+        matches!(
+            self,
+            Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16 | Kernel::Dit4 | Kernel::Dit8 | Kernel::Dit16
+        )
     }
 
     /// Whether the class has stages in SSE2 form (`Isa::Sse2`, D28): every class has (D28 to D33).
@@ -860,6 +863,8 @@ impl ComplexFft {
             sse2_stage!(self, true, dit16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, self.n >= 32, dit16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         }
+        #[cfg(target_arch = "aarch64")]
+        neon_stage!(self, true, dit16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         self.dit16_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 

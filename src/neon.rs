@@ -374,3 +374,74 @@ pub(crate) unsafe fn dit8_stage<const SCALE: bool>(
         }
     }
 }
+
+/// The 16-point DFT of `u`, in the order of the scalar `dit16_stage`: two 8-point DFTs, of the
+/// sums `u[j] + u[j + 8]` and of the differences times `exp(-+2 pi i j / 16)`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn dft16(u: [float64x2_t; 16], inverse: bool) -> [float64x2_t; 16] {
+    const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+    const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+    let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+    let r = vdupq_n_f64(std::f64::consts::FRAC_1_SQRT_2);
+    // multiplication by `cr + i * sg * ci`
+    let mc = |z: float64x2_t, cr: f64, ci: f64| {
+        let (wr, wi) = factor(Complex::new(cr, sg * ci), false);
+        mul(z, wr, wi)
+    };
+    let a: [float64x2_t; 8] = std::array::from_fn(|j| vaddq_f64(u[j], u[j + 8]));
+    let b: [float64x2_t; 8] = std::array::from_fn(|j| {
+        let d = vsubq_f64(u[j], u[j + 8]);
+        match j {
+            0 => d,
+            1 => mc(d, C1, S1),
+            2 => vmulq_f64(vaddq_f64(d, mul_j(d, inverse)), r),
+            3 => mc(d, S1, C1),
+            4 => mul_j(d, inverse),
+            5 => mc(d, -S1, C1),
+            6 => vmulq_f64(vsubq_f64(mul_j(d, inverse), d), r),
+            _ => mc(d, -C1, S1),
+        }
+    });
+    let (even, odd) = (dft8(a, inverse), dft8(b, inverse));
+    std::array::from_fn(|i| if i % 2 == 0 { even[i / 2] } else { odd[i / 2] })
+}
+
+/// The NEON form of `ComplexFft::dit16_stage` (decimation in time): current length `n` (at least
+/// 16), stride `s`, both powers of two, `twiddle` the table of the plan (`n * s` entries). The
+/// inputs are multiplied by the twiddle factors, then the 16-point DFT follows. The scale `k` is
+/// applied if `SCALE`.
+///
+/// # Safety
+/// The CPU must support NEON.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn dit16_stage<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    let total = twiddle.len(); // the length of the plan
+    assert!(n >= 16 && n.is_power_of_two() && s.is_power_of_two() && n * s == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let kv = vdupq_n_f64(k);
+    let m = n / 16;
+    let step = total / n;
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    for p in 0..m {
+        let tw: [(float64x2_t, float64x2_t); 16] = std::array::from_fn(|j| factor(twiddle[j * p * step], inverse));
+        for q in 0..s {
+            // Indices are below `s * n = total`: `q < s`, `16 * p + 15 < n`, `p + 15 * m < n`.
+            // SAFETY: in bounds by the assertion on the lengths, see above.
+            unsafe {
+                let u: [float64x2_t; 16] = std::array::from_fn(|j| mul(load(sp.add(q + s * (16 * p + j))), tw[j].0, tw[j].1));
+                for (r, v) in dft16(u, inverse).into_iter().enumerate() {
+                    store(dp.add(q + s * (p + r * m)), if SCALE { vmulq_f64(v, kv) } else { v });
+                }
+            }
+        }
+    }
+}
