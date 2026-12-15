@@ -8,7 +8,7 @@
 
 use crate::{Complex, Direction, Error, RealFft, Scale};
 
-/// Plan of a DCT-II of a power-of-two length (1 is the identity).
+/// Plan of a DCT-II of length 1 (the identity) or an even length (D53).
 #[derive(Clone, Debug)]
 pub struct RealDct {
     n: usize,
@@ -19,9 +19,9 @@ pub struct RealDct {
 }
 
 impl RealDct {
-    /// Plan for length `n`, a power of two from 1 up.
+    /// Plan for length `n`: 1, or an even length (the real FFT of length `n` inside, D53).
     pub fn new(n: usize) -> Result<Self, Error> {
-        if n == 0 || !n.is_power_of_two() {
+        if n == 0 || (n > 1 && !n.is_multiple_of(2)) {
             return Err(Error::UnsupportedLength(n));
         }
         let rfft = if n >= 2 { Some(RealFft::new(n)?) } else { None };

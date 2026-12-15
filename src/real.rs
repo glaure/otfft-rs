@@ -12,7 +12,7 @@ use crate::{Complex, ComplexFft, Direction, Error, Isa, Kernel, Scale};
 /// scalar call cost more than they save (D49).
 const SPLIT_SCALAR_MAX: usize = 32;
 
-/// Plan of a real FFT of a power-of-two length, at least 2.
+/// Plan of a real FFT of an even length, at least 2 (D53).
 #[derive(Clone, Debug)]
 pub struct RealFft {
     n: usize,
@@ -23,9 +23,10 @@ pub struct RealFft {
 }
 
 impl RealFft {
-    /// Plan for length `n`, a power of two and at least 2 (so even).
+    /// Plan for an even length `n` of at least 2: the complex transform of length `n / 2` is
+    /// `ComplexFft::new(n / 2)`, so any even `n` works (mixed radix or Bluestein inside, D53).
     pub fn new(n: usize) -> Result<Self, Error> {
-        if n < 2 || !n.is_power_of_two() {
+        if n < 2 || !n.is_multiple_of(2) {
             return Err(Error::UnsupportedLength(n));
         }
         Self::from_half(n, ComplexFft::new(n / 2)?)
@@ -47,6 +48,17 @@ impl RealFft {
             (0..=m).map(|k| Complex::expj(-2.0 * std::f64::consts::PI * k as f64 / n as f64)).collect();
         twiddle[m] = Complex::new(-1.0, 0.0); // exp(-i pi), exactly
         Ok(RealFft { n, half, twiddle })
+    }
+
+    /// The complex transform of length `n / 2` on `lo`, with `hi` (`n / 2` values) as its scratch
+    /// buffer; a Bluestein plan (D45) needs more, and gets a buffer allocated for the call (D53).
+    fn half_transform(&self, lo: &mut [Complex], hi: &mut [Complex], dir: Direction) -> Result<(), Error> {
+        if self.half.scratch_len() == hi.len() {
+            self.half.process(lo, hi, dir, Scale::None)
+        } else {
+            let mut scratch = vec![Complex::default(); self.half.scratch_len()];
+            self.half.process(lo, &mut scratch, dir, Scale::None)
+        }
     }
 
     /// The instruction set of this plan.
@@ -87,7 +99,7 @@ impl RealFft {
         }
         // the upper half of `y` is the scratch buffer of the complex transform
         let (lo, hi) = y.split_at_mut(m);
-        self.half.process(lo, hi, Direction::Forward, Scale::None)?;
+        self.half_transform(lo, hi, Direction::Forward)?;
         // pairs of bins at once with AVX2, the scalar loop for the rest
         if self.n <= SPLIT_SCALAR_MAX {
             self.split_fwd_scalar(y, 0..m / 2 + 1, f);
@@ -165,7 +177,7 @@ impl RealFft {
             x[k] = Complex::new(s.re - d.im, s.im + d.re).scale(f);
         }
         let (lo, hi) = x.split_at_mut(m);
-        self.half.process(lo, hi, Direction::Inverse, Scale::None)?;
+        self.half_transform(lo, hi, Direction::Inverse)?;
         for (pair, z) in y.as_chunks_mut::<2>().0.iter_mut().zip(lo.iter()) {
             pair[0] = z.re;
             pair[1] = z.im;
