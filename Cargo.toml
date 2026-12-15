@@ -23,6 +23,10 @@ name = "complex_fft"
 harness = false
 
 [[bench]]
+name = "real_fft"
+harness = false
+
+[[bench]]
 name = "vs_fftw"
 harness = false
 required-features = ["fftw"]

@@ -15,7 +15,8 @@ Rules
     far: the AVX2 stages of `Dif4`, `Dif8` and `Dif16` (CFFT-13, D17, D18, D19); the `Dit`
     classes and SSE2 are open.
 *   **PLN-3** `[planned]` Real FFT and DCT-II (C++: `RealFFT` with N output values, input of `inv`
-    destroyed; `RealDCT`). README step 5.
+    destroyed; `RealDCT`). README step 5. Done: `RealFft` for power-of-two lengths (`real.md`,
+    D41); the benchmark against `realfft` is `benches/real_fft.rs` (B27); the DCT-II is open.
 *   **PLN-4** `[planned]` Any length: mixed radix with 3, 5 and 7, and Bluestein for a prime factor
     above 100 (C++ CFFT-5, CFFT-7, D13). Index products use `u64`, so the overflow of C++ issue #16
     cannot happen. README step 6.
