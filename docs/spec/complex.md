@@ -2,13 +2,23 @@ Complex FFT
 ===========
 
 `ComplexFft`: in-place discrete Fourier transform on `&mut [Complex]` (`Complex`: two `f64`, `re`
-and `im`). Power-of-two lengths only for now (see `planned.md`).
+and `im`). Power-of-two lengths, and lengths made of the prime factors 2, 3, 5 and 7 (CFFT-14); other
+lengths come with the Bluestein step (see `planned.md`).
 
 Rules
 -----
 
 *   **CFFT-1** `[done]` `ComplexFft::new(n)` makes a plan for length `n`, a power of two from 1
     up. (`forward_matches_the_direct_sum`, lengths 1 to 2^11)
+*   **CFFT-14** `[done]` `ComplexFft::new(n)` also makes a plan for a length that is not a power of two and
+    has only the prime factors 2, 3, 5 and 7 (mixed radix, D44). Both directions and all three scales match
+    the direct sum in every bin (error below `1e-9 * N`) for every such length up to 400, and `fwd` then
+    `inv`, `fwd0` then `invn` give back the input up to 3^9, 5^6, 7^5 and 13440. Such a plan has no
+    algorithm class (`kernel()` is `None`, CFFT-12) and runs scalar stages (`isa()` is `Scalar`);
+    `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`, not measured; the
+    stages are generic (`r^2` operations per butterfly), with no radix-specific butterfly and no SIMD.
+    (`every_smooth_length_matches_the_direct_sum`, `forward_then_inverse_returns_the_signal` and
+    `a_mixed_plan_has_no_class_and_other_prime_factors_are_refused` in `tests/mixed.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)
@@ -48,7 +58,7 @@ Rules
 *   **CFFT-10** `[built]` No allocation in `process`, and no `unsafe` code except in `src/avx2.rs`
     (CFFT-13).
 *   **CFFT-12** `[done]` The algorithm class is chosen with `ComplexFft::with_kernel(n, Kernel)`;
-    `kernel()` returns it. `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
+    `kernel()` returns it (`None` for a mixed-radix plan). `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
     up to 2^19, `Dif8` otherwise (D40). Every
     class (`Kernel::ALL`: `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8`, `Dit16`) gives the result of CFFT-2 and CFFT-3 in every bin, for lengths 1 to
     2^11, and in a spread of bins up to 2^15; a length that is not a power of two is refused for

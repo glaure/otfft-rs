@@ -79,6 +79,9 @@ inputs.
    R1.5; keep the prime-length bug of issue #16 out: use `usize`/`u64` for index products).
    Also from the C++ library: large prime factors go to Bluestein (D13), which pads to a smooth length
    and makes the spectrum of its kernel once (D41, D42); AVX passes for radix 3, 5 and 7 (D28, D64).
+   Done: `ComplexFft::new` takes lengths with the prime factors 2, 3, 5 and 7, with generic scalar
+   mixed-radix stages (D44, CFFT-14); not benchmarked. Next: Bluestein for the other lengths, then the
+   radix-specific butterflies and SIMD, the real FFT and the DCT for these lengths.
 7. [ ] Threads (rayon, optional feature), thresholds at the measured break-even (C++ D17).
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
 8. [ ] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times

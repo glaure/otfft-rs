@@ -7,8 +7,10 @@ Rules
 -----
 
 *   **ERR-1** `[done]` `ComplexFft::new(n)` returns `Error::UnsupportedLength(n)` for `n = 0` and for
-    a length that is not a power of two (until the mixed radix and Bluestein steps exist, see
-    `planned.md`). (`refuses_lengths_and_buffers_it_cannot_handle`)
+    a length with a prime factor above 7 (until the Bluestein step exists, see `planned.md`; mixed
+    radix is CFFT-14). `with_kernel`, `RealFft::new` and `RealDct::new` also refuse a length that is not a
+    power of two. (`refuses_lengths_and_buffers_it_cannot_handle`,
+    `a_mixed_plan_has_no_class_and_other_prime_factors_are_refused`)
 *   **ERR-2** `[done]` `process` returns `Error::WrongBufferLength { expected, got }` if `x` or the
     scratch buffer does not have exactly `len()` elements. (`refuses_lengths_and_buffers_it_cannot_handle`)
 *   **ERR-6** `[done]` `ComplexFft::with_kernel_isa` returns `Error::IsaUnavailable(isa)` for an

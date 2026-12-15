@@ -20,7 +20,9 @@ Rules
     D43).
 *   **PLN-4** `[planned]` Any length: mixed radix with 3, 5 and 7, and Bluestein for a prime factor
     above 100 (C++ CFFT-5, CFFT-7, D13). Index products use `u64`, so the overflow of C++ issue #16
-    cannot happen. README step 6.
+    cannot happen. README step 6. Done: the mixed radix for the prime factors 2, 3, 5 and 7, generic
+    scalar stages (CFFT-14, D44); Bluestein, radix-specific butterflies, SIMD and the real FFT and DCT
+    for these lengths are open.
 *   **PLN-5** `[planned]` Threads through an optional `rayon` feature, with thresholds at the
     measured break-even (C++ CFFT-11, D17). README step 7.
 *   **PLN-6** `[planned]` Benchmarks against `realfft` (with the real FFT) and a table that compares
