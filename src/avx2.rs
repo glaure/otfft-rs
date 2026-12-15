@@ -862,6 +862,69 @@ macro_rules! stages {
             }
         }
 
+        /// The AVX2 form of the first mixed-radix stage (`s = 1`) for the radix `R`: two values `p`,
+        /// `p + 1` per register (the inputs `p + j * m` are adjacent in `p`), each lane with its own
+        /// twiddle factors; the two results go to `R * p + t` and `R * (p + 1) + t` with two 128-bit
+        /// stores. `p = 0` (no twiddle factor) and the last `p` of an odd `m` use the scalar butterfly.
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[allow(clippy::too_many_arguments, dead_code)]
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn mixed_first<const R: usize, const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            assert!(n.is_multiple_of(R) && twiddle.len().is_multiple_of(n));
+            assert!(src.len() >= n && dst.len() >= n);
+            let m = n / R;
+            let step = twiddle.len() / n; // twiddle index of `exp(-2 pi i / n)`
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let kv = _mm256_set1_pd(k);
+            let tw = |t: usize, p: usize| {
+                let w = twiddle[t * p * step];
+                if inverse { w.conj() } else { w }
+            };
+            let scalar = |dst: &mut [Complex], p: usize| {
+                let a: [Complex; R] = std::array::from_fn(|j| src[p + j * m]);
+                let y = if inverse { crate::mixed::dft::<R, true>(a) } else { crate::mixed::dft::<R, false>(a) };
+                for (t, v) in y.iter().enumerate() {
+                    let out = if p == 0 || t == 0 { *v } else { *v * tw(t, p) };
+                    dst[R * p + t] = crate::scale_if::<SCALE>(out, k);
+                }
+            };
+            scalar(dst, 0);
+            let mut p = 1;
+            while p + 1 < m {
+                // `p + 1 < m`, `p + 1 + j * m < n`, `R * (p + 1) + t < n`.
+                // SAFETY: in bounds by the assertion on the lengths, see above.
+                let a: [__m256d; R] = std::array::from_fn(|j| unsafe { load(sp.add(p + j * m)) });
+                let y = mixed_dft::<R>(a, inverse);
+                for (t, v) in y.into_iter().enumerate() {
+                    let v = if t == 0 {
+                        v
+                    } else {
+                        let (w0, w1) = (tw(t, p), tw(t, p + 1));
+                        mul(v, _mm256_set_pd(w1.re, w1.re, w0.re, w0.re), _mm256_set_pd(w1.im, w1.im, w0.im, w0.im))
+                    };
+                    let v = if SCALE { _mm256_mul_pd(v, kv) } else { v };
+                    // SAFETY: `R * p + t` and `R * (p + 1) + t` are below `n`; a `Complex` is two `f64`.
+                    unsafe {
+                        _mm_storeu_pd(dp.add(R * p + t) as *mut f64, _mm256_castpd256_pd128(v));
+                        _mm_storeu_pd(dp.add(R * (p + 1) + t) as *mut f64, _mm256_extractf128_pd::<1>(v));
+                    }
+                }
+                p += 2;
+            }
+            if p < m {
+                scalar(dst, p);
+            }
+        }
+
         }
     };
 }

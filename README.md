@@ -82,7 +82,7 @@ inputs.
    and makes the spectrum of its kernel once (D41, D42); AVX passes for radix 3, 5 and 7 (D28, D64).
    Done: `ComplexFft::new` takes lengths with the prime factors 2, 3, 5 and 7, with generic scalar
    mixed-radix stages (D44, CFFT-14), with a butterfly per radix since D52: 2.1x to 5.3x the time of RustFFT (B36; it was 8x to 16x, B35). Bluestein for the other lengths, padded to a power of
-   two (D45, CFFT-15): 1.2x to 1.8x from N = 101, 8x to 15x for N = 11, 13, 22 (B35). The real FFT and the DCT-II work for every even length (D53, RFFT-13, B37). AVX2 stages for mixed radix (D54, B38): 0.15 to 0.92 of the earlier time, 1.3x to 4.5x RustFFT. Next: the first stage (`s = 1`) in SIMD, SSE2 and NEON stages for mixed radix.
+   two (D45, CFFT-15): 1.2x to 1.8x from N = 101, 8x to 15x for N = 11, 13, 22 (B35). The real FFT and the DCT-II work for every even length (D53, RFFT-13, B37). AVX2 stages for mixed radix (D54, B38; the first stage too, D55, B39): 1.07x to 3.0x the time of RustFFT up to 10^5, 1.9x at 10^6 (was 2.1x to 5.3x). Next: SSE2 and NEON stages for mixed radix.
 7. [x] Threads, thresholds at the measured break-even (C++ D17). Done: `ComplexFft::with_threads`, a
    fused two-phase transform after the C++ `TwoPhase` on `std::thread::scope` (not rayon: the library has
    no dependencies; D46, D48, CFFT-16): from 2^19 with two or more threads, 1.15x to 5.26x the speed of

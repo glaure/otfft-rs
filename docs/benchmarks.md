@@ -1264,3 +1264,24 @@ B38: mixed radix with AVX2 stages
     stays scalar); 1.3x to 4.5x the time of RustFFT instead of 2.1x to 5.3x. The real FFT with a mixed half
     (`real_other`, same run, not compared before/after in a quiet pass) took 125 ns at N = 24 and 358 ns at N = 120
     (B37: 146 ns, 573 ns). One CPU; forward only.
+
+
+B39: mixed radix with the first stage in AVX2
+---------------------------------------------
+*   **Machine, compiler, crates:** as B38. One pass, noise of 5%. "RustFFT" is the column of B38 (same machine, earlier run).
+*   **Command:** `cargo bench --bench other_lengths -- --noplot mixed_radix`. "Before" is B38, "after" has D55.
+
+| N | before | after | after / before | after / RustFFT |
+|--:|-------:|------:|---------------:|----------------:|
+| 12 | 71.5 ns | 48.4 ns | 0.68 | 3.0 |
+| 60 | 254 ns | 193 ns | 0.76 | 2.1 |
+| 360 | 1.50 µs | 1.03 µs | 0.69 | 1.4 |
+| 1000 | 4.44 µs | 3.29 µs | 0.74 | 1.2 |
+| 5040 | 25.1 µs | 18.2 µs | 0.73 | 1.1 |
+| 10080 | 56.2 µs | 42.2 µs | 0.75 | 1.2 |
+| 59049 | 368 µs | 306 µs | 0.83 | 1.1 |
+| 100000 | 636 µs | 503 µs | 0.79 | 1.1 |
+| 1000000 | 19.6 ms | 19.4 ms | 0.99 | 1.9 |
+
+*   **Reading:** 0.68 to 0.83 of the earlier time up to 10^5, none at 10^6 (memory bound); 1.1x to 3.0x the time of
+    RustFFT (RustFFT's times from B38, not re-run). One CPU; forward only.

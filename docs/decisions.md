@@ -918,3 +918,16 @@ D54: AVX2 stages for the mixed radix
     is 1 for one stage only) stays scalar; the real FFT with a mixed half uses the AVX2 split since the half plan has
     `Isa::Avx2`; one CPU; forward only.
 *   **Not done:** SSE2 and NEON stages for mixed radix; the first stage in SIMD.
+
+
+D55: the first mixed-radix stage in AVX2
+----------------------------------------
+*   **Decision:** the stage with `s = 1` also has an AVX2 form, `avx2::plain::mixed_first::<R, SCALE>`. Two values `p`, `p + 1`
+    per register (the inputs `p + j * m` are adjacent in `p`); the twiddle factors differ per lane, so the multiplication takes
+    a real and an imaginary vector built from the two factors, and the two results go to `R * p + t` and `R * (p + 1) + t`
+    with two 128-bit stores (no transpose). `p = 0` (no twiddle factor, so the bits stay those of the scalar stage) and the last
+    `p` of an odd `m` use the scalar butterfly. Same operations as D54, so it equals the scalar stage bit for bit.
+*   **Why:** D54 left it scalar, and D54 had the idea of gathers or transposes; the lanes need neither. **Supersedes** the
+    rejected item "vectorising the first stage over `p`" of D54.
+*   **Limit:** B39: 0.67 to 0.99 of the time of B38; one CPU; forward only.
+*   **Not done:** SSE2 and NEON stages for mixed radix.
