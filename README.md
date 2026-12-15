@@ -70,8 +70,9 @@ inputs.
    Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),
    and for large N the classes `TwoPhase` and `FourStep` (D43, D63).
 5. [ ] Real FFT and DCT-II (C++: `RealFFT`, `RealDCT`).
-   Done: `RealFft` for power-of-two lengths, `N/2` complex FFT and a split (D41, `docs/spec/real.md`); 1.2x to 2.8x
-   the time of `realfft` (B27, scalar split). Next: a SIMD split, then the DCT-II.
+   Done: `RealFft` for power-of-two lengths, `N/2` complex FFT and a split (D41, `docs/spec/real.md`); 1.05x to 3.01x (forward) and
+   0.90x to 2.12x (inverse) the time of `realfft` with the AVX2 split (D42, B28; B27 was 1.26x to 2.76x and 1.21x to 2.64x
+   with the scalar one). The gap at the shortest lengths and at 2^20 is not investigated. Next: the DCT-II.
    The C++ library has since made it much faster; start from its D44, D45, D50, D66, D67 and D71.
 6. [ ] Other lengths: mixed radix 3, 5, 7 and Bluestein for large prime factors (C++ roadmap R1.4,
    R1.5; keep the prime-length bug of issue #16 out: use `usize`/`u64` for index products).

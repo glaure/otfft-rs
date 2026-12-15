@@ -6,7 +6,7 @@
 //! `Xe[k] = (Z[k] + conj(Z[M-k])) / 2` and `Xo[k] = (Z[k] - conj(Z[M-k])) / (2 i)`. The inverse
 //! undoes the split. Both write all `N` bins, as the C++ library does (`RFFT-1`).
 
-use crate::{Complex, ComplexFft, Direction, Error, Scale};
+use crate::{Complex, ComplexFft, Direction, Error, Isa, Kernel, Scale};
 
 /// Plan of a real FFT of a power-of-two length, at least 2.
 #[derive(Clone, Debug)]
@@ -24,12 +24,30 @@ impl RealFft {
         if n < 2 || !n.is_power_of_two() {
             return Err(Error::UnsupportedLength(n));
         }
+        Self::from_half(n, ComplexFft::new(n / 2)?)
+    }
+
+    /// Plan with the class and the instruction set of the complex transform of length `n / 2`
+    /// (`IsaUnavailable` if this CPU lacks it). The split step uses the instruction set as well
+    /// (D42): AVX2 for `Avx2` and `Avx2Fma`, scalar code for the others.
+    pub fn with_kernel_isa(n: usize, kernel: Kernel, isa: Isa) -> Result<Self, Error> {
+        if n < 2 || !n.is_power_of_two() {
+            return Err(Error::UnsupportedLength(n));
+        }
+        Self::from_half(n, ComplexFft::with_kernel_isa(n / 2, kernel, isa)?)
+    }
+
+    fn from_half(n: usize, half: ComplexFft) -> Result<Self, Error> {
         let m = n / 2;
-        let half = ComplexFft::new(m)?;
         let mut twiddle: Vec<Complex> =
             (0..=m).map(|k| Complex::expj(-2.0 * std::f64::consts::PI * k as f64 / n as f64)).collect();
         twiddle[m] = Complex::new(-1.0, 0.0); // exp(-i pi), exactly
         Ok(RealFft { n, half, twiddle })
+    }
+
+    /// The instruction set of this plan.
+    pub fn isa(&self) -> Isa {
+        self.half.isa()
     }
 
     /// Number of real values, and of spectrum bins.
@@ -66,13 +84,31 @@ impl RealFft {
         // the upper half of `y` is the scratch buffer of the complex transform
         let (lo, hi) = y.split_at_mut(m);
         self.half.process(lo, hi, Direction::Forward, Scale::None)?;
-        // `X[k] = (a + conj b) / 2 + w * (a - conj b) * (-i / 2)`, `a = Z[k]`, `b = Z[M-k]`
+        // pairs of bins at once with AVX2, the scalar loop for the rest
+        self.split_fwd_scalar(y, 0..1, f);
+        #[cfg(target_arch = "x86_64")]
+        let k = match self.half.isa() {
+            // SAFETY: a plan has these instruction sets only if the CPU has their features.
+            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(y, &self.twiddle, f) },
+            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(y, &self.twiddle, f) },
+            _ => 1,
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let k = 1;
+        self.split_fwd_scalar(y, k..m / 2 + 1, f);
+        Ok(())
+    }
+
+    /// The split step of the forward transform for the bins `k` of `ks` and their mirrors, one at
+    /// a time. `X[k] = (a + conj b) / 2 + w * (a - conj b) * (-i / 2)`, `a = Z[k]`, `b = Z[M-k]`.
+    fn split_fwd_scalar(&self, y: &mut [Complex], ks: std::ops::Range<usize>, f: f64) {
+        let m = self.n / 2;
         let bin = |a: Complex, b: Complex, w: Complex| {
             let (s, d) = (a + b.conj(), a - b.conj());
             let t = w * Complex::new(d.im, -d.re); // (a - conj b) * (-i)
             Complex::new(0.5 * (s.re + t.re), 0.5 * (s.im + t.im)).scale(f)
         };
-        for k in 0..=m / 2 {
+        for k in ks {
             let (p, q) = (y[k], y[(m - k) % m]);
             let xk = bin(p, q, self.twiddle[k]);
             // `w^(M-k) = -conj(w^k)`, which is the table entry `M - k`
@@ -84,7 +120,6 @@ impl RealFft {
                 y[m + k] = xmk.conj();
             }
         }
-        Ok(())
     }
 
     /// Inverse transform: reads the whole spectrum `x` (`n` bins) and writes the `n` real values
@@ -100,7 +135,23 @@ impl RealFft {
         let f = self.factor(scale);
         // `Z[k] = (X[k] + X[k+M]) + i (X[k] - X[k+M]) conj(w^k)`, the input of the inverse
         // complex transform of length M, which gives `x[2n] + i x[2n+1]`
-        for k in 0..m {
+        // pairs of bins at once with AVX2 (`m` is even from n = 4), the scalar loop for the rest
+        #[cfg(target_arch = "x86_64")]
+        let done = match self.half.isa() {
+            // SAFETY: a plan has these instruction sets only if the CPU has their features.
+            Isa::Avx2 if m.is_multiple_of(2) => {
+                unsafe { crate::avx2::plain::real_split_inv(x, &self.twiddle, f) };
+                m
+            }
+            Isa::Avx2Fma if m.is_multiple_of(2) => {
+                unsafe { crate::avx2::fused::real_split_inv(x, &self.twiddle, f) };
+                m
+            }
+            _ => 0,
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let done = 0;
+        for k in done..m {
             let (a, b) = (x[k], x[k + m]);
             let (s, d) = (a + b, (a - b) * self.twiddle[k].conj());
             x[k] = Complex::new(s.re - d.im, s.im + d.re).scale(f);

@@ -158,3 +158,44 @@ fn a_wrong_buffer_is_refused_and_nothing_changes() {
     assert!(spectrum.iter().all(|v| *v == Complex::new(1.0, 2.0)));
     assert!(out.iter().all(|v| *v == 9.0));
 }
+
+/// Every instruction set that this CPU has gives the result of the direct sum, and the same bits as
+/// the scalar one (`Avx2fma`: the same up to rounding, D24), for both directions and the three
+/// scales, lengths 2 to 2^11 (D42). The split step of AVX2 does pairs of bins, so the short lengths
+/// cover its scalar remainder.
+#[test]
+fn every_isa_gives_the_scalar_bits_and_the_direct_sum() {
+    use otfft_rs::{Isa, Kernel};
+    for &isa in Isa::ALL.iter().filter(|i| i.is_available()) {
+        for log_n in 1..=11 {
+            let n = 1usize << log_n;
+            let input = signal(n);
+            let scalar = RealFft::with_kernel_isa(n, Kernel::Dif4, Isa::Scalar).unwrap();
+            let plan = RealFft::with_kernel_isa(n, Kernel::Dif4, isa).unwrap();
+            assert_eq!(plan.isa(), isa);
+            for scale in [Scale::None, Scale::Length, Scale::Unitary] {
+                let (mut got, mut want) = (vec![Complex::default(); n], vec![Complex::default(); n]);
+                plan.process_fwd(&input, &mut got, scale).unwrap();
+                scalar.process_fwd(&input, &mut want, scale).unwrap();
+                let largest = want.iter().map(|v| v.abs()).fold(1.0, f64::max);
+                if isa == Isa::Avx2Fma {
+                    let diff = got.iter().zip(&want).map(|(a, b)| (*a - *b).abs()).fold(0.0, f64::max);
+                    assert!(diff < 1e-13 * largest, "fwd {isa:?} n={n} {scale:?}");
+                } else {
+                    assert_eq!(got, want, "fwd {isa:?} n={n} {scale:?}: not the scalar bits");
+                }
+                let (mut x1, mut x2) = (want.clone(), want.clone());
+                let (mut y1, mut y2) = (vec![0.0; n], vec![0.0; n]);
+                plan.process_inv(&mut x1, &mut y1, scale).unwrap();
+                scalar.process_inv(&mut x2, &mut y2, scale).unwrap();
+                let largest = y2.iter().map(|v| v.abs()).fold(1.0, f64::max);
+                if isa == Isa::Avx2Fma {
+                    let diff = y1.iter().zip(&y2).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+                    assert!(diff < 1e-13 * largest, "inv {isa:?} n={n} {scale:?}");
+                } else {
+                    assert_eq!(y1, y2, "inv {isa:?} n={n} {scale:?}: not the scalar bits");
+                }
+            }
+        }
+    }
+}

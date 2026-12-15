@@ -626,6 +626,28 @@ D41: the real FFT is a complex FFT of half the length and a split
     length `N/2`, RFFT-6 of the C++ spec).
 *   **Not decided / not done:** only power-of-two lengths from 2 (odd lengths come with the mixed
     radix and Bluestein steps, `planned.md`); a half-spectrum output (`N/2 + 1` bins); a SIMD split
-    (the C++ library takes two values of `k` at once, its D66, D71), which B27 says is worth doing; the DCT-II, which is the next commit of step 5.
+    (the C++ library takes two values of `k` at once, its D66, D71; done in D42); the DCT-II, which is the next commit of step 5.
 *   **Measured (B27):** 1.26x to 2.76x (forward) and 1.21x to 2.64x (inverse) the time of `realfft`, with the
     scalar split; the benchmark is `benches/real_fft.rs`.
+
+
+D42: the split of the real FFT in AVX2
+--------------------------------------
+*   **What:** `avx2::real_split_fwd_pairs` and `avx2::real_split_inv` (both forms of the instruction
+    set, D24): the split step of `RealFft` takes two bins at once. Forward: the bins `k` and `k + 1`
+    and their mirrors `m - k`, `m - k - 1` (and the conjugates `n - k`, `m + k`, ...) for `k = 1, 3, ...`
+    while the vectors at `k` and at `m - k - 1` do not overlap (`2k + 3 <= m`); the vector at
+    `m - k - 1` is reversed (`permute2f128`), as the twiddle factors there. The scalar code does bin 0
+    and the rest (the middle, at most a few bins). Inverse: bins `k` and `k + 1` below `m`, contiguous
+    (from `n = 4`; `n = 2` stays scalar). The operations and their order are those of the scalar
+    code, so `Isa::Avx2` gives the scalar bits (tested) and `Isa::Avx2Fma` differs by rounding as
+    everywhere (D24). `RealFft::with_kernel_isa` and `isa()` give the tests a handle; the split follows the
+    instruction set of the inner complex transform. SSE2 and NEON keep the scalar split: one value
+    per vector would not do more than the scalar code.
+*   **Why:** B27: the scalar split and the copy were about 40% of the time (a cross-run estimate); the
+    C++ library does the same with two bins at once (its D66, D71).
+*   **Measured (B28):** the forward transform takes 0.74 to 1.08 of its time in B27, the inverse 0.60 to 1.00; against
+    `realfft` 1.05 to 3.01 (forward) and 0.90 to 2.12 (inverse).
+*   **Limit:** still slower than `realfft` at every length for the forward transform, and at the shortest
+    lengths and at 2^20 for both; not investigated. The copy of the input into the spectrum buffer
+    is a separate pass (the C++ library skips it, its D45, D67). One CPU measured.
