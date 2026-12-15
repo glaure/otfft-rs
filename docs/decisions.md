@@ -572,3 +572,19 @@ D38: the NEON stage of Dit8
     targets; run by the `macos-latest` CI job. No speed is claimed. The SSE2 form is slow at some
     lengths (D32); whether the NEON one is was not measured.
 *   **Limit:** `Dit16` is open. No measurement.
+
+
+D39: the NEON stage of Dit16
+----------------------------
+*   **What:** `neon::dit16_stage` with `dft16`, the scalar stage with one `Complex` per vector, as the
+    SSE2 stage (D33): the inputs are multiplied by the twiddle factors, then the 16-point DFT
+    follows, the same operations in the same order (separate multiply and add, D34). No special case
+    for `s = 1`. `Kernel::has_neon` is true for `Dit16`, so for every class; the radix-2 stage stays
+    scalar.
+*   **Why:** README step 6, one kernel per commit.
+*   **Not measured, not run here:** as D34. Checked with `cargo clippy --lib` for two AArch64
+    targets; run by the `macos-latest` CI job. No speed is claimed. The SSE2 form is slower than the
+    scalar one at some lengths (D33); whether the NEON one is was not measured. AArch64 has 32
+    vector registers against 16 for SSE2, so the guess about register spills (D33) may not hold.
+*   **Limit:** `detect()` does not choose `Neon`; that needs measurements on an ARM machine. No
+    measurement.
