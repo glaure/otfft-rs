@@ -1,5 +1,6 @@
-//! The straight-line transforms for the lengths 2, 4, 8 and 16 (D49): a plan from `new` uses
-//! them, a plan with a class (`with_kernel_isa`) runs the stages.
+//! The straight-line transforms for the lengths 2, 4, 8 and 16 (D49) and the register transforms
+//! of 16 and 32 with AVX2 (D58): a plan from `new` uses them, a plan with a class
+//! (`with_kernel_isa`) runs the stages.
 
 use otfft_rs::{Complex, ComplexFft, Direction, Isa, Kernel, Scale};
 
@@ -26,8 +27,8 @@ fn direct(x: &[Complex], sign: f64) -> Vec<Complex> {
 }
 
 #[test]
-fn lengths_2_to_16_match_the_direct_sum_in_both_directions_and_all_scales() {
-    for n in [2usize, 4, 8, 16] {
+fn lengths_2_to_32_match_the_direct_sum_in_both_directions_and_all_scales() {
+    for n in [2usize, 4, 8, 16, 32] {
         let x = signal(n);
         let plan = ComplexFft::new(n).unwrap();
         for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {

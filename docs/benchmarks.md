@@ -1391,3 +1391,32 @@ B42: against the C++ library, resident input, complex and real, 2^1 to 2^23, smo
     for 2^3 to 2^8 (the fixed cost of a call, B33), 2.9x at N = 2. Smooth lengths 1.3x to 1.8x.
 *   **Not claimed:** why the C++ library is faster at a length: its code was not read for this, nor profiled; the numbers of B15
     (fresh mode, an earlier state of this library) are not repeated here. One CPU; one machine; two runs.
+
+
+B43: complex 16 and 32 with the register transform, against the C++ library and RustFFT
+--------------------------------------------------------------------------------------
+*   **Machine, compiler, programs:** as B42 (Ryzen 9 3900X, one thread, rustc 1.100.0, DEWETRON/otfft a5c21c2 built with g++ 15.2.0,
+    RustFFT 6.4.1), 2026-12-15, load average about 1.
+*   **Command:** C++: `otfft_bench --lib OTFFT --threads 1 --input resident --kinds complex --sizes pow2all --max-n 256
+    --samples 7`; Rust: a harness outside the repository with the method of B42 (resident, refill every 64 runs, median of 7
+    samples of 2 ms, forward, no scale, in place), for `ComplexFft::new` and RustFFT's `process_with_scratch`. One pass.
+
+| N | before (B42) | after | C++ | RustFFT | after / C++ |
+|--:|-------------:|------:|----:|--------:|------------:|
+| 2 | 5.8 ns | 5.8 ns | 6.9 ns | 3.0 ns | 0.84 |
+| 4 | 6.4 ns | 6.6 ns | 7.6 ns | 6.1 ns | 0.87 |
+| 8 | 13.3 ns | 13.6 ns | 10.6 ns | 9.6 ns | 1.28 |
+| 16 | 33.1 ns | 13.7 ns | 14.2 ns | 13.8 ns | 0.96 |
+| 32 | 92.4 ns | 30.6 ns | 29.2 ns | 27.1 ns | 1.05 |
+| 64 | 131 ns | 107 ns | 56.3 ns | 61.9 ns | 1.90 |
+| 128 | 269 ns | 242 ns | 125.6 ns | 129.6 ns | 1.92 |
+| 256 | 431 ns | 391 ns | 304.5 ns | 294.7 ns | 1.29 |
+
+*   **Reading:** 16 and 32 are at the C++ and RustFFT times (0.96x and 1.05x of the C++ time; they were 2.4x and 3.3x in B42).
+    "Before" is B42's run, in which 16 took 33 ns (23.5 ns in a quieter run of another harness that ran at the same time
+    as the development), so part of the gain at 16 is noise of the first harness; the gain at 32 is 3x. 64 and 128 are
+    unchanged by this step (the differences are noise of the two runs) and stay at 1.9x the C++ time.
+*   **How the development went (perf, N = 64, instructions per call):** the stages take about 1900 instructions and 560 cycles
+    (the first stage 37%); the register version with loops took 1260 (17% in `memset` of the zeroed arrays), 1180 with
+    macro-unrolled loops but 600 cycles because of 440 vector moves through the stack; so the same design is only good
+    while the live vectors fit the 16 registers (N = 16, 32).

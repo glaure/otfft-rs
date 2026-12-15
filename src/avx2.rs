@@ -18,6 +18,26 @@
 use crate::Complex;
 use std::arch::x86_64::*;
 
+/// Repeats the block `$b` with `$i` set to 0, 1, ... `$n - 1` (a literal), as separate code:
+/// the loops of the register transforms are unrolled by construction, not by the optimiser.
+macro_rules! unroll {
+    (2, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } }};
+    (4, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } { let $i = 2_usize; $b } { let $i = 3_usize; $b } }};
+    (8, $i:ident, $b:block) => {{ { let $i = 0_usize; $b } { let $i = 1_usize; $b } { let $i = 2_usize; $b } { let $i = 3_usize; $b } { let $i = 4_usize; $b } { let $i = 5_usize; $b } { let $i = 6_usize; $b } { let $i = 7_usize; $b } }};
+}
+
+/// `unroll!` for a count that is a constant of the function (2, 4 or 8).
+macro_rules! unroll_n {
+    ($n:expr, $i:ident, $b:block) => {
+        match $n {
+            2 => unroll!(2, $i, $b),
+            4 => unroll!(4, $i, $b),
+            8 => unroll!(8, $i, $b),
+            _ => unreachable!("2, 4 or 8"),
+        }
+    };
+}
+
 /// `a * wr` and `swapped * wi` combined without fused multiply-add: two products, then the
 /// alternating subtraction and addition.
 macro_rules! cmul_plain {
@@ -300,8 +320,13 @@ macro_rules! stages {
         #[inline]
         #[target_feature(enable = $features)]
         fn twiddle_pair(w0: Complex, w1: Complex, inverse: bool) -> (__m256d, __m256d) {
-            let (w0, w1) = if inverse { (w0.conj(), w1.conj()) } else { (w0, w1) };
-            (_mm256_set_pd(w1.re, w1.re, w0.re, w0.re), _mm256_set_pd(w1.im, w1.im, w0.im, w0.im))
+            // [re0, im0, re1, im1], then the real parts and the imaginary parts doubled
+            let v = _mm256_set_m128d(_mm_set_pd(w1.im, w1.re), _mm_set_pd(w0.im, w0.re));
+            let wr = _mm256_permute_pd::<0b0000>(v);
+            let wi = _mm256_permute_pd::<0b1111>(v);
+            // the inverse conjugates: the sign of the imaginary part flips (as `Complex::conj`)
+            let wi = if inverse { _mm256_xor_pd(wi, _mm256_set1_pd(-0.0)) } else { wi };
+            (wr, wi)
         }
 
         /// Complex conjugate of both values of `z`, as `Complex::conj`.
@@ -923,6 +948,111 @@ macro_rules! stages {
             if p < m {
                 scalar(dst, p);
             }
+        }
+
+        /// `w` of the plan's table as the pair that `mul` takes, conjugated for the inverse.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn bcast(w: Complex, inverse: bool) -> (__m256d, __m256d) {
+            let w = if inverse { w.conj() } else { w };
+            (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+        }
+
+        /// The DFT of 8 vectors, each holding the same-index value of two independent signals: no
+        /// shuffles (the lanes never meet). Radix 2 first, then two of 4, natural order.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn lanes8(a: [__m256d; 8], twiddle: &[Complex], inverse: bool) -> [__m256d; 8] {
+            let t = twiddle.len() / 8; // table index of `exp(-2 pi i / 8)`
+            let mut b = [_mm256_setzero_pd(); 4];
+            let mut c = [_mm256_setzero_pd(); 4];
+            unroll!(4, j, {
+                b[j] = _mm256_add_pd(a[j], a[j + 4]);
+                let d = _mm256_sub_pd(a[j], a[j + 4]);
+                c[j] = if j == 0 {
+                    d
+                } else if j == 2 {
+                    mul_j(d, inverse)
+                } else {
+                    let (wr, wi) = bcast(twiddle[j * t], inverse);
+                    mul(d, wr, wi)
+                };
+            });
+            let (e, o) = (dft4(b[0], b[1], b[2], b[3], inverse), dft4(c[0], c[1], c[2], c[3], inverse));
+            [e[0], o[0], e[1], o[1], e[2], o[2], e[3], o[3]]
+        }
+
+        /// The transform of `x` in place for `N` = 16 or 32 (`twiddle` the plan's table), written as
+        /// four rows of `M = N / 4`: the 4-point DFTs down the columns (two columns per vector), the
+        /// twiddle factors, then two lane-parallel DFTs of length `M` over the rows (a lane per row
+        /// of a pair of rows, after exchanging the 128-bit halves). Every value stays in a register
+        /// or on the stack and no stage reads memory but the twiddle table. The scale `k` is applied
+        /// if `SCALE`. Not the arithmetic order of the stage classes: results differ in the last bits.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[allow(unused_assignments)] // `saved` is written by the first pair only
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn small_dft<const N: usize, const M: usize, const HV: usize, const SCALE: bool>(
+            x: &mut [Complex],
+            twiddle: &[Complex],
+            inverse: bool,
+            k: f64,
+        ) {
+            assert!((N == 16 || N == 32) && M * 4 == N && HV * 2 == M && x.len() == N && twiddle.len() == N);
+            let m = M; // length of a row
+            let xp = x.as_mut_ptr();
+            let kv = _mm256_set1_pd(k);
+            let mut saved = [_mm256_setzero_pd(); M];
+            unroll!(2, pair, {
+                // lanes: row `2 pair` and row `2 pair + 1` of the 4 x M matrix `x[M r + c]`; the
+                // columns are transformed again for each pair, so that only the vectors of one
+                // pair are alive at a time
+                let mut u = [_mm256_setzero_pd(); M];
+                unroll_n!(HV, c, {
+                    // SAFETY: the vector `r * HV + c` has the values `2 (r * HV + c)` and the next
+                    // one, below `N` (`4 * HV * 2 = N`).
+                    let o = unsafe {
+                        dft4(
+                            load(xp.add(2 * c)),
+                            load(xp.add(2 * (HV + c))),
+                            load(xp.add(2 * (2 * HV + c))),
+                            load(xp.add(2 * (3 * HV + c))),
+                            inverse,
+                        )
+                    };
+                    // row `r` of the column pair `c` times the twiddle factors `exp(-+ 2 pi i r n2 / N)`
+                    let row = |r: usize| {
+                        if r == 0 {
+                            o[0]
+                        } else {
+                            let (wr, wi) = twiddle_pair(twiddle[r * 2 * c], twiddle[r * (2 * c + 1)], inverse);
+                            mul(o[r], wr, wi)
+                        }
+                    };
+                    let (a, b) = (row(2 * pair), row(2 * pair + 1));
+                    u[2 * c] = _mm256_permute2f128_pd::<0x20>(a, b);
+                    u[2 * c + 1] = _mm256_permute2f128_pd::<0x31>(a, b);
+                });
+                let mut z = [_mm256_setzero_pd(); M]; // natural order
+                match M {
+                    4 => z.copy_from_slice(&dft4(u[0], u[1], u[2], u[3], inverse)),
+                    8 => z.copy_from_slice(&lanes8(std::array::from_fn(|i| u[i]), twiddle, inverse)),
+                    _ => unreachable!("N is 16 or 32"),
+                }
+                if pair == 0 {
+                    // the input is still needed by the second pair: keep the outputs
+                    saved = z;
+                } else {
+                    unroll_n!(m, k2, {
+                        for (v, p) in [(saved[k2], 0), (z[k2], 1)] {
+                            let v = if SCALE { _mm256_mul_pd(v, kv) } else { v };
+                            // SAFETY: the output vector `2 k2 + p` is below `N / 2`, as `k2 < M`.
+                            unsafe { store(xp.add(2 * (2 * k2 + p)), v) };
+                        }
+                    });
+                }
+            });
         }
 
         }

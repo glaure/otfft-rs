@@ -67,6 +67,8 @@ inputs.
    7. NEON: `Isa::Neon` and the stages of every class are written (D34 to D39), checked by CI only (no ARM machine here, no
       measurement). Next: measure on an ARM machine, then `detect()`.
 
+   Complex 16 and 32 with AVX2 run in registers (D58, B43): 13.7 ns and 30.6 ns, at the times of the C++ library and RustFFT; 64 and 128 are still 1.9x the C++ time.
+
    Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),
    and for large N the classes `TwoPhase` and `FourStep` (D43, D63).
 5. [ ] Real FFT and DCT-II (C++: `RealFFT`, `RealDCT`).
