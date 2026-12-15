@@ -742,3 +742,29 @@ D46: threads with `std::thread::scope` and a two-phase transform
     real FFT, DCT, mixed radix and Bluestein; thresholds per class or CPU; the two-phase scheme on
     one thread (the plain plan is 17 times slower at 2^20 than at 2^18, B29, so it may win there);
     NUMA and affinity. Measured on one machine only.
+
+
+D47: tuning table as a value, and `ffttune` as a binary of the crate
+-------------------------------------------------------------------
+*   **What:** `Tuning` (`src/tuning.rs`) holds entries `(isa, log2 N) -> Kernel`, reads and writes the
+    text format of the C++ tuning file (its D22, D23) for the serial table, with `isa` in place of the
+    backend, and `ComplexFft::with_tuning(n, &Tuning)` plans with it. `ffttune`
+    (`src/bin/ffttune.rs`) measures every class per length on one instruction set and writes the
+    file, then reads it back with the library. The classes are checked against the result of `Dif4`
+    (the C++ tool does the same) before they are timed.
+*   **Differs from C++:** there the file is loaded into a global store under a mutex
+    (`loadTuningFile`, `resetTuning`) and `selectAlgorithm` asks it first, so every plan changes. Here
+    the table is a value that the caller passes, so a test or a thread cannot change another one's
+    plans, there is no global state, and `ComplexFft::new` is unchanged. The cost: a program must
+    call `with_tuning` itself. Also no `serial`/`threaded` column (the threaded plan has no table,
+    D46), and the tool is built by `cargo build` (it has no dependency).
+*   **Why:** README step 8. The best class differs between CPUs (README step 3, B30), and a file
+    lets a machine use its own optimum without a rebuild (C++ D22).
+*   **Rejected:** a global store (tests run in parallel and would depend on each other; AGENTS.md prefers
+    safe, simple code); writing Rust source for the table (needs a rebuild, C++ D12); changing the
+    built-in rule from this one run (it would need a measurement on more than one machine, as the C++
+    D12 says, and a reviewed commit).
+*   **Not done:** a check of the file against the CPU, compiler and thread count (the comments only
+    record the CPU); a threaded table; tuning for the real FFT, DCT, mixed radix and Bluestein; a
+    loader through an environment variable; a run-time calibration; a comparison of tuned against
+    default plans (B30 gives the table, not that comparison).

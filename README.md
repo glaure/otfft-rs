@@ -87,12 +87,16 @@ inputs.
    two-phase transform on `std::thread::scope` (not rayon: the library has no dependencies, D46,
    CFFT-16), from 2^20 (B29). Open: a thread pool, the real FFT and DCT on threads.
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
-8. [ ] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times
+8. [x] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times
    every kernel of step 3 per power-of-two length, checks each result against the direct sum or
    a reference kernel, prints a table, and writes a tuning file that the library can load to pick
    the fastest class per length. Needs the kernels of step 3 (the table of the fastest class
    there is first written by hand from the measurements); worth more after the SIMD kernels of
    step 4.
+   Done: `src/bin/ffttune.rs` (`cargo run --release --bin ffttune -- --out FILE`), `Tuning` and
+   `ComplexFft::with_tuning` (D47, `docs/spec/tuning.md`); measured table in B30. The built-in rule
+   `Kernel::default_for_isa` is unchanged. Open: threaded table, other lengths, a check of the file
+   against the machine.
 
 ## Design notes
 
