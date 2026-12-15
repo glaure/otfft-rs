@@ -16,7 +16,8 @@ Rules
     classes and SSE2 are open.
 *   **PLN-3** `[planned]` Real FFT and DCT-II (C++: `RealFFT` with N output values, input of `inv`
     destroyed; `RealDCT`). README step 5. Done: `RealFft` for power-of-two lengths (`real.md`,
-    D41); the benchmark against `realfft` is `benches/real_fft.rs` (B27); the DCT-II is open.
+    D41); the benchmark against `realfft` is `benches/real_fft.rs` (B27, B28); the DCT-II is `RealDct` (`dct.md`,
+    D43).
 *   **PLN-4** `[planned]` Any length: mixed radix with 3, 5 and 7, and Bluestein for a prime factor
     above 100 (C++ CFFT-5, CFFT-7, D13). Index products use `u64`, so the overflow of C++ issue #16
     cannot happen. README step 6.
