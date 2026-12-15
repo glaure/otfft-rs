@@ -545,3 +545,16 @@ D36: the NEON stage of Dif16
 *   **Not measured, not run here:** as D34. Checked with `cargo clippy --lib` for two AArch64
     targets; run by the `macos-latest` CI job. No speed is claimed.
 *   **Limit:** the `Dit` classes are open. No measurement.
+
+
+D37: the NEON stage of Dit4
+---------------------------
+*   **What:** `neon::dit4_stage`, the scalar stage with one `Complex` per vector, as the SSE2 stage
+    (D31): the inputs are multiplied by the twiddle factors, then the 4-point DFT follows, the same
+    operations in the same order (separate multiply and add, D34). No special case for `s = 1`.
+    `Kernel::has_neon` is true for `Dit4`; its other stages are `radix4_last` (D34) and the scalar
+    radix-2 stage.
+*   **Why:** README step 6, one kernel per commit.
+*   **Not measured, not run here:** as D34. Checked with `cargo clippy --lib` for two AArch64
+    targets; run by the `macos-latest` CI job. No speed is claimed.
+*   **Limit:** `Dit8` and `Dit16` are open. No measurement.
