@@ -672,6 +672,8 @@ D43: the DCT-II through the real FFT of the same length
 
 D44: mixed radix with one generic scalar stage
 ----------------------------------------------
+*   **Status:** the generic stage is replaced by butterflies per radix in D52 (the plan's radices, the table of
+    twiddle factors and the order of the radices stay); `roots` is gone from the plan.
 *   **What:** `ComplexFft::new(n)` accepts a length that is not a power of two and has only the prime
     factors 2, 3, 5 and 7. The plan holds the radices (largest first: 7, 5, 3, then 4, and a 2 if
     one factor 2 is left) and their roots of unity. One generic stage (`src/mixed.rs`) does the
@@ -857,3 +859,21 @@ D51: measured: mixed radix and Bluestein against RustFFT (no code change)
     `r^2` per butterfly), so radix-specific butterflies and SIMD (README step 6, next) come before any change to
     Bluestein; for a prime factor below about 100 a direct radix (11, 13, ...) or a smooth padded length
     (C++ D13, D42) would be the candidate for the short primes. Neither was tried; the break-even is not measured.
+
+
+D52: butterflies per radix for the mixed-radix stages
+-----------------------------------------------------
+*   **What:** `src/mixed.rs` has one stage function per radix 2, 3, 4, 5 and 7 (`stage_r`, a const generic over the radix
+    and the direction) instead of the generic stage of D44. The butterfly of 2 is a sum and a difference; of 4 it is
+    the one of `small.rs` (D49); of 3, 5 and 7 it is `dft_odd`: with `s_j = a_j + a_(r-j)` and `d_j = a_j - a_(r-j)`
+    the outputs `X[m]` and `X[r-m]` are `a_0 + sum of cos(2 pi j m / r) s_j` plus and minus `-i` times `sum of
+    sin(2 pi j m / r) d_j`, which is `(r - 1)^2` real multiplications against `4 r^2`. The twiddle factors of a
+    butterfly (`exp(-+2 pi i p t / n)`) are read once per `p`, not once per value, and the multiplication is skipped
+    for `p = 0` and `t = 0`. The roots of unity table of the plan is no longer needed.
+*   **Why:** B35: the mixed radix took 8x to 16x the time of RustFFT, with the generic stage as the cause (r^2 complex
+    multiplications, a modulo and a twiddle read per value). B36: 0.16 to 0.48 of the time after, 2.1x to 5.3x RustFFT.
+*   **Rejected:** a Winograd or Rader algorithm for 5 and 7 (fewer multiplications, more additions and more code;
+    the symmetric form is short and gets most of the gain); radix 8 or 16 for the powers of two inside a mixed length
+    (the radix-4 and -2 stages stay; the plan's radix choice is unchanged).
+*   **Not done:** SIMD stages (AVX2 passes for 3, 5 and 7 as in the C++ library's D28, D64), a different order of the
+    radices, fusing a radix 2 or 4 stage with a prime one, the smooth padding of Bluestein. Measured on one CPU.

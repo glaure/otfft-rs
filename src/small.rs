@@ -25,7 +25,7 @@ const W16: [Complex; 8] = [
 
 /// The factor `w` of a forward transform, conjugated for an inverse one.
 #[inline(always)]
-fn dir<const INV: bool>(w: Complex) -> Complex {
+pub(crate) fn dir<const INV: bool>(w: Complex) -> Complex {
     if INV { w.conj() } else { w }
 }
 
@@ -36,12 +36,12 @@ fn dft2(a: Complex, b: Complex) -> [Complex; 2] {
 
 /// Multiplication by -i (forward) or +i (inverse).
 #[inline(always)]
-fn mj<const INV: bool>(z: Complex) -> Complex {
+pub(crate) fn mj<const INV: bool>(z: Complex) -> Complex {
     if INV { Complex::new(-z.im, z.re) } else { Complex::new(z.im, -z.re) }
 }
 
 #[inline(always)]
-fn dft4<const INV: bool>(x: [Complex; 4]) -> [Complex; 4] {
+pub(crate) fn dft4<const INV: bool>(x: [Complex; 4]) -> [Complex; 4] {
     let (apc, amc) = (x[0] + x[2], x[0] - x[2]);
     let (bpd, bmd) = (x[1] + x[3], mj::<INV>(x[1] - x[3]));
     [apc + bpd, amc + bmd, apc - bpd, amc - bmd]

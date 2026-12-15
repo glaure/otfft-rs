@@ -81,8 +81,8 @@ inputs.
    Also from the C++ library: large prime factors go to Bluestein (D13), which pads to a smooth length
    and makes the spectrum of its kernel once (D41, D42); AVX passes for radix 3, 5 and 7 (D28, D64).
    Done: `ComplexFft::new` takes lengths with the prime factors 2, 3, 5 and 7, with generic scalar
-   mixed-radix stages (D44, CFFT-14): 8x to 16x the time of RustFFT (B35). Bluestein for the other lengths, padded to a power of
-   two (D45, CFFT-15): 1.2x to 1.8x from N = 101, 8x to 15x for N = 11, 13, 22 (B35). Next: radix-specific butterflies and SIMD, the real FFT and
+   mixed-radix stages (D44, CFFT-14), with a butterfly per radix since D52: 2.1x to 5.3x the time of RustFFT (B36; it was 8x to 16x, B35). Bluestein for the other lengths, padded to a power of
+   two (D45, CFFT-15): 1.2x to 1.8x from N = 101, 8x to 15x for N = 11, 13, 22 (B35). Next: SIMD stages for mixed radix, the real FFT and
    the DCT for these lengths.
 7. [x] Threads, thresholds at the measured break-even (C++ D17). Done: `ComplexFft::with_threads`, a
    fused two-phase transform after the C++ `TwoPhase` on `std::thread::scope` (not rayon: the library has
