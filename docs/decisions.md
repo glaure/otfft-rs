@@ -716,3 +716,29 @@ D45: Bluestein for any prime factor above 7, padded to a power of two
 *   **Not done:** a smooth padded length, the break-even against the generic stage (so a length such
     as 11 or 13 may be faster there), real FFT and DCT for these lengths, speed (no benchmark, no
     speed is claimed).
+
+
+D46: threads with `std::thread::scope` and a two-phase transform
+-----------------------------------------------------------------
+*   **What:** `ComplexFft::with_threads(t)` (and `with_threads_from(t, min_len)`) gives a power-of-two
+    plan a threaded run. `N = A B` with `A = 2^ceil(log2 N / 2)`: transpose, `B` transforms of length
+    `A`, a transpose that multiplies by `exp(-+2 pi i j k / N)` and by the scale, `A` transforms of length
+    `B`, a transpose, and a copy back (`src/threads.rs`). The two row plans have the class and
+    instruction set of the plan. Each phase gives chunks of whole rows (`chunks_mut`) to the threads
+    of one `std::thread::scope`, the first chunk on the calling thread, so the code is safe. The work
+    space is the scratch buffer of the call (`x` and `y` serve as each other's scratch for the rows), so
+    `scratch_len()` is unchanged. The default is one thread; the minimum length is `THREADS_MIN_LEN` = 2^20.
+*   **Differs from the plan in the README:** it said `rayon` as an optional feature. AGENTS.md 3 keeps the
+    library free of dependencies, so the threads are `std::thread`. It is a run-time setting of the plan,
+    not a Cargo feature, because it costs nothing when unused. It also differs from C++ (OpenMP inside
+    each stage, D17): the C++ library has a two-phase class as well (`TwoPhase`, its D35, D40), and
+    this is that scheme with the rows as the unit of work.
+*   **Threshold:** from B29, one pass on a 12-core machine: the cost of 5 scopes (thread starts, 250 µs
+    to 1.3 ms) makes every thread count lose up to 2^18; at 2^19 two threads still lose; from 2^20 all
+    win. One threshold for all thread counts and classes, as in the C++ choice of a compromise (its
+    D17); `with_threads_from` lets the caller set another.
+*   **Not done:** a thread pool (the starts are most of the cost: a persistent pool would move the
+    break-even down, and needs shared state and probably `unsafe` or a dependency); threads for the
+    real FFT, DCT, mixed radix and Bluestein; thresholds per class or CPU; the two-phase scheme on
+    one thread (the plain plan is 17 times slower at 2^20 than at 2^18, B29, so it may win there);
+    NUMA and affinity. Measured on one machine only.
