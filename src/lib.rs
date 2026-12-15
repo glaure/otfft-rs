@@ -837,8 +837,10 @@ impl ComplexFft {
     /// `radix4_last` in the instruction set of the plan.
     fn radix4_last_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
-        sse2_stage!(self, true, radix4_last::<SCALE>(src, dst, s, inverse, k));
-        avx2_stage!(self, s >= 2, radix4_last::<SCALE>(src, dst, s, inverse, k));
+        {
+            sse2_stage!(self, true, radix4_last::<SCALE>(src, dst, s, inverse, k));
+            avx2_stage!(self, s >= 2, radix4_last::<SCALE>(src, dst, s, inverse, k));
+        }
         self.radix4_last::<SCALE>(src, dst, s, inverse, k);
     }
 
