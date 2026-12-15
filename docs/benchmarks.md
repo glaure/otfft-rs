@@ -904,3 +904,37 @@ B27: the real FFT against `realfft`, scalar split
 N/2 is only part of it: the AVX2 `Dif4` of length 32768 takes 115.20 µs in B20 (another run), against 200.95 µs
 for the whole real transform of N = 65536 here, so the scalar split and the copy would take about 40% of it.
 That is a cross-run estimate, not a measurement of the split. One CPU only.
+
+
+B28: the real FFT against `realfft`, AVX2 split
+-----------------------------------------------
+*   **Machine, compiler, crates:** as B27. A single pass, so noise of about 5% applies (B3, B4); the load
+    average was 0.6 when it started (0.1 in B27).
+*   **Command:** `cargo bench --bench real_fft -- --noplot`, as B27, with the split step of
+    `otfft-rs` in AVX2 (`Isa::Avx2`, D42): two bins and their mirrors at once. The `realfft` columns are
+    this run's, not B27's. The columns "vs B27" divide the time of `otfft-rs` here by its time there.
+
+| N         | fwd otfft-rs | fwd realfft | otfft-rs / realfft | vs B27 | inv otfft-rs | inv realfft | otfft-rs / realfft | vs B27 |
+|----------:|-------------:|------------:|-------------------:|-------:|-------------:|------------:|-------------------:|-------:|
+| 16        | 56 ns | 19 ns | 3.01 | 1.08 | 39 ns | 22 ns | 1.80 | 0.74 |
+| 32        | 71 ns | 34 ns | 2.08 | 0.92 | 49 ns | 35 ns | 1.42 | 0.60 |
+| 64        | 162 ns | 67 ns | 2.42 | 1.02 | 120 ns | 65 ns | 1.83 | 0.68 |
+| 256       | 478 ns | 262 ns | 1.82 | 0.87 | 361 ns | 274 ns | 1.32 | 0.64 |
+| 1024      | 1.89 µs | 1.30 µs | 1.45 | 0.79 | 1.59 µs | 1.28 µs | 1.24 | 0.70 |
+| 2048      | 3.75 µs | 2.87 µs | 1.31 | 0.81 | 3.10 µs | 2.92 µs | 1.06 | 0.67 |
+| 4096      | 7.71 µs | 6.27 µs | 1.23 | 0.78 | 7.04 µs | 6.15 µs | 1.15 | 0.72 |
+| 8192      | 14.87 µs | 14.09 µs | 1.05 | 0.74 | 12.97 µs | 14.39 µs | 0.90 | 0.67 |
+| 16384     | 39.23 µs | 31.82 µs | 1.23 | 0.90 | 33.38 µs | 30.45 µs | 1.10 | 0.77 |
+| 32768     | 73.30 µs | 66.62 µs | 1.10 | 0.79 | 68.94 µs | 65.67 µs | 1.05 | 0.77 |
+| 65536     | 166.71 µs | 142.14 µs | 1.17 | 0.83 | 149.59 µs | 148.41 µs | 1.01 | 0.77 |
+| 131072    | 338.19 µs | 313.06 µs | 1.08 | 0.88 | 305.75 µs | 312.40 µs | 0.98 | 0.82 |
+| 262144    | 780.88 µs | 652.54 µs | 1.20 | 0.86 | 729.54 µs | 682.11 µs | 1.07 | 0.84 |
+| 1048576   | 8.13 ms | 4.34 ms | 1.87 | 1.00 | 8.30 ms | 3.92 ms | 2.12 | 1.00 |
+
+**Reading:** the forward transform takes 1.05 to 3.01 of the time of `realfft` (B27: 1.26 to 2.76), the inverse 0.90 to 2.12
+(B27: 1.21 to 2.64). Compared with B27 the forward transform of `otfft-rs` takes 0.74 to 1.08 of its earlier time, the inverse
+0.60 to 1.00. The inverse is faster than `realfft` at N = 8192 (0.90) and level with it at 2^16 to 2^17; the forward transform
+is not faster at any length. What is left: at the shortest lengths (N = 16 to 64) it takes 2.1 to 3.0 of the
+time of `realfft` forward and 1.4 to 1.8 inverse, and at 2^20 1.9 forward and 2.1 inverse, unchanged by the split
+(1.00). Neither was investigated; the copy of the input and the inner complex transform of length N/2 are the
+candidates. One CPU only.
