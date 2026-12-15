@@ -20,9 +20,30 @@ pub(crate) struct Bluestein {
     kernel: Vec<Complex>,
 }
 
+/// The length `L >= 2 n - 1` of the convolution: a power of two, or a length with the prime factors
+/// 2, 3, 5 and 7 (mixed radix, D44) where its estimated time is smaller (D64). The estimate is `L`
+/// times a factor for the plan: 1 for a power of two, 1.15 for a mixed-radix plan, and 1.2 more where
+/// the power of two in `L` is below 8 (the first stage is then radix 2 or 4: more passes) or above
+/// 1024 (the strides of the stages map to few cache sets, as in D62).
+pub(crate) fn padded_len(n: usize) -> usize {
+    let min = 2 * n - 1;
+    let pow2 = min.next_power_of_two();
+    let mut best = (pow2 as f64, pow2);
+    // a mixed length above `pow2 / 1.15` cannot win
+    for l in min..(pow2 as f64 / 1.15) as usize {
+        let v2 = l.trailing_zeros();
+        let penalty = if !(3..=10).contains(&v2) { 1.15 * 1.2 } else { 1.15 };
+        let cost = l as f64 * penalty;
+        if cost < best.0 && crate::mixed::radices(l).is_some() {
+            best = (cost, l);
+        }
+    }
+    best.1
+}
+
 impl Bluestein {
     pub(crate) fn new(n: usize) -> Result<Self, Error> {
-        let padded = (2 * n - 1).next_power_of_two();
+        let padded = padded_len(n);
         let inner = ComplexFft::new(padded)?;
         // `k^2 mod 2n` keeps the angle small and exact; `k^2` is a `u64`, so no overflow below
         // 2^32 values (the C++ issue #16 was an `int` overflow in such an index product)
@@ -82,5 +103,29 @@ impl Bluestein {
             let y = if inverse { y.conj() } else { y };
             *out = if factor.is_some() { y.scale(f) } else { y };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::padded_len;
+
+    #[test]
+    fn the_padded_length_is_a_power_of_two_or_a_smooth_length_with_a_smaller_estimate() {
+        for n in 2..3000usize {
+            let l = padded_len(n);
+            assert!(l >= 2 * n - 1, "n {n}");
+            let pow2 = (2 * n - 1).next_power_of_two();
+            assert!(l == pow2 || (l < pow2 && crate::mixed::radices(l).is_some()), "n {n}: {l}");
+            if l != pow2 {
+                // a mixed length is chosen only well below the power of two
+                assert!((l as f64) * 1.15 < pow2 as f64, "n {n}: {l} against {pow2}");
+            }
+        }
+        // where the power of two is tight it stays
+        assert_eq!(padded_len(1009), 2048);
+        // where it is far above, the measured best candidates (B50): 7 smooth, not 2^12 * 49 and not 3 * 2^k
+        assert_eq!(padded_len(140009), 282_240);
+        assert_eq!(padded_len(100003), 201_600);
     }
 }

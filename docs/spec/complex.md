@@ -20,18 +20,21 @@ Rules
     `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`; the AVX2 stage equals the scalar one bit for bit: `the_avx2_stage_equals_the_scalar_stage_bit_for_bit` in `src/mixed.rs`)
 *   **CFFT-15** `[done]` `ComplexFft::new(n)` makes a plan for every `n >= 1`. A length with a prime factor
     above 7 runs Bluestein's algorithm (D45): the chirp `exp(-i pi k^2 / N)` (`k^2 mod 2N` in `u64`, so no
-    overflow), a circular convolution of the padded length `L`, the next power of two of `2N - 1`, with
-    the plan of CFFT-1, and the spectrum of the kernel made once in `new`. Both directions and all three
+    overflow), a circular convolution of the padded length `L >= 2N - 1`, with the plan of CFFT-1 (a power of two) or of
+    CFFT-14 (a smooth length that `padded_len` estimates to be faster, D64: 24 for 11, 201600 for 100003,
+    282240 for 140009; 2048 for 1009), and the spectrum of the kernel made once in `new`. Both directions and all three
     scales match the direct sum in every bin (error below `1e-9 * N`) for every such length from 11 to
     300 and in sample bins for 46349, 65537 and 11*13*17*19*23; `fwd` then `inv` and `fwd0` then `invn`
     give back the input for 11, 13, 22, 101, 1009, 10007 and 100003; the prime 1000003 runs in under
-    10 s in a debug build. `scratch_len()` is `2 L` for such a plan (ERR-2); it has no class
+    10 s in a debug build. `scratch_len()` is `2 L` for such a plan (ERR-2; for 11 it is 48); it has no class
     (`kernel()` is `None`) and `isa()` is that of the inner transform. Speed: a `[gap]`: 1.2x to 1.8x the time of RustFFT
-    from N = 101, 8x to 15x at N = 11, 13 and 22 (B35).
+    from N = 101, 8x to 15x at N = 11, 13 and 22 (B35); the smooth padding takes 0.32x to 0.9x of the time with the power of two
+    where it applies (B50).
     (`every_length_with_a_large_prime_factor_matches_the_direct_sum`,
     `large_lengths_with_big_index_products`, `forward_then_inverse_returns_the_signal`,
-    `a_prime_of_a_million_is_fast`, `zero_is_refused_and_wrong_buffers_change_nothing` in
-    `tests/bluestein.rs`)
+    `a_prime_of_a_million_is_fast`, `zero_is_refused_and_wrong_buffers_change_nothing`,
+    `a_smooth_padded_length_matches_the_direct_sum_and_round_trips` in `tests/bluestein.rs`;
+    `the_padded_length_is_a_power_of_two_or_a_smooth_length_with_a_smaller_estimate` in `src/bluestein.rs`)
 *   **CFFT-16** `[done]` `ComplexFft::with_threads(t)` returns the plan as a two-phase transform on `t`
     threads where that is faster (B32): for `t >= 2` from `ComplexFft::THREADS_MIN_LEN` (2^19), for
     `t = 1` inside `ComplexFft::SERIAL_TWO_PHASE_LEN` (2^20 to 2^22); any other length, a plan that is not a power of
