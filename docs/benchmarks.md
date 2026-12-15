@@ -837,3 +837,35 @@ B25: SSE2 `Dit16` next to scalar `Dit16`, AVX2 `Dit16`, SSE2 `Dit4` and SSE2 `Di
 of the SSE2 `Dit4` time and 0.98 to 1.82 of the SSE2 `Dit8` time. The SSE2 `Dit16` is slower than the scalar one (1.06 to 1.22) at N=4096 and from 2^16 up, and
 2.1 to 4.1 times the SSE2 `Dit4` from N=2048. The stage is not tiled, and 16 values per butterfly with the twiddle
 factors exceed the 16 `xmm` registers; neither was tested as the cause (as for the AVX2 form, B19). One CPU only.
+
+
+B26: the six classes with SSE2, to choose the default class
+-----------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). A single pass, so noise of
+    about 5% applies (B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'complex_fwd/otfft-rs-(Dif8|Dif4-Sse2|Dif8-Sse2|Dif16-Sse2|Dit4-Sse2|Dit8-Sse2|Dit16-Sse2)/'`,
+    in place, no scaling, no copy, median of criterion's estimate. Every `-Sse2` column is the time
+    of that class with `Isa::Sse2` divided by that of `Dif4` with `Isa::Sse2`; the last two are
+    the scalar `Dif8` (the default class without SIMD, D23) and its time divided by that of the SSE2 `Dif4`.
+
+| N         | Dif4-Sse2 | Dif8 / Dif4 | Dif16 / Dif4 | Dit4 / Dif4 | Dit8 / Dif4 | Dit16 / Dif4 | Dif8 scalar | scalar Dif8 / Dif4-Sse2 |
+|----------:|----------:|------------:|-------------:|------------:|------------:|-------------:|------------:|------------------------:|
+| 16        | 41 ns | 1.53 | 2.07 | 0.96 | 1.32 | 1.51 | 77 ns | 1.89 |
+| 32        | 101 ns | 0.91 | 1.35 | 0.99 | 0.82 | 1.35 | 136 ns | 1.35 |
+| 64        | 184 ns | 1.31 | 1.19 | 0.96 | 1.07 | 1.16 | 362 ns | 1.97 |
+| 256       | 783 ns | 1.30 | 1.67 | 1.00 | 1.11 | 1.15 | 1.60 µs | 2.04 |
+| 1024      | 4.09 µs | 1.30 | 1.41 | 0.98 | 1.06 | 1.05 | 8.30 µs | 2.03 |
+| 2048      | 8.98 µs | 1.23 | 1.57 | 0.96 | 1.11 | 2.36 | 17.34 µs | 1.93 |
+| 4096      | 18.11 µs | 1.52 | 1.84 | 0.96 | 2.68 | 4.09 | 41.84 µs | 2.31 |
+| 8192      | 42.86 µs | 1.44 | 1.59 | 1.00 | 1.67 | 2.32 | 89.38 µs | 2.09 |
+| 16384     | 89.13 µs | 1.41 | 1.56 | 1.02 | 1.61 | 2.28 | 191.02 µs | 2.14 |
+| 32768     | 198.29 µs | 1.52 | 1.61 | 0.96 | 2.50 | 3.11 | 443.47 µs | 2.24 |
+| 65536     | 400.86 µs | 1.55 | 1.82 | 1.01 | 2.39 | 3.81 | 898.71 µs | 2.24 |
+| 131072    | 902.07 µs | 1.34 | 1.70 | 1.06 | 2.11 | 3.58 | 1.85 ms | 2.05 |
+| 262144    | 1.85 ms | 1.56 | 1.71 | 1.04 | 3.02 | 3.58 | 4.25 ms | 2.30 |
+| 1048576   | 22.25 ms | 0.91 | 1.11 | 1.03 | 1.17 | 1.95 | 23.41 ms | 1.05 |
+
+**Reading:** `Dif4` is the fastest SSE2 class or within 6% of it (`Dit4` is the same speed, 0.96 to 1.06)
+at every length except N=32, where `Dit8` takes 0.82 and `Dif8` 0.91 of its time, and 2^20, where `Dif8`
+takes 0.91. The SSE2 `Dif4` takes 0.43 to 0.95 of the time of the scalar `Dif8`. This is the rule of AVX2
+(D23, B15): `Dif4` up to 2^19, `Dif8` above. One CPU only; no CPU without AVX2 was measured.

@@ -63,8 +63,7 @@ inputs.
    5. Done: the `Dit` classes in AVX2 (D25 to D27, B17 to B19). Every class now has AVX2 stages.
    6. SSE2: `Isa::Sse2` with stages for every class, one per commit, is done (D28 to D33, B20 to B25; the time of the
       SSE2 stages is 0.26 to 0.72 of the scalar one for `Dif4`, 0.63 to 0.91 `Dif8`, 0.61 to 0.72 `Dif16`, 0.25 to 0.75
-      `Dit4`, 0.48 to 0.95 `Dit8` and 0.49 to 1.22 `Dit16`, on the Ryzen 3900X). Next: `detect()` and the default class
-      with SSE2 (D28).
+      `Dit4`, 0.48 to 0.95 `Dit8` and 0.49 to 1.22 `Dit16`, on the Ryzen 3900X). `detect()` chooses SSE2 when AVX2 is missing, with `Dif4` up to 2^19 (D40, B26).
    7. NEON: `Isa::Neon` and the stages of every class are written (D34 to D39), checked by CI only (no ARM machine here, no
       measurement). Next: measure on an ARM machine, then `detect()`.
 
