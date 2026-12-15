@@ -412,5 +412,6 @@ fn neon_is_available_on_aarch64_and_detect_does_not_choose_it() {
     assert_ne!(Isa::detect(), Isa::Neon);
     assert!(Kernel::Dif4.has_neon());
     assert!(Kernel::Dif8.has_neon());
-    assert!(!Kernel::Dif16.has_neon());
+    assert!(Kernel::Dif16.has_neon());
+    assert!(!Kernel::Dit4.has_neon());
 }
