@@ -971,3 +971,42 @@ B29: threaded two-phase transform against one thread
 *   **Also:** the one-thread plan takes 21.5 ms at 2^20 against 1.2 ms at 2^18, 17 times more for 4
     times the length: a cache effect. Not investigated here; the two-phase scheme with one thread
     might be faster than the plain plan at these lengths (open, not measured).
+
+
+B30: `ffttune`, the fastest class per length (AVX2, one thread)
+-----------------------------------------------------------
+*   **Machine, compiler:** as B1 (Ryzen 9 3900X, rustc 1.100.0); load average 0.9 when the first run
+    started and 1.0 when the second did.
+*   **Command:** `cargo run --release --bin ffttune -- --out FILE` (`Isa::Avx2`, lengths 2^1 to 2^22,
+    median of 9 batches of about 20 ms; one forward plus one inverse transform, scaled by `1/sqrt N`,
+    in microseconds). Run 1 is the table below; run 2 only the last column.
+*   **Reading:** the 5% tie mark is the tool's, and a single run has noise of that size (B3, B4). The
+    two runs give the same class at 2^6 to 2^15 and 2^18 to 2^22, but differ at 2^3 to 2^5, 2^16 and
+    2^17; the tool marks 2^16 and 2^17 as ties in run 2. `Dif4` and `Dit4` are within 12% of each other at
+    every length from 2^6 to 2^19. `Dit4` is faster than `Dif4` in run 1 by 6% at 2^7, 8% at 2^9, 11% at
+    2^11, 6% at 2^13, 11% at 2^15 and 9% at 2^17, and the second run agrees up to 2^15. From 2^20
+    `Dif8` wins (by 9% at 2^20). The default rule (`Kernel::default_for_isa`: `Dif4` up to 2^19,
+    `Dif8` above) differs from the fastest class at the odd lengths named; how much a tuned plan
+    gains over the default was not measured here, and the default rule is not changed (D47).
+
+| log2 N | Dif4 | Dif8 | Dif16 | Dit4 | Dit8 | Dit16 | fastest, run 1 | fastest, run 2 |
+|-------:|-----:|-----:|------:|-----:|-----:|------:|----------------|----------------|
+| 6  | 0.232 | 0.378 | 0.563 | 0.245 | 0.321 | 0.337 | Dif4 | Dif4 (tie) |
+| 7  | 0.596 | 0.841 | 1.322 | 0.562 | 0.712 | 0.751 | Dit4 | Dit4 (tie) |
+| 8  | 0.848 | 1.287 | 2.600 | 0.923 | 1.317 | 1.575 | Dif4 | Dif4 |
+| 9  | 2.604 | 3.048 | 5.994 | 2.399 | 2.737 | 3.600 | Dit4 | Dit4 |
+| 10 | 4.439 | 7.201 | 10.635 | 4.734 | 5.929 | 6.901 | Dif4 | Dif4 |
+| 11 | 12.213 | 13.404 | 25.347 | 10.832 | 13.639 | 30.021 | Dit4 | Dit4 |
+| 12 | 20.226 | 34.677 | 59.393 | 20.657 | 56.505 | 88.777 | Dif4 (tie) | Dif4 (tie) |
+| 13 | 56.197 | 85.405 | 127 | 52.726 | 85.114 | 121 | Dit4 | Dit4 |
+| 14 | 110 | 179 | 247 | 120 | 181 | 255 | Dif4 | Dif4 |
+| 15 | 274 | 420 | 565 | 244 | 601 | 754 | Dit4 | Dit4 |
+| 16 | 463 | 879 | 1230 | 491 | 1129 | 1823 | Dif4 | Dit4 (tie) |
+| 17 | 1319 | 1666 | 2763 | 1201 | 2283 | 3850 | Dit4 | Dif4 (tie) |
+| 18 | 2503 | 3853 | 5692 | 2802 | 6512 | 7855 | Dif4 | Dif4 |
+| 19 | 12818 | 14618 | 20928 | 13399 | 17346 | 25237 | Dif4 (tie) | Dif4 |
+| 20 | 45066 | 41110 | 54945 | 44852 | 45019 | 60496 | Dif8 | Dif8 |
+| 21 | 102149 | 90286 | 120638 | 104688 | 93446 | 116717 | Dif8 (tie) | Dif8 (tie) |
+| 22 | 210153 | 199441 | 320096 | 214080 | 216703 | 340014 | Dif8 | Dif8 |
+
+Lengths 2^1 to 2^5 (times of 0.04 to 0.4 µs; run 1 marks a tie at 2^2 to 2^5) are not in the table.

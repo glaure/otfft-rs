@@ -35,5 +35,6 @@ Files
 | ------------ | ----------------------------------------------------------------- |
 | `complex.md` | Complex in-place FFT: plan, forward, inverse, normalisation       |
 | `errors.md`  | Refused lengths and buffers                                       |
+| `tuning.md`  | The tuning table and the `ffttune` tool                           |
 | `build.md`   | Crate, dependencies, tests, platforms                             |
 | `planned.md` | Areas of the C++ library that are not ported yet                  |

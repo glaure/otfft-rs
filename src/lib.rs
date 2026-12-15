@@ -30,6 +30,7 @@ mod dct;
 mod mixed;
 mod real;
 mod threads;
+mod tuning;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
@@ -39,6 +40,7 @@ mod neon;
 
 pub use dct::RealDct;
 pub use real::RealFft;
+pub use tuning::{Tuning, TuningError, isa_from_name, isa_name, kernel_name};
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -232,8 +234,8 @@ impl Kernel {
     pub const ALL: &'static [Kernel] = &[Kernel::Dif4, Kernel::Dif8, Kernel::Dif16, Kernel::Dit4, Kernel::Dit8, Kernel::Dit16];
 
     /// The class that `ComplexFft::new` picks for length `n` on this CPU: `default_for_isa` with
-    /// `Isa::detect()`. A fixed rule from the measurements of `docs/benchmarks.md`, until the
-    /// tuning of README step 8 exists.
+    /// `Isa::detect()`. A fixed rule from the measurements of `docs/benchmarks.md`; a `Tuning`
+    /// (README step 8, D47) replaces it for the lengths it lists.
     pub fn default_for(n: usize) -> Kernel {
         Kernel::default_for_isa(n, Isa::detect())
     }
@@ -430,6 +432,18 @@ impl ComplexFft {
 
     pub fn is_empty(&self) -> bool {
         false
+    }
+
+    /// Plan for `n` with the class that `tuning` names for the length on `Isa::detect()`, or the
+    /// default class (`Kernel::default_for_isa`) where the table has no entry. A length that is not
+    /// a power of two is planned as `new` does (the table is for powers of two).
+    pub fn with_tuning(n: usize, tuning: &Tuning) -> Result<Self, Error> {
+        if n == 0 || !n.is_power_of_two() {
+            return Self::new(n);
+        }
+        let isa = Isa::detect();
+        let kernel = tuning.kernel(isa, n).unwrap_or_else(|| Kernel::default_for_isa(n, isa));
+        Self::with_kernel_isa(n, kernel, isa)
     }
 
     /// Shortest length that `with_threads` runs on several threads (D46).
