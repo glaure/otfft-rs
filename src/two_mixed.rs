@@ -38,8 +38,8 @@ pub(crate) struct TwoPhaseMixed {
 }
 
 /// The split `(M, R)` of `n`: `M` the largest divisor up to `sqrt(n)` that is at least 32, with
-/// `R <= 16 M` (a longer `R` makes the tile of phase 2 larger than the cache is worth). `None` where
-/// the split does not pay.
+/// `R <= 16 M` (a longer `R` makes the tile of phase 2 larger than the cache is worth), and neither
+/// `M` nor `R` a multiple of 256 (D62). `None` where there is none: the split does not pay.
 pub(crate) fn split(n: usize) -> Option<(usize, usize)> {
     if n < MIN_LEN {
         return None;
@@ -49,9 +49,13 @@ pub(crate) fn split(n: usize) -> Option<(usize, usize)> {
         m -= 1;
     }
     while m >= MIN_M {
-        if n.is_multiple_of(m) {
-            let r = n / m;
-            return (r <= 16 * m).then_some((m, r));
+        let r = n / m;
+        if n.is_multiple_of(m) && r <= 16 * m {
+            // a row of a multiple of 256 values is a stride of a multiple of 4 KiB: the strips of the
+            // phases then map to few sets of the L1 cache (D62)
+            if !m.is_multiple_of(256) && !r.is_multiple_of(256) {
+                return Some((m, r));
+            }
         }
         m -= 1;
     }
@@ -133,6 +137,27 @@ impl TwoPhaseMixed {
                 for (q, v) in row.iter().enumerate() {
                     x[k0 + b + q * m] = *v;
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split;
+
+    #[test]
+    fn the_split_is_the_largest_divisor_up_to_the_root_without_a_stride_of_4_kib() {
+        assert_eq!(split(1_000_000), Some((1000, 1000)));
+        assert_eq!(split(1260), Some((35, 36)));
+        // 2500 x 2560 and 2560 x 2500 are 4 KiB strides: the next divisor is taken
+        assert_eq!(split(6_400_000), Some((2000, 3200)));
+        // every divisor pair of 3 * 2^20 has a multiple of 256; below the limits there is none either
+        assert_eq!(split(3 << 20), None);
+        assert_eq!(split(1000), None);
+        for n in (1024..200_000).filter(|n| n % 2 == 0 || n % 3 == 0) {
+            if let Some((m, r)) = split(n) {
+                assert!(m * r == n && m >= 32 && m * m <= n && r <= 16 * m && !m.is_multiple_of(256) && !r.is_multiple_of(256), "n {n}");
             }
         }
     }

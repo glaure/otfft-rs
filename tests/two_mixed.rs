@@ -63,11 +63,11 @@ fn new_runs_it_in_its_range_and_only_there() {
     if !avx2() {
         return;
     }
-    for n in [1_000_000usize, 540_000, 6_000_000] {
+    for n in [1_000_000usize, 540_000, 6_400_000, 16_000_000] {
         assert!(ComplexFft::new(n).unwrap().is_two_phase(), "n {n}");
     }
     // below the range, above it, in it but with a prime factor above 7 (Bluestein), a prime
-    for n in [100_000usize, 518_400, 6_300_000, 524_300, 1009] {
+    for n in [100_000usize, 518_400, 16_200_000, 524_300, 1009, 3 << 20] {
         assert!(!ComplexFft::new(n).unwrap().is_two_phase(), "n {n}");
     }
     // `with_threads(0)` takes it back to the plain plan
@@ -75,21 +75,23 @@ fn new_runs_it_in_its_range_and_only_there() {
 }
 
 #[test]
-fn a_million_values_match_the_direct_sum_and_round_trip() {
-    let n = 1_000_000usize;
-    let x = signal(n);
-    let plan = ComplexFft::new(n).unwrap();
-    if avx2() {
-        assert!(plan.is_two_phase());
-    }
-    let y = run(&plan, &x, Direction::Forward, Scale::Length);
-    for k in [0usize, 1, 2, 999, 1000, 1001, 123_456, n / 2, n - 1] {
-        let want = direct_bin(&x, k, -1.0);
-        assert_close(y[k], Complex::new(want.re / n as f64, want.im / n as f64), n, &format!("bin {k}"));
-    }
-    let back = run(&plan, &y, Direction::Inverse, Scale::None);
-    for (a, b) in back.iter().zip(&x) {
-        assert!((*a - *b).abs() < 1e-9);
+fn large_lengths_match_the_direct_sum_and_round_trip() {
+    // 6.4 million splits as 2000 x 3200 (not 2500 x 2560, a 4 KiB stride, D62)
+    for n in [1_000_000usize, 6_400_000] {
+        let x = signal(n);
+        let plan = ComplexFft::new(n).unwrap();
+        if avx2() {
+            assert!(plan.is_two_phase());
+        }
+        let y = run(&plan, &x, Direction::Forward, Scale::Length);
+        for k in [0usize, 1, 2, 999, 1000, 1001, 123_456, n / 2, n - 1] {
+            let want = direct_bin(&x, k, -1.0);
+            assert_close(y[k], Complex::new(want.re / n as f64, want.im / n as f64), n, &format!("n {n} bin {k}"));
+        }
+        let back = run(&plan, &y, Direction::Inverse, Scale::None);
+        for (a, b) in back.iter().zip(&x) {
+            assert!((*a - *b).abs() < 1e-9);
+        }
     }
 }
 
