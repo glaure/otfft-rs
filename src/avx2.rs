@@ -931,7 +931,7 @@ macro_rules! stages {
                     // the last value of an odd `s`: scalar, same butterfly
                     let q = pairs;
                     let a: [Complex; R] = std::array::from_fn(|j| src[q + s * (p + j * m)]);
-                    let y = if inverse { crate::mixed::dft::<R, true>(a) } else { crate::mixed::dft::<R, false>(a) };
+                    let y = if inverse { crate::mixed::dft::<Complex, R, true>(a) } else { crate::mixed::dft::<Complex, R, false>(a) };
                     for (t, v) in y.iter().enumerate() {
                         let out = if p == 0 || t == 0 { *v } else { *v * w[t] };
                         dst[q + s * (R * p + t)] = crate::scale_if::<SCALE>(out, k);
@@ -991,7 +991,7 @@ macro_rules! stages {
             };
             let scalar = |dst: &mut [Complex], p: usize| {
                 let a: [Complex; R] = std::array::from_fn(|j| src[p + j * m]);
-                let y = if inverse { crate::mixed::dft::<R, true>(a) } else { crate::mixed::dft::<R, false>(a) };
+                let y = if inverse { crate::mixed::dft::<Complex, R, true>(a) } else { crate::mixed::dft::<Complex, R, false>(a) };
                 for (t, v) in y.iter().enumerate() {
                     let out = if p == 0 || t == 0 { *v } else { *v * tw(t, p) };
                     dst[R * p + t] = crate::scale_if::<SCALE>(out, k);

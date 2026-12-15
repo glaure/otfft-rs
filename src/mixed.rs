@@ -6,11 +6,12 @@
 //! multiplied by `exp(-+2 pi i p t / n)` from the plan's twiddle table (read once per `p`, not per
 //! value). The butterflies of 3, 5 and 7 use the symmetry of the roots of unity: for `a_j` and
 //! `a_(r-j)` the sum and the difference, so a prime radix `r` needs `(r - 1)^2` real multiplications
-//! rather than `r^2` complex ones (`4 r^2` real). Scalar code, and AVX2 stages (`avx2::plain::mixed_stage`, D54; the first stage D55)
-//! on a CPU with AVX2.
+//! rather than `r^2` complex ones (`4 r^2` real). Scalar code, AVX2 stages (`avx2::plain::mixed_stage`, D54; the first stage D55)
+//! on a CPU with AVX2, and SSE2 and NEON stages (D65) that run the same butterflies on a vector type.
 
-use crate::small::{dft4, dft8, dir, mj};
-use crate::{Complex, Isa, scale_if};
+use crate::small::{W16, dir, mj};
+use crate::{Complex, Isa};
+use std::ops::{Add, Mul, Sub};
 
 /// The radices of a length `n` made only of the factors 2, 3, 5 and 7, largest first (pairs of
 /// factors 2 are one radix 4), or `None` if `n` has another prime factor. `n = 1` has none.
@@ -59,15 +60,72 @@ pub(crate) fn trig(r: usize) -> ([f64; 3], [f64; 3]) {
     }
 }
 
+/// What a butterfly needs of a complex value: `Complex` (plain Rust), and the 128-bit vector types
+/// of `sse2` and `neon` (one `Complex` per vector, D65). The butterflies below are written once
+/// over it, so every form does the same operations in the same order and gives the same bits.
+pub(crate) trait Cx: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> {
+    fn zero() -> Self;
+    /// A value from a constant or a table entry.
+    fn of(c: Complex) -> Self;
+    fn load(c: &Complex) -> Self;
+    fn store(self, c: &mut Complex);
+    /// Both parts times `k`.
+    fn scale(self, k: f64) -> Self;
+    /// Multiplication by -i (forward) or +i (inverse).
+    fn mj<const INV: bool>(self) -> Self;
+}
+
+impl Cx for Complex {
+    #[inline(always)]
+    fn zero() -> Self {
+        Complex::default()
+    }
+    #[inline(always)]
+    fn of(c: Complex) -> Self {
+        c
+    }
+    #[inline(always)]
+    fn load(c: &Complex) -> Self {
+        *c
+    }
+    #[inline(always)]
+    fn store(self, c: &mut Complex) {
+        *c = self;
+    }
+    #[inline(always)]
+    fn scale(self, k: f64) -> Self {
+        Complex::scale(self, k)
+    }
+    #[inline(always)]
+    fn mj<const INV: bool>(self) -> Self {
+        mj::<INV>(self)
+    }
+}
+
+#[inline(always)]
+fn dft4_v<T: Cx, const INV: bool>(x: [T; 4]) -> [T; 4] {
+    let (apc, amc) = (x[0] + x[2], x[0] - x[2]);
+    let (bpd, bmd) = (x[1] + x[3], (x[1] - x[3]).mj::<INV>());
+    [apc + bpd, amc + bmd, apc - bpd, amc - bmd]
+}
+
+#[inline(always)]
+fn dft8_v<T: Cx, const INV: bool>(x: [T; 8]) -> [T; 8] {
+    let e = dft4_v::<T, INV>([x[0], x[2], x[4], x[6]]);
+    let o = dft4_v::<T, INV>([x[1], x[3], x[5], x[7]]);
+    let o = [o[0], o[1] * T::of(dir::<INV>(W16[2])), o[2].mj::<INV>(), o[3] * T::of(dir::<INV>(W16[6]))];
+    [e[0] + o[0], e[1] + o[1], e[2] + o[2], e[3] + o[3], e[0] - o[0], e[1] - o[1], e[2] - o[2], e[3] - o[3]]
+}
+
 /// The DFT of an odd prime number `R = 2 H + 1` of values: with `s_j = a_j + a_(R-j)` and
 /// `d_j = a_j - a_(R-j)`, `X[m] = a_0 + sum over j of cos(2 pi j m / R) s_j - i sin(2 pi j m / R) d_j`
 /// and `X[R-m]` has the sign of the sine term reversed.
 #[inline(always)]
-fn dft_odd<const R: usize, const H: usize, const INV: bool>(a: [Complex; R], cos: [f64; H], sin: [f64; H]) -> [Complex; R] {
+fn dft_odd<T: Cx, const R: usize, const H: usize, const INV: bool>(a: [T; R], cos: [f64; H], sin: [f64; H]) -> [T; R] {
     // `cos[k - 1]` and `sin[k - 1]` are `cos` and `sin` of `2 pi k / R` for `k` in `1..=H`
-    let mut out = [Complex::default(); R];
-    let mut sum = [Complex::default(); H];
-    let mut dif = [Complex::default(); H];
+    let mut out = [T::zero(); R];
+    let mut sum = [T::zero(); H];
+    let mut dif = [T::zero(); H];
     let mut x0 = a[0];
     for j in 0..H {
         sum[j] = a[j + 1] + a[R - 1 - j];
@@ -76,14 +134,14 @@ fn dft_odd<const R: usize, const H: usize, const INV: bool>(a: [Complex; R], cos
     }
     out[0] = x0;
     for m in 1..=H {
-        let (mut t, mut u) = (a[0], Complex::default());
+        let (mut t, mut u) = (a[0], T::zero());
         for j in 1..=H {
             let idx = (j * m) % R;
             let (c, sg) = if idx <= H { (cos[idx - 1], sin[idx - 1]) } else { (cos[R - idx - 1], -sin[R - idx - 1]) };
             t = t + sum[j - 1].scale(c);
             u = u + dif[j - 1].scale(sg);
         }
-        let u = mj::<INV>(u);
+        let u = u.mj::<INV>();
         out[m] = t + u;
         out[R - m] = t - u;
     }
@@ -91,23 +149,23 @@ fn dft_odd<const R: usize, const H: usize, const INV: bool>(a: [Complex; R], cos
 }
 
 #[inline(always)]
-pub(crate) fn dft<const R: usize, const INV: bool>(a: [Complex; R]) -> [Complex; R] {
+pub(crate) fn dft<T: Cx, const R: usize, const INV: bool>(a: [T; R]) -> [T; R] {
     // one arm per radix; the others are not reached for this `R`
-    let mut out = [Complex::default(); R];
+    let mut out = [T::zero(); R];
     match R {
         2 => {
             out[0] = a[0] + a[1];
             out[1] = a[0] - a[1];
         }
-        4 => out.copy_from_slice(&dft4::<INV>([a[0], a[1], a[2], a[3]])),
-        8 => out.copy_from_slice(&dft8::<INV>([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]])),
-        3 => out.copy_from_slice(&dft_odd::<3, 1, INV>([a[0], a[1], a[2]], [COS3[1]], [SIN3[1]])),
-        5 => out.copy_from_slice(&dft_odd::<5, 2, INV>(
+        4 => out.copy_from_slice(&dft4_v::<T, INV>([a[0], a[1], a[2], a[3]])),
+        8 => out.copy_from_slice(&dft8_v::<T, INV>([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]])),
+        3 => out.copy_from_slice(&dft_odd::<T, 3, 1, INV>([a[0], a[1], a[2]], [COS3[1]], [SIN3[1]])),
+        5 => out.copy_from_slice(&dft_odd::<T, 5, 2, INV>(
             [a[0], a[1], a[2], a[3], a[4]],
             [COS5[1], COS5[2]],
             [SIN5[1], SIN5[2]],
         )),
-        7 => out.copy_from_slice(&dft_odd::<7, 3, INV>(
+        7 => out.copy_from_slice(&dft_odd::<T, 7, 3, INV>(
             [a[0], a[1], a[2], a[3], a[4], a[5], a[6]],
             [COS7[1], COS7[2], COS7[3]],
             [SIN7[1], SIN7[2], SIN7[3]],
@@ -117,8 +175,11 @@ pub(crate) fn dft<const R: usize, const INV: bool>(a: [Complex; R]) -> [Complex;
     out
 }
 
+/// One stage of the radix `R` on the value type `T` (D65): `Complex` for the scalar stage, a vector
+/// type for the SSE2 and NEON stages.
 #[allow(clippy::too_many_arguments)]
-fn stage_r<const R: usize, const SCALE: bool, const INV: bool>(
+#[inline(always)]
+pub(crate) fn stage_r<T: Cx, const R: usize, const SCALE: bool, const INV: bool>(
     src: &[Complex],
     dst: &mut [Complex],
     twiddle: &[Complex],
@@ -129,16 +190,16 @@ fn stage_r<const R: usize, const SCALE: bool, const INV: bool>(
     let m = n / R;
     let step = twiddle.len() / n; // twiddle index of `exp(-2 pi i / n)`
     for p in 0..m {
-        let mut w = [Complex::new(1.0, 0.0); R];
+        let mut w = [T::of(Complex::new(1.0, 0.0)); R];
         for (t, v) in w.iter_mut().enumerate().skip(1) {
-            *v = dir::<INV>(twiddle[t * p * step]);
+            *v = T::of(dir::<INV>(twiddle[t * p * step]));
         }
         for q in 0..s {
-            let a: [Complex; R] = std::array::from_fn(|j| src[q + s * (p + j * m)]);
-            let y = dft::<R, INV>(a);
+            let a: [T; R] = std::array::from_fn(|j| T::load(&src[q + s * (p + j * m)]));
+            let y = dft::<T, R, INV>(a);
             for (t, v) in y.iter().enumerate() {
                 let out = if p == 0 || t == 0 { *v } else { *v * w[t] };
-                dst[q + s * (R * p + t)] = scale_if::<SCALE>(out, k);
+                (if SCALE { out.scale(k) } else { out }).store(&mut dst[q + s * (R * p + t)]);
             }
         }
     }
@@ -199,12 +260,50 @@ pub(crate) fn stage<const SCALE: bool>(
         }
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Sse2 {
+        macro_rules! lane {
+            ($r:literal) => {
+                // SAFETY: a plan has `Isa::Sse2` only if the CPU has SSE2 (`Isa::is_available`).
+                unsafe { crate::sse2::mixed_stage::<$r, SCALE>(src, dst, twiddle, n, s, inverse, k) }
+            };
+        }
+        match r {
+            2 => lane!(2),
+            3 => lane!(3),
+            4 => lane!(4),
+            8 => lane!(8),
+            5 => lane!(5),
+            7 => lane!(7),
+            _ => unreachable!("the radices are 2, 3, 4, 5, 7 and 8"),
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        macro_rules! lane {
+            ($r:literal) => {
+                // SAFETY: a plan has `Isa::Neon` only if the CPU has NEON (`Isa::is_available`).
+                unsafe { crate::neon::mixed_stage::<$r, SCALE>(src, dst, twiddle, n, s, inverse, k) }
+            };
+        }
+        match r {
+            2 => lane!(2),
+            3 => lane!(3),
+            4 => lane!(4),
+            8 => lane!(8),
+            5 => lane!(5),
+            7 => lane!(7),
+            _ => unreachable!("the radices are 2, 3, 4, 5, 7 and 8"),
+        }
+        return;
+    }
     macro_rules! go {
         ($r:literal) => {
             if inverse {
-                stage_r::<$r, SCALE, true>(src, dst, twiddle, n, s, k)
+                stage_r::<Complex, $r, SCALE, true>(src, dst, twiddle, n, s, k)
             } else {
-                stage_r::<$r, SCALE, false>(src, dst, twiddle, n, s, k)
+                stage_r::<Complex, $r, SCALE, false>(src, dst, twiddle, n, s, k)
             }
         };
     }
@@ -245,41 +344,43 @@ mod radix_tests {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {
     use super::*;
     use std::f64::consts::PI;
 
-    /// One stage with `Isa::Avx2` equals the scalar stage bit for bit (the same operations in the
-    /// same order, no fused multiply-add), for every radix, odd and even `s`, both directions,
-    /// with and without the scale.
+    /// One stage with a vector instruction set (`Avx2`, `Sse2`; `Neon` on AArch64) equals the scalar
+    /// stage bit for bit (the same operations in the same order, no fused multiply-add), for every
+    /// radix, odd and even `s`, both directions, with and without the scale.
     #[test]
-    fn the_avx2_stage_equals_the_scalar_stage_bit_for_bit() {
-        if !Isa::Avx2.is_available() {
-            return;
-        }
-        for r in [2, 3, 4, 5, 7, 8] {
-            for s in [1, 2, 3, 4, 5, 6, 7, 9, 12, 15] {
-                for mult in [1, 2, 3, 4, 5, 8] {
-                    let n = r * mult;
-                    let total = n * s;
-                    let twiddle: Vec<Complex> =
-                        (0..total).map(|k| Complex::expj(-2.0 * PI * k as f64 / total as f64)).collect();
-                    let x: Vec<Complex> = (0..total)
-                        .map(|i| Complex::new((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos() - 0.3))
-                        .collect();
-                    for inverse in [false, true] {
-                        let mut a = vec![Complex::default(); total];
-                        let mut b = vec![Complex::default(); total];
-                        stage::<true>(&x, &mut a, &twiddle, n, s, r, inverse, 0.25, Isa::Scalar);
-                        stage::<true>(&x, &mut b, &twiddle, n, s, r, inverse, 0.25, Isa::Avx2);
-                        let same = |u: &[Complex], v: &[Complex]| {
-                            u.iter().zip(v).all(|(p, q)| p.re.to_bits() == q.re.to_bits() && p.im.to_bits() == q.im.to_bits())
-                        };
-                        assert!(same(&a, &b), "r = {r}, s = {s}, n = {n}, inverse = {inverse}, scaled");
-                        stage::<false>(&x, &mut a, &twiddle, n, s, r, inverse, 1.0, Isa::Scalar);
-                        stage::<false>(&x, &mut b, &twiddle, n, s, r, inverse, 1.0, Isa::Avx2);
-                        assert!(same(&a, &b), "r = {r}, s = {s}, n = {n}, inverse = {inverse}");
+    fn a_vector_stage_equals_the_scalar_stage_bit_for_bit() {
+        for isa in [Isa::Avx2, Isa::Sse2, Isa::Neon] {
+            if !isa.is_available() {
+                continue;
+            }
+            for r in [2, 3, 4, 5, 7, 8] {
+                for s in [1, 2, 3, 4, 5, 6, 7, 9, 12, 15] {
+                    for mult in [1, 2, 3, 4, 5, 8] {
+                        let n = r * mult;
+                        let total = n * s;
+                        let twiddle: Vec<Complex> =
+                            (0..total).map(|k| Complex::expj(-2.0 * PI * k as f64 / total as f64)).collect();
+                        let x: Vec<Complex> = (0..total)
+                            .map(|i| Complex::new((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos() - 0.3))
+                            .collect();
+                        for inverse in [false, true] {
+                            let mut a = vec![Complex::default(); total];
+                            let mut b = vec![Complex::default(); total];
+                            stage::<true>(&x, &mut a, &twiddle, n, s, r, inverse, 0.25, Isa::Scalar);
+                            stage::<true>(&x, &mut b, &twiddle, n, s, r, inverse, 0.25, isa);
+                            let same = |u: &[Complex], v: &[Complex]| {
+                                u.iter().zip(v).all(|(p, q)| p.re.to_bits() == q.re.to_bits() && p.im.to_bits() == q.im.to_bits())
+                            };
+                            assert!(same(&a, &b), "{isa:?}, r = {r}, s = {s}, n = {n}, inverse = {inverse}, scaled");
+                            stage::<false>(&x, &mut a, &twiddle, n, s, r, inverse, 1.0, Isa::Scalar);
+                            stage::<false>(&x, &mut b, &twiddle, n, s, r, inverse, 1.0, isa);
+                            assert!(same(&a, &b), "{isa:?}, r = {r}, s = {s}, n = {n}, inverse = {inverse}");
+                        }
                     }
                 }
             }

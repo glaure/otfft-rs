@@ -1647,3 +1647,32 @@ B50: Bluestein with a smooth padded length
 *   **Four-way (otfft-rs, complex, primes):** 1009 12.7 µs (B45: 12.5), 10007 166 µs (238), 100003 2.18 ms (2.9). Best of the others from B44 (not re-run): 7.7 µs, 135 µs, 1.82 ms,
     so 1.65x, 1.23x and 1.20x (were 1.6x, 1.8x, 1.6x). Smooth lengths unchanged (1000: 2.42 µs, 100000: 440 µs, 10^6: 11.27 ms).
 *   **Not claimed:** the same factors on another CPU; the C++ library and RustFFT were not re-run for this entry; the real FFT of lengths through Bluestein.
+
+
+B51: SSE2 stages for the mixed radix
+------------------------------------
+*   **Machine, compiler:** as B44 (AMD Ryzen 9 3900X, one thread, rustc 1.100.0). `ComplexFft::with_isa(n, isa)` forward, unscaled, in place, input refilled every 16 calls, the best of 9 rounds of
+    about 2x10^7 / n calls; the isa is asked for, so the CPU's AVX2 is not used by the `Sse2` and `Scalar` plans. Program: a scratch binary that loops over the three sets (not in the repository).
+*   **Time (µs), ratio to `Scalar`:**
+
+    | n | Scalar | Sse2 | Avx2 | Sse2 / Scalar | Avx2 / Scalar |
+    |--:|-------:|-----:|-----:|--------------:|--------------:|
+    | 6 | 0.067 | 0.041 | 0.034 | 0.60 | 0.51 |
+    | 12 | 0.058 | 0.057 | 0.053 | 0.98 | 0.90 |
+    | 24 | 0.111 | 0.104 | 0.069 | 0.94 | 0.62 |
+    | 48 | 0.234 | 0.209 | 0.137 | 0.89 | 0.59 |
+    | 96 | 0.523 | 0.441 | 0.217 | 0.84 | 0.41 |
+    | 240 | 1.320 | 1.129 | 0.508 | 0.86 | 0.39 |
+    | 480 | 2.923 | 2.438 | 0.988 | 0.83 | 0.34 |
+    | 1000 | 6.329 | 5.483 | 2.398 | 0.87 | 0.38 |
+    | 1008 | 6.879 | 5.872 | 2.528 | 0.85 | 0.37 |
+    | 3000 | 22.87 | 19.80 | 9.02 | 0.87 | 0.39 |
+    | 3375 | 26.33 | 23.48 | 11.38 | 0.89 | 0.43 |
+    | 5040 | 40.13 | 34.49 | 14.52 | 0.86 | 0.36 |
+    | 10080 | 87.80 | 74.89 | 32.19 | 0.85 | 0.37 |
+    | 50000 | 514.1 | 431.5 | 205.8 | 0.84 | 0.40 |
+    | 100000 | 1118 | 972 | 451 | 0.87 | 0.40 |
+    | 1000000 | 17472 | 17398 | 11092 | 1.00 | 0.63 |
+
+*   **Not claimed:** a CPU without AVX2 (the Sse2 plans here run on a CPU with AVX2); NEON; the inverse direction (checked for the bits, not timed); the C++ library, RustFFT and FFTW were not re-run.
+

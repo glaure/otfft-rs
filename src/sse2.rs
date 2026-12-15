@@ -443,3 +443,97 @@ pub(crate) unsafe fn dit16_stage<const SCALE: bool>(
         }
     }
 }
+
+
+/// One `Complex` in a vector, for the butterflies of `mixed::stage_r` (D65). The operations are
+/// those of `Complex`, in the same order and without fused multiply-add, so the results have the
+/// same bits.
+///
+/// SAFETY of the intrinsics in the impls below: they need the CPU feature (SSE2 or NEON), which
+/// is part of the baseline of the target; a `Cx2` is made and used only inside `mixed_stage`,
+/// which has the target feature, and a plan calls that only if `Isa::is_available` found it.
+#[derive(Clone, Copy)]
+pub(crate) struct Cx2(__m128d);
+
+impl std::ops::Add for Cx2 {
+    type Output = Cx2;
+    #[inline(always)]
+    fn add(self, o: Cx2) -> Cx2 {
+        // SAFETY: see `Cx2`.
+        Cx2(unsafe { _mm_add_pd(self.0, o.0) })
+    }
+}
+
+impl std::ops::Sub for Cx2 {
+    type Output = Cx2;
+    #[inline(always)]
+    fn sub(self, o: Cx2) -> Cx2 {
+        // SAFETY: see `Cx2`.
+        Cx2(unsafe { _mm_sub_pd(self.0, o.0) })
+    }
+}
+
+impl std::ops::Mul for Cx2 {
+    type Output = Cx2;
+    /// `a * w`: `re * w.re - im * w.im` and `im * w.re + re * w.im`, the sign of the first
+    /// `w.im` folded into the factor (see the head of the file).
+    #[inline(always)]
+    fn mul(self, w: Cx2) -> Cx2 {
+        // SAFETY: see `Cx2`.
+        unsafe {
+            let wr = _mm_unpacklo_pd(w.0, w.0);
+            let wi = _mm_xor_pd(_mm_unpackhi_pd(w.0, w.0), _mm_set_pd(0.0, -0.0)); // [-w.im, w.im]
+            Cx2(mul(self.0, wr, wi))
+        }
+    }
+}
+
+impl crate::mixed::Cx for Cx2 {
+    #[inline(always)]
+    fn zero() -> Self {
+        Cx2(unsafe { _mm_setzero_pd() })
+    }
+    #[inline(always)]
+    fn of(c: Complex) -> Self {
+        Self::load(&c)
+    }
+    #[inline(always)]
+    fn load(c: &Complex) -> Self {
+        // SAFETY: `c` is a reference to one `Complex`, `repr(C)` of two `f64` (16 bytes).
+        Cx2(unsafe { _mm_loadu_pd(c as *const Complex as *const f64) })
+    }
+    #[inline(always)]
+    fn store(self, c: &mut Complex) {
+        // SAFETY: `c` is a reference to one `Complex`, `repr(C)` of two `f64` (16 bytes).
+        unsafe { _mm_storeu_pd(c as *mut Complex as *mut f64, self.0) }
+    }
+    #[inline(always)]
+    fn scale(self, k: f64) -> Self {
+        Cx2(unsafe { _mm_mul_pd(self.0, _mm_set1_pd(k)) })
+    }
+    #[inline(always)]
+    fn mj<const INV: bool>(self) -> Self {
+        Cx2(unsafe { mul_j(self.0, INV) })
+    }
+}
+
+/// The SSE2 form of `mixed::stage` for the radix `R` (D65): `mixed::stage_r` on `Cx2`.
+///
+/// # Safety
+/// The CPU must support SSE2.
+#[target_feature(enable = "sse2")]
+pub(crate) unsafe fn mixed_stage<const R: usize, const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    if inverse {
+        crate::mixed::stage_r::<Cx2, R, SCALE, true>(src, dst, twiddle, n, s, k)
+    } else {
+        crate::mixed::stage_r::<Cx2, R, SCALE, false>(src, dst, twiddle, n, s, k)
+    }
+}
