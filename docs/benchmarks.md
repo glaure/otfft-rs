@@ -970,7 +970,7 @@ B29: threaded two-phase transform against one thread
     and at 2^22 1.13 to 1.77. `THREADS_MIN_LEN` is 2^20 (D46).
 *   **Also:** the one-thread plan takes 21.5 ms at 2^20 against 1.2 ms at 2^18, 17 times more for 4
     times the length: a cache effect. Not investigated here; the two-phase scheme with one thread
-    might be faster than the plain plan at these lengths (open, not measured).
+    might be faster than the plain plan at these lengths (measured in B31: it is not).
 
 
 B30: `ffttune`, the fastest class per length (AVX2, one thread)
@@ -1010,3 +1010,35 @@ B30: `ffttune`, the fastest class per length (AVX2, one thread)
 | 22 | 210153 | 199441 | 320096 | 214080 | 216703 | 340014 | Dif8 | Dif8 |
 
 Lengths 2^1 to 2^5 (times of 0.04 to 0.4 µs; run 1 marks a tie at 2^2 to 2^5) are not in the table.
+
+
+B31: the two-phase transform of D46 on one thread, against the plain plan
+-------------------------------------------------------------------------
+*   **Machine, compiler:** as B1 (Ryzen 9 3900X, rustc 1.100.0); load average about 1 (not recorded).
+*   **Command:** a throwaway example (not in the repository): `ComplexFft::new(n)` against the same
+    plan with `with_threads_from(1, 0)` and the check of the two-phase code temporarily set to accept one thread
+    (`threads >= 1`), `cargo run --release --example`; one forward plus one inverse transform, both
+    scaled by `1/sqrt N`, microseconds, median of 9 batches. One pass, so noise of 5% applies.
+*   **Question:** B29 showed that the plain plan takes 17 times as long at 2^20 as at 2^18, a cache
+    effect; does the two-phase scheme of D46 beat it on one thread (as the C++ `TwoPhase` class does for
+    large N)?
+
+| N     | plain | two-phase, 1 thread | two-phase / plain |
+|------:|------:|--------------------:|------------------:|
+| 2^14  | 103 µs | 250 µs | 2.43 |
+| 2^15  | 260 µs | 538 µs | 2.07 |
+| 2^16  | 485 µs | 1213 µs | 2.50 |
+| 2^17  | 1167 µs | 2614 µs | 2.24 |
+| 2^18  | 2381 µs | 5888 µs | 2.47 |
+| 2^19  | 11652 µs | 19824 µs | 1.70 |
+| 2^20  | 42124 µs | 56337 µs | 1.34 |
+| 2^21  | 91984 µs | 125206 µs | 1.36 |
+| 2^22  | 196201 µs | 283536 µs | 1.45 |
+| 2^23  | 408073 µs | 660842 µs | 1.62 |
+
+*   **Reading:** no. The scheme of D46 (three transposes and a copy, each a full pass over the data) is
+    slower than the plain plan at every length, by 1.3x to 2.5x; the gap is smallest at 2^20 to 2^22.
+    The plain plan jumps 4.9x from 2^18 to 2^19 (2381 µs to 11652 µs), where the data
+    (two buffers of 8 MB) probably no longer fit in this CPU's cache (not checked); the two-phase scheme did not remove that.
+    The C++ `TwoPhase` is not this code: it may fuse the transposes with the transforms (not read
+    here). Not changed in the library; D46 stays as it is.

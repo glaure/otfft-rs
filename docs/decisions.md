@@ -740,7 +740,8 @@ D46: threads with `std::thread::scope` and a two-phase transform
 *   **Not done:** a thread pool (the starts are most of the cost: a persistent pool would move the
     break-even down, and needs shared state and probably `unsafe` or a dependency); threads for the
     real FFT, DCT, mixed radix and Bluestein; thresholds per class or CPU; the two-phase scheme on
-    one thread (the plain plan is 17 times slower at 2^20 than at 2^18, B29, so it may win there);
+    one thread (B31: slower than the plain plan at every length 2^14 to 2^23, so no use below the
+    threads);
     NUMA and affinity. Measured on one machine only.
 
 
