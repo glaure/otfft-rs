@@ -21,6 +21,7 @@ unsafe extern "C" {
         sign: c_int,
         flags: c_uint,
     ) -> *mut c_void;
+    fn fftw_plan_dft_r2c_1d(n: c_int, input: *mut f64, output: *mut f64, flags: c_uint) -> *mut c_void;
     fn fftw_execute(plan: *mut c_void);
     fn fftw_destroy_plan(plan: *mut c_void);
 }
@@ -119,6 +120,73 @@ impl Drop for FftwPlan {
         let _planner = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: each pointer is destroyed or freed once, the plan before the buffers it uses.
         // The planner lock is held.
+        unsafe {
+            fftw_destroy_plan(self.plan);
+            fftw_free(self.input as *mut c_void);
+            fftw_free(self.output as *mut c_void);
+        }
+    }
+}
+
+/// An out-of-place forward real-to-complex plan of length `n`: `n` real values to `n / 2 + 1` bins
+/// (`fftw_plan_dft_r2c_1d`), for the four-way benchmark.
+///
+/// Invariant: as `FftwPlan`: `input` has room for `n` doubles and `output` for `2 * (n / 2 + 1)`
+/// doubles, both from `fftw_malloc`, freed after the plan is destroyed, and reached only through
+/// this struct.
+#[allow(dead_code)]
+pub struct FftwReal {
+    n: usize,
+    plan: *mut c_void,
+    input: *mut f64,
+    output: *mut f64,
+}
+
+#[allow(dead_code)]
+impl FftwReal {
+    pub fn new(n: usize, planning: Planning) -> Self {
+        let flags = match planning {
+            Planning::Measure => FFTW_MEASURE,
+            Planning::Estimate => FFTW_ESTIMATE,
+        };
+        let _planner = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the sizes are `n` and `2 * (n / 2 + 1)` doubles (struct invariant), the pointers
+        // are checked for null and the plan gets these pointers and `n`; the planner lock is held.
+        unsafe {
+            let input = fftw_malloc(n * size_of::<f64>()) as *mut f64;
+            let output = fftw_malloc(2 * (n / 2 + 1) * size_of::<f64>()) as *mut f64;
+            assert!(!input.is_null() && !output.is_null(), "fftw_malloc failed for n={n}");
+            let plan = fftw_plan_dft_r2c_1d(n as c_int, input, output, flags);
+            assert!(!plan.is_null(), "FFTW could not plan the real transform n={n}");
+            FftwReal { n, plan, input, output }
+        }
+    }
+
+    /// Copy the `n` real values into the input buffer.
+    pub fn copy_input(&mut self, values: &[f64]) {
+        assert_eq!(values.len(), self.n, "copy_input needs exactly n values");
+        // SAFETY: `input` holds `n` doubles (struct invariant) and `&mut self` is unique.
+        unsafe { std::slice::from_raw_parts_mut(self.input, self.n) }.copy_from_slice(values);
+    }
+
+    pub fn execute(&mut self) {
+        // SAFETY: the plan belongs to these buffers (struct invariant).
+        unsafe { fftw_execute(self.plan) }
+    }
+
+    /// The `n / 2 + 1` bins of the last `execute` as `(re, im)` pairs.
+    pub fn output(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        // SAFETY: `output` holds `n / 2 + 1` complex numbers (struct invariant); the borrow of
+        // `&self` keeps it alive and unchanged.
+        let buf = unsafe { std::slice::from_raw_parts(self.output as *const [f64; 2], self.n / 2 + 1) };
+        buf.iter().map(|c| (c[0], c[1]))
+    }
+}
+
+impl Drop for FftwReal {
+    fn drop(&mut self) {
+        let _planner = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: each pointer is destroyed or freed once, the plan before the buffers it uses.
         unsafe {
             fftw_destroy_plan(self.plan);
             fftw_free(self.input as *mut c_void);
