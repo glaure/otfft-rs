@@ -32,6 +32,11 @@ harness = false
 required-features = ["fftw"]
 
 [[bench]]
+name = "four_way"
+harness = false
+required-features = ["fftw"]
+
+[[bench]]
 name = "threads"
 harness = false
 

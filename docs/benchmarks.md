@@ -1420,3 +1420,109 @@ B43: complex 16 and 32 with the register transform, against the C++ library and 
     (the first stage 37%); the register version with loops took 1260 (17% in `memset` of the zeroed arrays), 1180 with
     macro-unrolled loops but 600 cycles because of 440 vector moves through the stack; so the same design is only good
     while the live vectors fit the 16 registers (N = 16, 32).
+
+
+B44: four-way comparison: otfft-rs, the C++ library, RustFFT and FFTW (through its Rust binding)
+------------------------------------------------------------------------------------------------
+*   **Machine, compiler, programs:** as B42 (Ryzen 9 3900X, Linux, one thread, load average 0.4 to 0.6 at the start; rustc 1.100.0,
+    `otfft-rs` at the merge of PR 59; DEWETRON/otfft `master` a5c21c2 with g++ 15.2.0; RustFFT 6.4.1, `realfft` 3.5.1; FFTW 3.3.10, the
+    Debian package, `libfftw3.so.3`, the library that the C++ benchmark links too).
+*   **Method (the same for every library, copied from `benchmarks/bench.cpp`):** one forward, unnormalised transform, plan built before,
+    "resident" input: it is not written between runs, but a transform in place destroys its input, which is refilled every 64 runs;
+    the median of 7 samples of at least 2 ms. `otfft-rs` and RustFFT in place; FFTW out of place with `FFTW_MEASURE` and no planning
+    limit, as in the C++ program. Real: `RealFft::fwd0` (all N bins), `realfft` and FFTW `r2c` (N / 2 + 1 bins), the C++ real
+    transform (N / 2 + 1 bins). Every result is checked against RustFFT (complex) or FFTW (real) at a relative error below 1e-9
+    before it is timed.
+*   **Commands:** `cargo bench --features fftw --bench four_way -- --sizes pow2,smooth,prime` (new, `benches/four_way.rs`, with a
+    real-to-complex plan added to `benches/support/fftw.rs`); C++: `otfft_bench --lib OTFFT --threads 1 --input resident --kinds
+    complex,real --sizes pow2all,smooth,prime --max-n 4194304 --samples 7`, and the same with `--lib FFTW` for the cross-check below.
+    Both programs ran twice, one after the other, and the table has the faster of the two runs for each entry.
+*   **Cross-check of the two harnesses:** FFTW through the Rust binding takes 0.88x to 1.05x of FFTW in the C++ program for N from 16
+    (complex and real, powers of two and smooth lengths), and 0.72x to 0.97x for N from 2 to 8 (the Rust harness has less overhead
+    per call there). For the prime lengths it is 1.01x (1009), 0.52x (10007) and 0.65x (100003): FFTW plans a prime length
+    differently from one run to the next of `FFTW_MEASURE` (the C++ program forgets its wisdom before each plan, the Rust binding
+    does not), so the FFTW prime entries say little. The harness is therefore about as fast as the C++ one; ratios within 5% are noise.
+*   **What differs:** buffers: C++ ones are aligned to 64 bytes, ours come from `Vec` (and `fftw_malloc` for FFTW); the real
+    `otfft-rs` writes N bins, the others N / 2 + 1; one machine, one CPU; 2^23 and above, the DCT, threads and the inverse were not run.
+
+**Complex** (time per transform; the fastest of the four in bold; ratio = otfft-rs / fastest)
+
+| N | otfft-rs | C++ otfft | RustFFT | FFTW | ratio |
+|--:|--:|--:|--:|--:|--:|
+| 2 | 7.1 ns | 6.8 ns | **3.0 ns** | 5.1 ns | 2.37 |
+| 4 | 7.0 ns | 7.6 ns | **5.8 ns** | 5.9 ns | 1.21 |
+| 8 | 13.0 ns | 10.6 ns | 9.2 ns | **8.5 ns** | 1.53 |
+| 16 | 13.4 ns | 14.0 ns | **13.3 ns** | 15.9 ns | 1.01 |
+| 32 | 36.4 ns | 28.8 ns | **25.1 ns** | 32.1 ns | 1.45 |
+| 64 | 100.4 ns | **55.2 ns** | 59.1 ns | 59.7 ns | 1.82 |
+| 128 | 229.6 ns | 123.7 ns | 123.2 ns | **120.9 ns** | 1.90 |
+| 256 | 393.7 ns | 305.4 ns | 280.7 ns | **263.1 ns** | 1.50 |
+| 480 | 1.34 µs | **734.7 ns** | 1.02 µs | 751.9 ns | 1.83 |
+| 512 | 1.03 µs | 654.4 ns | 734.2 ns | **601.1 ns** | 1.71 |
+| 1000 | 3.42 µs | **1.85 µs** | 2.67 µs | 1.92 µs | 1.85 |
+| 1009 | 12.82 µs | 10.34 µs | **7.73 µs** | 18.60 µs | 1.66 |
+| 1024 | 2.21 µs | 1.65 µs | 1.79 µs | **1.37 µs** | 1.61 |
+| 2048 | 5.18 µs | 3.59 µs | 4.05 µs | **3.51 µs** | 1.47 |
+| 3000 | 11.12 µs | 6.62 µs | 9.03 µs | **6.52 µs** | 1.70 |
+| 4096 | 9.41 µs | **8.73 µs** | 9.58 µs | 8.81 µs | 1.08 |
+| 8192 | 24.03 µs | **17.65 µs** | 21.27 µs | 19.43 µs | 1.36 |
+| 10007 | 243.36 µs | **134.89 µs** | 155.20 µs | 178.87 µs | 1.80 |
+| 10080 | 42.87 µs | **24.82 µs** | 34.53 µs | 28.43 µs | 1.73 |
+| 16384 | 49.69 µs | **39.33 µs** | 48.14 µs | 49.28 µs | 1.26 |
+| 32768 | 109.15 µs | **84.31 µs** | 104.02 µs | 113.26 µs | 1.29 |
+| 65536 | 218.62 µs | **193.71 µs** | 226.47 µs | 251.98 µs | 1.13 |
+| 100000 | 503.99 µs | **318.46 µs** | 469.50 µs | 371.30 µs | 1.58 |
+| 100003 | 2.91 ms | **1.82 ms** | 2.42 ms | 2.61 ms | 1.60 |
+| 131072 | 556.77 µs | 507.32 µs | **488.14 µs** | 553.30 µs | 1.14 |
+| 262144 | 1.21 ms | 1.59 ms | **1.16 ms** | 1.27 ms | 1.04 |
+| 524288 | 5.12 ms | 4.52 ms | **3.53 ms** | 4.95 ms | 1.45 |
+| 1000000 | 19.26 ms | **10.01 ms** | 10.02 ms | 10.39 ms | 1.92 |
+| 1048576 | 14.90 ms | 10.06 ms | **9.37 ms** | 12.01 ms | 1.59 |
+| 2097152 | 31.88 ms | **20.80 ms** | 21.06 ms | 25.72 ms | 1.53 |
+| 4194304 | 78.89 ms | **43.44 ms** | 47.60 ms | 52.49 ms | 1.82 |
+
+**Real** (time per transform; the fastest of the four in bold; ratio = otfft-rs / fastest)
+
+| N | otfft-rs | C++ otfft | realfft | FFTW | ratio |
+|--:|--:|--:|--:|--:|--:|
+| 2 | 20.4 ns | **7.1 ns** | 9.4 ns | 7.4 ns | 2.87 |
+| 4 | 23.2 ns | 14.3 ns | **6.7 ns** | 8.1 ns | 3.46 |
+| 8 | 28.6 ns | 16.1 ns | 12.4 ns | **10.2 ns** | 2.80 |
+| 16 | 45.1 ns | 21.0 ns | **17.9 ns** | **17.9 ns** | 2.52 |
+| 32 | 75.2 ns | **29.1 ns** | 33.4 ns | 36.5 ns | 2.58 |
+| 64 | 91.1 ns | **62.6 ns** | 65.2 ns | 66.4 ns | 1.46 |
+| 128 | 187.1 ns | **94.7 ns** | 130.2 ns | 118.7 ns | 1.98 |
+| 256 | 398.2 ns | **198.3 ns** | 257.2 ns | 232.5 ns | 2.01 |
+| 480 | 916.5 ns | 523.5 ns | 767.3 ns | **458.3 ns** | 2.00 |
+| 512 | 685.0 ns | **461.5 ns** | 560.1 ns | 465.1 ns | 1.48 |
+| 1000 | 2.11 µs | **1.13 µs** | 2.15 µs | 1.27 µs | 1.87 |
+| 1024 | 1.63 µs | **959.7 ns** | 1.28 µs | 974.8 ns | 1.70 |
+| 2048 | 3.13 µs | 2.21 µs | 2.90 µs | **2.15 µs** | 1.45 |
+| 3000 | 7.26 µs | **4.00 µs** | 6.01 µs | 4.16 µs | 1.81 |
+| 4096 | 6.95 µs | **4.77 µs** | 6.40 µs | 5.02 µs | 1.46 |
+| 8192 | 13.04 µs | 13.06 µs | 14.03 µs | **11.26 µs** | 1.16 |
+| 10080 | 24.14 µs | **14.68 µs** | 21.64 µs | 16.11 µs | 1.64 |
+| 16384 | 31.56 µs | 25.40 µs | 30.34 µs | **24.47 µs** | 1.29 |
+| 32768 | 64.77 µs | **58.60 µs** | 65.47 µs | 60.51 µs | 1.11 |
+| 65536 | 138.03 µs | 170.36 µs | 145.81 µs | **132.41 µs** | 1.04 |
+| 100000 | 308.68 µs | **203.63 µs** | 286.10 µs | 209.70 µs | 1.52 |
+| 131072 | 278.00 µs | **262.91 µs** | 309.22 µs | 291.28 µs | 1.06 |
+| 262144 | 644.24 µs | 700.05 µs | 645.88 µs | **613.67 µs** | 1.05 |
+| 524288 | 1.57 ms | 2.02 ms | 1.53 ms | **1.47 ms** | 1.07 |
+| 1000000 | 6.75 ms | 5.21 ms | 4.26 ms | **4.10 ms** | 1.64 |
+| 1048576 | 6.87 ms | 5.23 ms | **4.02 ms** | 4.32 ms | 1.71 |
+| 2097152 | 18.19 ms | 12.98 ms | **9.70 ms** | 10.10 ms | 1.88 |
+| 4194304 | 39.75 ms | 26.07 ms | **22.91 ms** | 23.93 ms | 1.74 |
+
+*   **Summary (otfft-rs against the fastest of the four, geometric mean):** complex 1.43x for powers of two (1.01x to 2.37x), 1.77x for
+    the smooth lengths, 1.68x for the primes; real 1.65x for powers of two (1.04x to 3.46x), 1.74x for the smooth lengths. Against each
+    library separately (geometric mean over all lengths, complex): 1.38x the time of the C++ library, 1.33x of RustFFT, 1.29x of FFTW;
+    real: 1.48x of the C++ library, 1.37x of `realfft`, 1.58x of FFTW. `otfft-rs` is the fastest of the four at no length. The fastest
+    complex is the C++ library at 15 lengths, RustFFT at 9 and FFTW at 7; real: the C++ library at 14, `realfft` at 5, FFTW at 9.
+*   **Where the gap is (otfft-rs / fastest):** complex: 1.01x at 16, 1.04x at 2^18, 1.08x at 4096, 1.13x to 1.14x at 2^16 and 2^17, 1.2x to
+    1.5x for 4, 8, 32, 256, 2048, 8192 to 2^15 and 2^19; 1.5x to 1.9x for 64, 128, 512, 1024, the smooth lengths and primes, 2^20 to
+    2^22, and 2.4x at N = 2 (3.0 ns for RustFFT, whose call has nothing to check). Real: 1.04x to 1.11x for 2^15 to 2^19, 8192
+    at 1.16x; 1.3x to 2.0x for 64, 512 to 2^14, the smooth lengths and 2^20 to 2^22 (1.7x to 1.9x); 2.5x to 3.5x for 2 to 32, 2.0x for
+    128 and 256 (the call overhead of `RealFft` and its split).
+*   **Not claimed:** why a library is faster at a length (the C++ and FFTW sources were not read or profiled for this); results on
+    another CPU or with more than one thread.
