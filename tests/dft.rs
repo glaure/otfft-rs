@@ -336,3 +336,20 @@ fn a_scaled_transform_has_the_bits_of_the_unscaled_one_times_the_factor() {
         }
     }
 }
+
+/// The default class (D23): `Dif4` with AVX2 up to 2^19, `Dif8` otherwise, and `new` plans with it.
+#[test]
+fn the_default_class_depends_on_the_instruction_set_and_the_length() {
+    for log_n in 0..=24 {
+        let n = 1usize << log_n;
+        assert_eq!(Kernel::default_for_isa(n, Isa::Scalar), Kernel::Dif8, "scalar n={n}");
+        let avx2 = if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 };
+        assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), avx2, "avx2 n={n}");
+    }
+    for log_n in 0..=12 {
+        let n = 1usize << log_n;
+        let plan = ComplexFft::new(n).unwrap();
+        assert_eq!(plan.kernel(), Kernel::default_for_isa(n, plan.isa()));
+        assert_eq!(plan.isa(), Isa::detect());
+    }
+}

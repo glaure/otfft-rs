@@ -11,8 +11,8 @@ The C++ fork and its measurements are the reference: <https://github.com/DEWETRO
 
 A scalar Stockham FFT for power-of-two lengths (classes `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8` and `Dit16`, step 3 in progress), with the names
 and scales of the C++ library (`fwd` divides by N, `inv` does not). It is not yet as fast as the
-C++ library: on a Ryzen 9 3900X the default class takes 1.5x to 4x its time, and the faster of
-`Dif4` and `Dif8` 0.8x to 2.2x (`docs/benchmarks.md`, B15).
+C++ library: on a Ryzen 9 3900X it takes 0.8x to 2.2x its time, about 2x at the shortest lengths
+and from N = 2^20 (`docs/benchmarks.md`, B15).
 
 ```rust
 use otfft_rs::{Complex, ComplexFft};
