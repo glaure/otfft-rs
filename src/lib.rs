@@ -27,6 +27,8 @@
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod sse2;
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -110,7 +112,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The instruction set of the stages. `Scalar` is plain Rust and always available; `Avx2` needs
+/// The instruction set of the stages. `Scalar` is plain Rust and always available; `Sse2` (D28)
+/// needs the CPU feature SSE2, which every x86-64 CPU has, and gives the same result as `Scalar`
+/// bit for bit, one value per vector; `Avx2` needs
 /// the CPU feature AVX2, found at run time (D17), and gives the same result as `Scalar` bit for
 /// bit. `Avx2Fma` needs AVX2 and FMA and uses a fused multiply-add in the complex multiplication
 /// (D24): its result differs from the others in the last bits, by rounding. Kernels without an
@@ -118,13 +122,14 @@ impl std::error::Error for Error {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Isa {
     Scalar,
+    Sse2,
     Avx2,
     Avx2Fma,
 }
 
 impl Isa {
     /// Every instruction set, scalar first.
-    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Avx2, Isa::Avx2Fma];
+    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Sse2, Isa::Avx2, Isa::Avx2Fma];
 
     /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit, so
     /// `Avx2` or `Scalar`. `Avx2Fma` is chosen only by asking for it (D24).
@@ -137,13 +142,15 @@ impl Isa {
         match self {
             Isa::Scalar => true,
             #[cfg(target_arch = "x86_64")]
+            Isa::Sse2 => std::arch::is_x86_feature_detected!("sse2"),
+            #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => std::arch::is_x86_feature_detected!("avx2"),
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2Fma => {
                 std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
             }
             #[cfg(not(target_arch = "x86_64"))]
-            Isa::Avx2 | Isa::Avx2Fma => false,
+            Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma => false,
         }
     }
 }
@@ -219,6 +226,12 @@ impl Kernel {
         )
     }
 
+    /// Whether the class has stages in SSE2 form (`Isa::Sse2`, D28): `Dif4` so far; the others run
+    /// their scalar stages.
+    pub fn has_sse2(self) -> bool {
+        matches!(self, Kernel::Dif4)
+    }
+
     /// Largest radix of the stages.
     fn radix(self) -> usize {
         match self {
@@ -257,8 +270,19 @@ macro_rules! avx2_stage {
             match $plan.isa {
                 Isa::Avx2 => return unsafe { avx2::plain::$f$(::<$g>)?($($arg),*) },
                 Isa::Avx2Fma => return unsafe { avx2::fused::$f$(::<$g>)?($($arg),*) },
-                Isa::Scalar => {}
+                Isa::Scalar | Isa::Sse2 => {}
             }
+        }
+    };
+}
+
+/// The same for the SSE2 form of a stage (`Isa::Sse2`).
+#[cfg(target_arch = "x86_64")]
+macro_rules! sse2_stage {
+    ($plan:ident, $cond:expr, $f:ident $(::<$g:ident>)? ($($arg:expr),*)) => {
+        if $cond && $plan.isa == Isa::Sse2 {
+            // SAFETY: a plan has `Isa::Sse2` only if `with_kernel_isa` found the CPU feature.
+            return unsafe { sse2::$f$(::<$g>)?($($arg),*) };
         }
     };
 }
@@ -768,6 +792,7 @@ impl ComplexFft {
     fn radix4_stage_isa(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
         #[cfg(target_arch = "x86_64")]
         {
+            sse2_stage!(self, true, radix4_stage(src, dst, &self.twiddle, n, s, inverse));
             avx2_stage!(self, s == 1, radix4_first(src, dst, &self.twiddle, inverse));
             avx2_stage!(self, s > 1, radix4_stage(src, dst, &self.twiddle, n, s, inverse));
         }
@@ -812,6 +837,7 @@ impl ComplexFft {
     /// `radix4_last` in the instruction set of the plan.
     fn radix4_last_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
+        sse2_stage!(self, true, radix4_last::<SCALE>(src, dst, s, inverse, k));
         avx2_stage!(self, s >= 2, radix4_last::<SCALE>(src, dst, s, inverse, k));
         self.radix4_last::<SCALE>(src, dst, s, inverse, k);
     }

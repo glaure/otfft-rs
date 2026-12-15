@@ -388,3 +388,13 @@ fn avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose() {
         assert!(differs, "{kernel:?}: Avx2Fma gives the bits of Avx2 at every length");
     }
 }
+
+/// `Sse2` is part of the x86-64 baseline, so a plan with it exists there; `detect` does not choose
+/// it (D28), and `Kernel::has_sse2` says which classes have SSE2 stages.
+#[test]
+fn sse2_is_available_on_x86_64_and_detect_does_not_choose_it() {
+    assert_eq!(Isa::Sse2.is_available(), cfg!(target_arch = "x86_64"));
+    assert_ne!(Isa::detect(), Isa::Sse2);
+    assert!(Kernel::Dif4.has_sse2());
+    assert!(!Kernel::Dif8.has_sse2());
+}
