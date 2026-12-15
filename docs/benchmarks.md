@@ -1077,3 +1077,45 @@ B32: the fused two-phase transform on 1 to 12 threads
     Thresholds in the library (D48): two or more threads from 2^19, one thread from 2^20 to 2^22.
 *   **Not measured:** other thread counts, other CPUs, and the effect of the physical page layout
     (C++ D53); the C++ library reports that one-thread time at 2^22 depends on it.
+
+
+B33: the shortest lengths: straight-line transforms against the stages and RustFFT, the real FFT against `realfft`
+------------------------------------------------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0; `rustfft` 6.4.1, `realfft` 3.5.1);
+    load average 0.7 at the start. One pass, 1 s of measurement per entry, so noise of 5% (B3, B4) and
+    more at these times (a few ns).
+*   **Command:** `cargo bench --bench small -- --noplot`, median of criterion's estimate. In place, forward,
+    no scaling, caller-owned scratch. `otfft-rs` is `ComplexFft::new(n)` (`Isa::Avx2`; the straight-line
+    transform for 2 to 16, D49), `otfft-rs-stages` is `with_kernel_isa(n, Dif4, Isa::detect())`, the code
+    before D49. The real FFT is `RealFft::fwd0` against `realfft`, which writes N/2 + 1 bins where
+    `otfft-rs` writes N.
+
+| N  | complex otfft-rs | stages (before) | rustfft | otfft-rs / rustfft |
+|---:|-----------------:|----------------:|--------:|-------------------:|
+| 2  | 5.3 ns | 19.3 ns | 2.8 ns | 1.89 |
+| 4  | 6.0 ns | 22.5 ns | 5.9 ns | 1.02 |
+| 8  | 12.4 ns | 28.0 ns | 9.7 ns | 1.28 |
+| 16 | 24.5 ns | 32.4 ns | 13.9 ns | 1.76 |
+| 32 | 74.9 ns | 75.8 ns | 30.8 ns | 2.43 |
+| 64 | 112.3 ns | 115.8 ns | 63.4 ns | 1.77 |
+
+| N   | real otfft-rs | realfft | otfft-rs / realfft |
+|----:|--------------:|--------:|-------------------:|
+| 4   | 21.8 ns | 7.1 ns | 3.07 |
+| 8   | 27.2 ns | 13.3 ns | 2.05 |
+| 16  | 44.2 ns | 20.0 ns | 2.21 |
+| 32  | 73.8 ns | 35.0 ns | 2.11 |
+| 64  | 145.0 ns | 64.6 ns | 2.25 |
+| 128 | 213.2 ns | 132.4 ns | 1.61 |
+
+*   **Reading:** the straight-line transforms cut the time of N = 2 to 8 to 0.27, 0.27 and 0.44 of the stages and
+    make N = 4 as fast as RustFFT; N = 16 gains 24% and N = 32, 64 are unchanged (no straight-line transform
+    there; a version with recursion over arrays for 32 and 64 took 100 and 355 ns, slower than the
+    stages, and was dropped). Where the time went (perf, one run each): the n = 4 stage code took 97 cycles per
+    call, 46% in the last stage, 11% in `memmove` of the copy-back; the real FFT of N = 8 spent 53% in the scalar split
+    (two calls for three bins). The scalar split for N <= 32 as one loop took the real FFT of N = 4 to 16 from
+    27.8, 33.2 and 55.5 ns to 20.9, 26.7 and 43.5 ns (an earlier pass of this benchmark); at N = 64 the loop was slower than the
+    AVX2 pairs (165 against 144 ns), so the limit is 32. A `% m` in the scalar split (an integer division per
+    call) was removed. The real FFT is still 1.6x to 3.1x the time of `realfft` at these lengths: the fixed cost of
+    `process_fwd` (checks, the copy into pairs, three function calls) is about 15 ns, and the stage
+    code of N = 32 and 64 is slow (odd log2 N has a scalar radix-2 stage). Not investigated further.

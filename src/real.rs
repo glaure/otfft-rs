@@ -8,6 +8,10 @@
 
 use crate::{Complex, ComplexFft, Direction, Error, Isa, Kernel, Scale};
 
+/// Up to this length the forward split is one scalar loop: the call of the AVX2 pairs and the second
+/// scalar call cost more than they save (D49).
+const SPLIT_SCALAR_MAX: usize = 32;
+
 /// Plan of a real FFT of a power-of-two length, at least 2.
 #[derive(Clone, Debug)]
 pub struct RealFft {
@@ -85,6 +89,10 @@ impl RealFft {
         let (lo, hi) = y.split_at_mut(m);
         self.half.process(lo, hi, Direction::Forward, Scale::None)?;
         // pairs of bins at once with AVX2, the scalar loop for the rest
+        if self.n <= SPLIT_SCALAR_MAX {
+            self.split_fwd_scalar(y, 0..m / 2 + 1, f);
+            return Ok(());
+        }
         self.split_fwd_scalar(y, 0..1, f);
         #[cfg(target_arch = "x86_64")]
         let k = match self.half.isa() {
@@ -109,7 +117,7 @@ impl RealFft {
             Complex::new(0.5 * (s.re + t.re), 0.5 * (s.im + t.im)).scale(f)
         };
         for k in ks {
-            let (p, q) = (y[k], y[(m - k) % m]);
+            let (p, q) = (y[k], y[if k == 0 { 0 } else { m - k }]);
             let xk = bin(p, q, self.twiddle[k]);
             // `w^(M-k) = -conj(w^k)`, which is the table entry `M - k`
             let xmk = bin(q, p, self.twiddle[m - k]);

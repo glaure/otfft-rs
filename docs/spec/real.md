@@ -35,7 +35,10 @@ Rules
 *   **RFFT-8** `[gap]` Speed: right is at least as fast as `realfft` at the same length. Today the
     forward transform takes 1.05x to 3.01x and the inverse 0.90x to 2.12x the time of `realfft`
     (`docs/benchmarks.md`, B28; the split is AVX2, D42; one CPU, and `realfft` writes N/2 + 1 bins where
-    this writes N). The inverse is faster at N = 8192; the forward transform at no length measured.
+    this writes N). The inverse is faster at N = 8192; the forward transform at no length measured. The
+    shortest lengths (B33, N = 4 to 128, forward): 3.1x, 2.0x, 2.2x, 2.1x, 2.2x, 1.6x the time of
+    `realfft`; the inner transform of N <= 32 is straight-line (CFFT-17) and the split of N <= 32 is one scalar
+    loop (D49).
 *   **RFFT-9** `[done]` Every instruction set of this CPU gives the result of the direct sum in both
     directions (RFFT-1, RFFT-2); `Isa::Sse2` and `Isa::Avx2` give the bits of the scalar one for the
     three scales, lengths 2 to 2^11, and `Isa::Avx2Fma` differs by rounding only (below 1e-13 of the

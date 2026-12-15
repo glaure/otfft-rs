@@ -34,3 +34,7 @@ required-features = ["fftw"]
 [[bench]]
 name = "threads"
 harness = false
+
+[[bench]]
+name = "small"
+harness = false

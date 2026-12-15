@@ -72,7 +72,8 @@ inputs.
 5. [ ] Real FFT and DCT-II (C++: `RealFFT`, `RealDCT`).
    Done: `RealFft` for power-of-two lengths, `N/2` complex FFT and a split (D41, `docs/spec/real.md`); 1.05x to 3.01x (forward) and
    0.90x to 2.12x (inverse) the time of `realfft` with the AVX2 split (D42, B28; B27 was 1.26x to 2.76x and 1.21x to 2.64x
-   with the scalar one). The gap at the shortest lengths and at 2^20 is not investigated. Also done: the DCT-II, `RealDct` (D43, `docs/spec/dct.md`): its own loops are scalar, the real FFT inside
+   with the scalar one). The shortest lengths (N = 4 to 128, forward) took 1.6x to 3.1x the time of `realfft` after D49 (straight-line
+   transforms for 2 to 16, B33; B28 had 2.1x to 3.0x at 16 to 64); the gap at 2^20 is not investigated. Also done: the DCT-II, `RealDct` (D43, `docs/spec/dct.md`): its own loops are scalar, the real FFT inside
    uses the instruction set that `Isa::detect` chooses; not benchmarked.
    The C++ library has since made it much faster; start from its D44, D45, D50, D66, D67 and D71.
 6. [x] Other lengths: mixed radix 3, 5, 7 and Bluestein for large prime factors (C++ roadmap R1.4,

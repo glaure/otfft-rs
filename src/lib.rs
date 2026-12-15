@@ -29,6 +29,7 @@ mod bluestein;
 mod dct;
 mod mixed;
 mod real;
+mod small;
 mod threads;
 mod tuning;
 #[cfg(target_arch = "x86_64")]
@@ -359,6 +360,9 @@ pub struct ComplexFft {
     bluestein: Option<Box<bluestein::Bluestein>>,
     /// The two-phase plan on several threads (D46); `None` for one thread.
     threaded: Option<Box<threads::TwoPhase>>,
+    /// Whether `process` runs the straight-line transform of `small` (D49): a plan from `new` for
+    /// the lengths 2, 4, 8 and 16.
+    straight: bool,
 }
 
 impl ComplexFft {
@@ -372,7 +376,9 @@ impl ComplexFft {
             return Self::other_length(n);
         }
         let isa = Isa::detect();
-        Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)
+        let mut plan = Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)?;
+        plan.straight = small::has(n);
+        Ok(plan)
     }
 
     /// Plan for a length that is not a power of two: mixed-radix stages (D44), or Bluestein's
@@ -390,11 +396,12 @@ impl ComplexFft {
                 roots: Vec::new(),
                 bluestein: Some(Box::new(bluestein)),
                 threaded: None,
+                straight: false,
             });
         };
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
         let roots = radices.iter().map(|&r| mixed::roots(r)).collect();
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots, bluestein: None, threaded: None })
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots, bluestein: None, threaded: None, straight: false })
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -413,7 +420,7 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new(), bluestein: None, threaded: None })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new(), bluestein: None, threaded: None, straight: false })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
@@ -531,6 +538,9 @@ impl ComplexFft {
         }
         if let Some(t) = &self.threaded {
             return t.run(&self.twiddle, x, y, inverse, factor);
+        }
+        if self.straight {
+            return small::run(x, inverse, factor);
         }
         if !self.radices.is_empty() {
             return self.stockham_mixed(x, y, inverse, factor);
