@@ -699,7 +699,7 @@ D44: mixed radix with one generic scalar stage
 
 D45: Bluestein for any prime factor above 7, padded to a power of two
 ---------------------------------------------------------------------
-*   **What:** `ComplexFft::new(n)` runs Bluestein's algorithm (`src/bluestein.rs`) when `n` has a prime
+*   **What:** (the padding to a power of two is superseded by D64) `ComplexFft::new(n)` runs Bluestein's algorithm (`src/bluestein.rs`) when `n` has a prime
     factor above 7. `X[k] = c[k] * sum over j of (x[j] c[j]) conj(c[k-j])`, with the chirp
     `c[j] = exp(-i pi j^2 / N)`; `j^2 mod 2N` is computed in `u64`, so the overflow of C++ issue #16
     cannot happen. The convolution is circular of length `L`, the next power of two of `2N - 1`, done
@@ -1095,3 +1095,24 @@ D63: first mixed stage and mixed stages with a constant direction
     so the rest of the gap is the number of instructions, not stalls.
 *   **Not done:** a first stage with a table of twiddle vectors in the plan (no index arithmetic); fusing the first two stages (8 x 5 as one
     pass); radix 8 for the stages with `s >= 2` where the radices are 4 or 2 (fewer passes); SSE2 and NEON stages.
+
+
+D64: smooth padded length for Bluestein
+---------------------------------------
+*   **Decision:** `bluestein::padded_len(n)` chooses the length `L >= 2 n - 1` of the convolution: the power of two, or a length with the
+    prime factors 2, 3, 5 and 7 (planned as mixed radix, D44) where its estimate is smaller. The estimate is `L` times 1 for a power of two, 1.15 for a
+    mixed-radix plan, and 1.15 x 1.2 where the power of two in `L` is below 2^3 or above 2^10; the smallest estimate wins. The inner plan is
+    `ComplexFft::new(L)`, so `scratch_len()` is `2 L` as before. D45 chose the power of two only; this replaces that choice (the rest of D45 stays).
+*   **Why:** for 10007 the power of two is 32768 (1.6 x 20013) and a mixed plan of 20160 is faster (B50); for 140009 the inner transform of
+    282240 takes a third of the time of 524288. The two factors of the estimate and the range of the power of two are from timing every smooth
+    candidate near the minimum for 140009, 100003 and 50021 (B50): the smallest smooth length can be much slower than the best
+    (100003: 200704 = 2^12 x 49 took 3.6 ms against 2.4 ms for 201600 and 3.1 ms for the power of two), and lengths with 2^11 or more and with
+    a power of two below 8 were the slow ones (the strides of D62 are probably part of the cause, not measured).
+*   **Result (B50):** 0.32x to 0.9x of the time with the power of two where the rule picks a smooth length (3001: 0.75, 4099: 0.62, 10007: 0.67, 70001: 0.52,
+    140009: 0.32, 300007: 0.47); the same where it keeps the power of two (1009, 8009, 16001, 30011: 1.00 to 1.04, noise). Primes in the four-way benchmark:
+    10007 238 to 166 µs, 100003 2.9 to 2.18 ms; 1009 unchanged.
+*   **Limit:** one CPU, AVX2; the factors 1.15 and 1.2 and the range 2^3 to 2^10 were fitted to 20 lengths and are not checked on another machine; the best
+    candidate can still be 10% to 20% faster than the one chosen (the model does not see the radices); `new` for a Bluestein length searches up to
+    `L / 1.15` numbers for a smooth one (at most about 10^6 steps for a length of 10^6: about a millisecond).
+*   **Not done:** choosing the candidate by the time of a trial transform in `new`; Rader's algorithm for the primes (a transform of length `p - 1`
+    that is smooth, no padding); a better model of the stages (radices, strides); real FFT sizes through Bluestein were not measured.

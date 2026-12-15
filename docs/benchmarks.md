@@ -1628,3 +1628,22 @@ B49: the first mixed stage, constant direction
 *   **Steps (the `mixn` A/B, µs, forward, 480 / 1000 / 3000 / 10080 / 100000):** before 1.25 / 3.00 / 10.98 / 37.05 / 507; constant direction 1.16 / 2.81 / 10.26 / 34.6 /
     484; and the twiddle pair from two loads 1.03 / 2.57 / 9.47 / 32.5 / 460; and pointer loads 0.98 / 2.51 / 9.3 / 31.7 / 435.
 *   **Not claimed:** the same gain on another CPU; the C++ library was not re-run for this entry.
+
+
+B50: Bluestein with a smooth padded length
+------------------------------------------
+*   **Machine, compiler:** as B44 (one thread). A/B program: `ComplexFft::new(n)` forward, unscaled, in place, input refilled after each call, the best of 7 rounds of
+    at least 5 calls (`BL_PAD` forced the padded length in the experiment program, not kept). `cargo bench --features fftw --bench four_way -- --lib otfft-rs
+    --kinds complex,real --sizes prime,smooth` for the four-way table.
+*   **Smooth candidates (µs) against the power of two:** 1009: 2048 13.0, 2025 16.1; 2003: 4096 25.0, 4032 30.1; 3001: 8192 60.1, 6048 44.9; 5003: 16384 118.0, 10080 81.7;
+    10007: 32768 252.8, 20160 178.4, 21504 222.4; 20011: 65536 514, 40320 392; 50021: 131072 1263, 100352 1387 (the smallest smooth: slower), 103680 1058, 100800 1083;
+    100003: 262144 3102, 200704 3624, 215040 3261, 201600 2406, 210000 2478; 70001: 262144 2945, 140625 1704, 141120 1575, 147456 1961; 140009: 524288 12053, 282240 3961
+    (best of all), 291600 4229, 296352 4361, 281250 4827, 294912 5722, 301056 5895, 313600 6409, 307200 5653; 300007: 1048576 35307, 600250 16501, 602112 20020.
+*   **The rule of D64 against the power of two (µs, ratio new / power of two):** 1009 13.3 / 12.8 (1.04, the same length: noise); 1511 21.9 / 24.4 (0.90); 2003 24.5 / 24.9 (0.98);
+    3001 44.9 / 60.2 (0.75); 4099 71.7 / 116.4 (0.62); 5003 81.3 / 116.9 (0.70); 6007 102.1 / 118.8 (0.86); 8009 125.5 / 123.9 (1.01, same length);
+    10007 174.4 / 261.5 (0.67); 12007 217.0 / 269.6 (0.80); 16001 274.5 / 264.3 (1.04, same length); 20011 380.6 / 526.0 (0.72); 30011 544.9 / 540.6 (1.01, same length);
+    40009 1037 / 1244 (0.83); 50021 1076 / 1291 (0.83); 70001 1568 / 3007 (0.52); 100003 2375 / 3309 (0.72); 140009 3935 / 12193 (0.32); 200003 8847 / 12716 (0.70);
+    300007 16576 / 35549 (0.47).
+*   **Four-way (otfft-rs, complex, primes):** 1009 12.7 µs (B45: 12.5), 10007 166 µs (238), 100003 2.18 ms (2.9). Best of the others from B44 (not re-run): 7.7 µs, 135 µs, 1.82 ms,
+    so 1.65x, 1.23x and 1.20x (were 1.6x, 1.8x, 1.6x). Smooth lengths unchanged (1000: 2.42 µs, 100000: 440 µs, 10^6: 11.27 ms).
+*   **Not claimed:** the same factors on another CPU; the C++ library and RustFFT were not re-run for this entry; the real FFT of lengths through Bluestein.

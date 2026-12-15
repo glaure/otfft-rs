@@ -120,13 +120,33 @@ fn a_prime_of_a_million_is_fast() {
 fn zero_is_refused_and_wrong_buffers_change_nothing() {
     assert_eq!(ComplexFft::new(0).unwrap_err(), Error::UnsupportedLength(0));
     let plan = ComplexFft::new(11).unwrap();
-    assert_eq!(plan.scratch_len(), 2 * 32);
+    assert_eq!(plan.scratch_len(), 2 * 24); // L = 24 for 11 (D64), not the power of two 32
     let mut x = signal(11);
     let before = x.clone();
     let mut short = vec![Complex::default(); 11]; // the length of x, not of the scratch buffer
     assert_eq!(
         plan.process(&mut x, &mut short, Direction::Forward, Scale::None).unwrap_err(),
-        Error::WrongBufferLength { expected: 64, got: 11 }
+        Error::WrongBufferLength { expected: 48, got: 11 }
     );
     assert_eq!(x, before);
+}
+
+/// CFFT-15 with the padded length of D64: 100003 pads to 201600 and 140009 to 282240 (not to a power
+/// of two); sampled bins match the direct sum and the round trip returns the signal.
+#[test]
+fn a_smooth_padded_length_matches_the_direct_sum_and_round_trips() {
+    for n in [100_003usize, 140_009] {
+        let x = signal(n);
+        let plan = ComplexFft::new(n).unwrap();
+        let y = run(&plan, &x, Direction::Forward, Scale::Length);
+        for k in [0usize, 1, 2, 3, n / 3, n / 2, n - 2, n - 1] {
+            let want = direct_bin(&x, k, -1.0);
+            let err = (y[k] - Complex::new(want.re / n as f64, want.im / n as f64)).abs();
+            assert!(err < 1e-9, "n {n} bin {k}: err {err}");
+        }
+        let back = run(&plan, &y, Direction::Inverse, Scale::None);
+        for (a, b) in back.iter().zip(&x) {
+            assert!((*a - *b).abs() < 1e-8, "n {n}");
+        }
+    }
 }
