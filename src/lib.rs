@@ -29,6 +29,8 @@
 mod avx2;
 #[cfg(target_arch = "x86_64")]
 mod sse2;
+#[cfg(target_arch = "aarch64")]
+mod neon;
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -114,7 +116,8 @@ impl std::error::Error for Error {}
 
 /// The instruction set of the stages. `Scalar` is plain Rust and always available; `Sse2` (D28)
 /// needs the CPU feature SSE2, which every x86-64 CPU has, and gives the same result as `Scalar`
-/// bit for bit, one value per vector; `Avx2` needs
+/// bit for bit, one value per vector; `Neon` (D34) is the same on AArch64, one value per vector, and needs the CPU
+/// feature NEON, which every AArch64 CPU has; `Avx2` needs
 /// the CPU feature AVX2, found at run time (D17), and gives the same result as `Scalar` bit for
 /// bit. `Avx2Fma` needs AVX2 and FMA and uses a fused multiply-add in the complex multiplication
 /// (D24): its result differs from the others in the last bits, by rounding. Kernels without an
@@ -123,13 +126,14 @@ impl std::error::Error for Error {}
 pub enum Isa {
     Scalar,
     Sse2,
+    Neon,
     Avx2,
     Avx2Fma,
 }
 
 impl Isa {
     /// Every instruction set, scalar first.
-    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Sse2, Isa::Avx2, Isa::Avx2Fma];
+    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Sse2, Isa::Neon, Isa::Avx2, Isa::Avx2Fma];
 
     /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit, so
     /// `Avx2` or `Scalar`. `Avx2Fma` is chosen only by asking for it (D24).
@@ -149,6 +153,10 @@ impl Isa {
             Isa::Avx2Fma => {
                 std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
             }
+            #[cfg(target_arch = "aarch64")]
+            Isa::Neon => std::arch::is_aarch64_feature_detected!("neon"),
+            #[cfg(not(target_arch = "aarch64"))]
+            Isa::Neon => false,
             #[cfg(not(target_arch = "x86_64"))]
             Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma => false,
         }
@@ -226,6 +234,12 @@ impl Kernel {
         )
     }
 
+    /// Whether the class has stages in NEON form (`Isa::Neon`, D34): `Dif4` so far; the others run
+    /// their scalar stages.
+    pub fn has_neon(self) -> bool {
+        matches!(self, Kernel::Dif4)
+    }
+
     /// Whether the class has stages in SSE2 form (`Isa::Sse2`, D28): every class has (D28 to D33).
     /// The radix-2 stage stays scalar.
     pub fn has_sse2(self) -> bool {
@@ -273,8 +287,19 @@ macro_rules! avx2_stage {
             match $plan.isa {
                 Isa::Avx2 => return unsafe { avx2::plain::$f$(::<$g>)?($($arg),*) },
                 Isa::Avx2Fma => return unsafe { avx2::fused::$f$(::<$g>)?($($arg),*) },
-                Isa::Scalar | Isa::Sse2 => {}
+                Isa::Scalar | Isa::Sse2 | Isa::Neon => {}
             }
+        }
+    };
+}
+
+/// The same for the NEON form of a stage (`Isa::Neon`).
+#[cfg(target_arch = "aarch64")]
+macro_rules! neon_stage {
+    ($plan:ident, $cond:expr, $f:ident $(::<$g:ident>)? ($($arg:expr),*)) => {
+        if $cond && $plan.isa == Isa::Neon {
+            // SAFETY: a plan has `Isa::Neon` only if `with_kernel_isa` found the CPU feature.
+            return unsafe { neon::$f$(::<$g>)?($($arg),*) };
         }
     };
 }
@@ -799,6 +824,8 @@ impl ComplexFft {
             avx2_stage!(self, s == 1, radix4_first(src, dst, &self.twiddle, inverse));
             avx2_stage!(self, s > 1, radix4_stage(src, dst, &self.twiddle, n, s, inverse));
         }
+        #[cfg(target_arch = "aarch64")]
+        neon_stage!(self, true, radix4_stage(src, dst, &self.twiddle, n, s, inverse));
         self.radix4_stage(src, dst, n, s, inverse);
     }
 
@@ -859,6 +886,8 @@ impl ComplexFft {
             sse2_stage!(self, true, radix4_last::<SCALE>(src, dst, s, inverse, k));
             avx2_stage!(self, s >= 2, radix4_last::<SCALE>(src, dst, s, inverse, k));
         }
+        #[cfg(target_arch = "aarch64")]
+        neon_stage!(self, true, radix4_last::<SCALE>(src, dst, s, inverse, k));
         self.radix4_last::<SCALE>(src, dst, s, inverse, k);
     }
 

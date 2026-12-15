@@ -402,3 +402,14 @@ fn sse2_is_available_on_x86_64_and_detect_does_not_choose_it() {
     assert!(Kernel::Dit8.has_sse2());
     assert!(Kernel::ALL.iter().all(|k| k.has_sse2()));
 }
+
+/// `Neon` is part of the AArch64 baseline, so a plan with it exists there and on no other
+/// architecture; `detect` does not choose it (D34), and `Kernel::has_neon` says which classes have
+/// NEON stages.
+#[test]
+fn neon_is_available_on_aarch64_and_detect_does_not_choose_it() {
+    assert_eq!(Isa::Neon.is_available(), cfg!(target_arch = "aarch64"));
+    assert_ne!(Isa::detect(), Isa::Neon);
+    assert!(Kernel::Dif4.has_neon());
+    assert!(!Kernel::Dif8.has_neon());
+}

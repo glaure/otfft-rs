@@ -56,20 +56,22 @@ Rules
     `large_lengths_of_every_log2_remainder_match_the_direct_sum`,
     `new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths`,
     `the_default_class_depends_on_the_instruction_set_and_the_length`)
-*   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28),
+*   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28), `Isa::Neon` (D34, AArch64 only),
     `Isa::Avx2` or `Isa::Avx2Fma` (AVX2 and FMA, D24). `with_kernel_isa(n, kernel, isa)` picks it and returns
     `Error::IsaUnavailable(isa)` if the CPU lacks it; `new` and `with_kernel` use `Isa::detect()`
-    (`Avx2` or `Scalar`, never `Sse2` or `Avx2Fma`); `isa()` returns it. `Isa::Sse2` and `Isa::Avx2` give the same bits as
+    (`Avx2` or `Scalar`, never `Sse2`, `Neon` or `Avx2Fma`); `isa()` returns it. `Isa::Sse2`, `Isa::Neon` and `Isa::Avx2` give the same bits as
     `Isa::Scalar` for every class and both directions, lengths 1 to 2^11; `Isa::Avx2Fma` differs
     from them by rounding only (below 1e-13 of the largest value); both give the result of CFFT-2
     and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Every class
     has vectorised stages (D17, D18, D19, D25, D26, D27); the radix-2 stage and a stage with a
     single butterfly stay scalar. `Isa::Sse2` has stages for every class, like `Isa::Avx2`, except the radix-2 stage
-    (`Kernel::has_sse2`, D28 to D33). The first stage (stride 1) of `Dif4` and `Dif8` is
+    (`Kernel::has_sse2`, D28 to D33). `Isa::Neon` has stages for `Dif4` only so far (`Kernel::has_neon`, D34); it
+    is available on AArch64 only. The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`,
     `avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose`,
-    `sse2_is_available_on_x86_64_and_detect_does_not_choose_it`)
+    `sse2_is_available_on_x86_64_and_detect_does_not_choose_it`,
+    `neon_is_available_on_aarch64_and_detect_does_not_choose_it`)
 *   **CFFT-11** `[gap]` Speed: right is at least as fast as the C++ library at the same length. With
     the default class (AVX2) a forward transform takes 0.84x to 2.19x the time of the C++ library
     (2.0x at 2^20 and above) and 0.91x to 2.27x that of RustFFT (`docs/benchmarks.md`, B15; one

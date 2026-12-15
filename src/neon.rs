@@ -1,0 +1,136 @@
+//! NEON stages (README step 6, D34). One `float64x2_t` holds one `Complex`, as in `sse2.rs`, so a
+//! stage needs no special case for the stride.
+//!
+//! NEON is part of the AArch64 baseline; `Isa::Neon` still checks it at run time like the other
+//! sets: a function with a target feature is called only by a plan whose `Isa` found that
+//! feature.
+//!
+//! The arithmetic is the same additions and multiplications as the scalar stages, in the same
+//! order and without fused multiply-add (`vmulq_f64` then `vaddq_f64`, never `vfmaq_f64`), so the
+//! result equals the scalar one bit for bit. As in `sse2.rs` the sign of the second product is
+//! folded into the factor: `re * wr + im * (-wi)` is `re * wr - im * wi` exactly.
+
+use crate::Complex;
+use std::arch::aarch64::*;
+
+/// `a * w`, with `w` given as `wr = [w.re, w.re]` and `wi = [-w.im, w.im]`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn mul(a: float64x2_t, wr: float64x2_t, wi: float64x2_t) -> float64x2_t {
+    let swapped = vextq_f64::<1>(a, a); // [im, re]
+    // low: re * wr + im * (-wi), high: im * wr + re * wi
+    vaddq_f64(vmulq_f64(a, wr), vmulq_f64(swapped, wi))
+}
+
+/// The factor `w` (conjugated for the inverse) as the pair that `mul` takes.
+#[inline]
+#[target_feature(enable = "neon")]
+fn factor(w: Complex, inverse: bool) -> (float64x2_t, float64x2_t) {
+    let w = if inverse { w.conj() } else { w };
+    (vdupq_n_f64(w.re), vcombine_f64(vdup_n_f64(-w.im), vdup_n_f64(w.im)))
+}
+
+/// Multiplication by -i (forward) or +i (inverse): `(re, im)` to `(im, -re)` or `(-im, re)`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn mul_j(z: float64x2_t, inverse: bool) -> float64x2_t {
+    const SIGN: u64 = 1 << 63; // the sign bit of an `f64`
+    let swapped = vextq_f64::<1>(z, z);
+    // flip the sign of the low lane (forward) or of the high lane (inverse)
+    let mask = if inverse { vcombine_u64(vdup_n_u64(SIGN), vdup_n_u64(0)) } else { vcombine_u64(vdup_n_u64(0), vdup_n_u64(SIGN)) };
+    vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(swapped), mask))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load(p: *const Complex) -> float64x2_t {
+    // SAFETY: the callers pass a pointer to one `Complex` (16 bytes) inside a slice.
+    unsafe { vld1q_f64(p as *const f64) }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn store(p: *mut Complex, v: float64x2_t) {
+    // SAFETY: the callers pass a pointer to one `Complex` (16 bytes) inside a slice.
+    unsafe { vst1q_f64(p as *mut f64, v) }
+}
+
+/// The 4-point DFT of `a, b, c, d` without twiddles, in the order of the scalar `radix4_stage`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn dft4(a: float64x2_t, b: float64x2_t, c: float64x2_t, d: float64x2_t, inverse: bool) -> [float64x2_t; 4] {
+    let apc = vaddq_f64(a, c);
+    let amc = vsubq_f64(a, c);
+    let bpd = vaddq_f64(b, d);
+    let jbmd = mul_j(vsubq_f64(b, d), inverse);
+    [vaddq_f64(apc, bpd), vaddq_f64(amc, jbmd), vsubq_f64(apc, bpd), vsubq_f64(amc, jbmd)]
+}
+
+/// The NEON form of `ComplexFft::radix4_stage`: current length `n` (at least 8), stride `s`, both
+/// powers of two. `twiddle` is the table of the plan (`n * s` entries).
+///
+/// # Safety
+/// The CPU must support NEON.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn radix4_stage(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+) {
+    let total = n * s; // the length of the plan
+    assert!(n >= 8 && n.is_power_of_two() && s.is_power_of_two() && twiddle.len() == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let m = n / 4;
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    let plan_step = total / n; // twiddle index of `exp(-2 pi i / n)`
+    for p in 0..m {
+        let (w1r, w1i) = factor(twiddle[p * plan_step], inverse);
+        let (w2r, w2i) = factor(twiddle[2 * p * plan_step], inverse);
+        let (w3r, w3i) = factor(twiddle[3 * p * plan_step], inverse);
+        for q in 0..s {
+            // Indices are below `s * n = total`: `q < s`, `p + 3 * m < n`.
+            // SAFETY: in bounds by the assertion on the lengths, see above.
+            unsafe {
+                let a = load(sp.add(q + s * p));
+                let b = load(sp.add(q + s * (p + m)));
+                let c = load(sp.add(q + s * (p + 2 * m)));
+                let d = load(sp.add(q + s * (p + 3 * m)));
+                let [o0, o1, o2, o3] = dft4(a, b, c, d, inverse);
+                store(dp.add(q + s * (4 * p)), o0);
+                store(dp.add(q + s * (4 * p + 1)), mul(o1, w1r, w1i));
+                store(dp.add(q + s * (4 * p + 2)), mul(o2, w2r, w2i));
+                store(dp.add(q + s * (4 * p + 3)), mul(o3, w3r, w3i));
+            }
+        }
+    }
+}
+
+/// The NEON form of `ComplexFft::radix4_last`: the radix-4 stage with `n = 4` (all twiddle
+/// factors 1), `s` a power of two, with the scale `k` applied if `SCALE`.
+///
+/// # Safety
+/// The CPU must support NEON.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn radix4_last<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    assert!(s >= 1 && src.len() >= 4 * s && dst.len() >= 4 * s);
+    let kv = vdupq_n_f64(k);
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    for q in 0..s {
+        // SAFETY: `q < s`, so every index is below `4 * s`, the asserted length.
+        unsafe {
+            let o = dft4(load(sp.add(q)), load(sp.add(q + s)), load(sp.add(q + 2 * s)), load(sp.add(q + 3 * s)), inverse);
+            for (j, v) in o.into_iter().enumerate() {
+                store(dp.add(q + j * s), if SCALE { vmulq_f64(v, kv) } else { v });
+            }
+        }
+    }
+}
