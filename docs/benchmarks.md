@@ -686,3 +686,34 @@ B20: SSE2 `Dif4` next to scalar `Dif4`, AVX2 `Dif4` and scalar `Dif8`
 `Dif4` time (about 1.5 to 2.0 up to 2^18, 1.0 at 2^20) and 0.43 to 0.90 of the time of the scalar `Dif8`, the
 class that `new` picks without AVX2 (D23). So on this CPU an SSE2 plan with `Dif4` would be faster than
 the scalar default; `detect()` does not choose it yet (D28). One CPU only; no CPU without AVX2 was measured.
+
+
+B21: SSE2 `Dif8` next to scalar `Dif8`, AVX2 `Dif8` and SSE2 `Dif4`
+-----------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). A single pass, so noise of
+    about 5% applies (B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'complex_fwd/otfft-rs-(Dif8(-Sse2|-Avx2)?|Dif4-Sse2)/'`,
+    in place, no scaling, no copy, median of criterion's estimate. `-Sse2` is `Isa::Sse2`,
+    `-Avx2` is `Isa::Avx2`, the column without suffix is `Isa::Scalar`.
+
+| N         | Dif8 scalar | Dif8-Sse2 | Sse2 / scalar | Dif8-Avx2 | Sse2 / Avx2 | Dif4-Sse2 | Dif8-Sse2 / Dif4-Sse2 |
+|----------:|------------:|----------:|--------------:|----------:|------------:|----------:|----------------------:|
+| 16        | 77 ns | 62 ns | 0.81 | 52 ns | 1.19 | 41 ns | 1.53 |
+| 32        | 136 ns | 92 ns | 0.68 | 71 ns | 1.30 | 99 ns | 0.93 |
+| 64        | 358 ns | 248 ns | 0.70 | 161 ns | 1.54 | 179 ns | 1.39 |
+| 256       | 1.57 µs | 985 ns | 0.63 | 590 ns | 1.67 | 786 ns | 1.25 |
+| 1024      | 8.12 µs | 5.50 µs | 0.68 | 3.24 µs | 1.70 | 4.08 µs | 1.35 |
+| 2048      | 16.93 µs | 11.05 µs | 0.65 | 6.55 µs | 1.69 | 9.01 µs | 1.23 |
+| 4096      | 41.64 µs | 27.99 µs | 0.67 | 16.12 µs | 1.74 | 17.34 µs | 1.61 |
+| 8192      | 87.72 µs | 59.88 µs | 0.68 | 39.51 µs | 1.52 | 41.86 µs | 1.43 |
+| 16384     | 184.48 µs | 121.89 µs | 0.66 | 76.47 µs | 1.59 | 91.70 µs | 1.33 |
+| 32768     | 436.36 µs | 293.50 µs | 0.67 | 190.49 µs | 1.54 | 195.65 µs | 1.50 |
+| 65536     | 877.34 µs | 599.88 µs | 0.68 | 398.37 µs | 1.51 | 397.11 µs | 1.51 |
+| 131072    | 1.82 ms | 1.24 ms | 0.68 | 835.58 µs | 1.49 | 914.22 µs | 1.36 |
+| 262144    | 4.15 ms | 2.90 ms | 0.70 | 1.88 ms | 1.54 | 1.84 ms | 1.58 |
+| 1048576   | 23.32 ms | 21.21 ms | 0.91 | 19.84 ms | 1.07 | 21.89 ms | 0.97 |
+
+**Reading:** the SSE2 `Dif8` takes 0.63 to 0.91 of the scalar `Dif8` time (0.91 at 2^20, about 0.65 to 0.70 before), 1.07 to 1.74
+of the AVX2 `Dif8` time and 0.93 to 1.61 of the SSE2 `Dif4` time: `Dif4` is the faster class with SSE2 at all lengths
+but N=32 and 2^20 (0.93 and 0.97). The gain over the scalar stage is smaller than that of `Dif4` (B20,
+0.26 to 0.72); the scalar `radix8_stage` is the faster one of the two scalar stages (B6), so there is less to win. One CPU only.

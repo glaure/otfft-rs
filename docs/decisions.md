@@ -435,3 +435,15 @@ D28: SSE2 as an instruction set, `Dif4` first
     once more classes have SSE2 stages.
 *   **Measured (B20):** 0.26 to 0.72 of the scalar `Dif4` time, 1.0 to 2.0 of the AVX2 `Dif4` time.
 *   **Limit:** other classes, the radix-2 stage and NEON are open. One CPU measured.
+
+
+D29: the SSE2 stage of Dif8
+---------------------------
+*   **What:** `sse2::radix8_stage`, the scalar stage with one `Complex` per vector: the same tiles of
+    8 butterflies (D8, the streams share cache sets), the same operations in the same order, so
+    the result equals the scalar bits (tested, D17), `Kernel::has_sse2` is true for `Dif8`. The
+    stages of `Dif8` that are not radix 8 are those of `Dif4` (D28); the radix-2 stage stays scalar.
+*   **Why:** README step 6, one kernel per commit.
+*   **Measured (B21):** 0.63 to 0.91 of the scalar `Dif8` time, 0.93 to 1.61 of the SSE2 `Dif4` time. Still
+    open: `detect()` and the default class with SSE2 (D28); on this CPU it would be `Dif4`.
+*   **Limit:** the other classes and NEON are open. One CPU measured.

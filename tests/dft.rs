@@ -396,5 +396,6 @@ fn sse2_is_available_on_x86_64_and_detect_does_not_choose_it() {
     assert_eq!(Isa::Sse2.is_available(), cfg!(target_arch = "x86_64"));
     assert_ne!(Isa::detect(), Isa::Sse2);
     assert!(Kernel::Dif4.has_sse2());
-    assert!(!Kernel::Dif8.has_sse2());
+    assert!(Kernel::Dif8.has_sse2());
+    assert!(!Kernel::Dit4.has_sse2());
 }
