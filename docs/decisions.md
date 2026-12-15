@@ -804,3 +804,27 @@ D48: the fused two-phase transform
 *   **Not done:** non-temporal stores; a thread pool; `FourStep`; a sweep of `M` and `C`; a measurement of
     the effect of the physical page layout (C++ D53); the real FFT, DCT, mixed radix and Bluestein on
     threads; `ComplexFft::new` choosing two-phase at 2^20 to 2^22; other CPUs and thread counts than B32.
+
+
+D49: straight-line transforms for the lengths 2 to 16, and a scalar split up to 32
+----------------------------------------------------------------------------------
+*   **What:** `src/small.rs` has the transform of 2, 4, 8 and 16 values as straight-line code: the 2- and
+    4-point butterflies, 8 as two 4-point transforms and a combining step, 16 as 4 x 4 with its twiddle factors
+    between the two rounds; forward and inverse (`const INV`) and the scale. A plan from `ComplexFft::new` for these
+    lengths (`straight`) calls it in place of the stages; it needs no scratch buffer (the length of
+    `process`'s scratch is unchanged and still checked), no copy back and no dispatch on class or instruction
+    set. `with_kernel` and `with_kernel_isa` keep the stages, so the tests of every class and instruction set
+    still reach the stage code. The real FFT of N <= 32 does the forward split as one scalar loop
+    (`SPLIT_SCALAR_MAX`), and the scalar split no longer computes `(m - k) % m`.
+*   **Why:** B33: a plan of 4 values took 22 ns against 6 ns for RustFFT, mostly fixed cost (perf: 97 cycles,
+    360 instructions for 16 flops of work; the copy back after an odd number of stages is one of them), and
+    the real FFT of 8 spent half its time in the scalar split.
+*   **Rejected:** straight-line 32 and 64 by recursion over arrays (100 and 355 ns, slower than the stages); a
+    split with AVX2 pairs for N = 32 (the call costs more than it saves, B33); an in-place last stage to
+    avoid the copy back (the kernels take separate source and destination slices; it would need in-place
+    variants in four instruction sets, so not here).
+*   **C++:** not compared; the C++ decisions D66 and D67 (read as decisions, not as code) work on the split and
+    the copy of the input of the real FFT, which are not ported here.
+*   **Not done:** SIMD codelets (RustFFT's are, at 2 to 5 ns for 2 to 4 values); 32 and 64; the real FFT's
+    fixed cost; reading the input directly in the real FFT's first stage (C++ D45, D67); the scalar radix-2
+    stage of odd `log2 N`.
