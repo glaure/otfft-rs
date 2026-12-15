@@ -775,3 +775,34 @@ B23: SSE2 `Dit4` next to scalar `Dit4`, AVX2 `Dit4` and SSE2 `Dif4`
 
 **Reading:** the SSE2 `Dit4` takes 0.25 to 0.75 of the scalar `Dit4` time, 1.05 to 1.80 of the AVX2 `Dit4` time and 0.92 to 1.06
 of the SSE2 `Dif4` time. One CPU only.
+
+
+B24: SSE2 `Dit8` next to scalar `Dit8`, AVX2 `Dit8` and SSE2 `Dit4`
+------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). A single pass, so noise of
+    about 5% applies (B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'complex_fwd/otfft-rs-(Dit8(-Sse2|-Avx2)?|Dit4-Sse2)/'`,
+    in place, no scaling, no copy, median of criterion's estimate. `-Sse2` is `Isa::Sse2`,
+    `-Avx2` is `Isa::Avx2`, the column without suffix is `Isa::Scalar`.
+
+| N         | Dit8 scalar | Dit8-Sse2 | Sse2 / scalar | Dit8-Avx2 | Sse2 / Avx2 | Dit4-Sse2 | Dit8 / Dit4 |
+|----------:|------------:|----------:|--------------:|----------:|------------:|----------:|------------:|
+| 16        | 78 ns | 53 ns | 0.68 | 47 ns | 1.14 | 40 ns | 1.34 |
+| 32        | 151 ns | 84 ns | 0.56 | 72 ns | 1.17 | 100 ns | 0.84 |
+| 64        | 382 ns | 201 ns | 0.53 | 147 ns | 1.37 | 176 ns | 1.14 |
+| 256       | 1.77 µs | 890 ns | 0.50 | 619 ns | 1.44 | 798 ns | 1.12 |
+| 1024      | 8.87 µs | 4.26 µs | 0.48 | 2.95 µs | 1.45 | 4.03 µs | 1.06 |
+| 2048      | 19.49 µs | 9.95 µs | 0.51 | 6.70 µs | 1.49 | 8.73 µs | 1.14 |
+| 4096      | 56.40 µs | 49.76 µs | 0.88 | 28.61 µs | 1.74 | 17.53 µs | 2.84 |
+| 8192      | 101.97 µs | 71.55 µs | 0.70 | 44.56 µs | 1.61 | 43.23 µs | 1.66 |
+| 16384     | 218.03 µs | 141.14 µs | 0.65 | 93.01 µs | 1.52 | 88.29 µs | 1.60 |
+| 32768     | 596.37 µs | 494.56 µs | 0.83 | 299.36 µs | 1.65 | 191.22 µs | 2.59 |
+| 65536     | 1.16 ms | 942.95 µs | 0.82 | 583.64 µs | 1.62 | 410.79 µs | 2.30 |
+| 131072    | 2.42 ms | 1.98 ms | 0.82 | 1.16 ms | 1.70 | 963.18 µs | 2.06 |
+| 262144    | 5.95 ms | 5.54 ms | 0.93 | 3.28 ms | 1.69 | 2.02 ms | 2.75 |
+| 1048576   | 28.05 ms | 26.65 ms | 0.95 | 22.17 ms | 1.20 | 22.77 ms | 1.17 |
+
+**Reading:** the SSE2 `Dit8` takes 0.48 to 0.95 of the scalar `Dit8` time, 1.14 to 1.74 of the AVX2 `Dit8` time and 0.84 to 2.84
+of the SSE2 `Dit4` time. The gain over the scalar `Dit8` is smallest at N=4096 and from 2^15 (0.82 to 0.95), where
+the SSE2 `Dit8` is 2.1 to 2.8 times the time of the SSE2 `Dit4`; the AVX2 `Dit8` slows down the same way (B18). The stage is
+not tiled; whether the power-of-two distance of its eight streams is the cause was not tested. One CPU only.
