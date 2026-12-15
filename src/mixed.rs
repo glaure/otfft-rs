@@ -1,36 +1,42 @@
 //! Mixed-radix Stockham stages for lengths `2^a 3^b 5^c 7^d` (README step 6, D44, D52).
 //!
 //! The same decimation-in-frequency autosort scheme as the power-of-two stages, one stage per
-//! radix `r` (7, 5, 3, then 4 and a 2): the `r` inputs of a butterfly are `N/r` apart in the
+//! radix `r` (8, 4 or 2 for the power of two, then 7, 5, 3): the `r` inputs of a butterfly are `N/r` apart in the
 //! stride-`s` layout, a butterfly specific to the radix gives the `r` outputs, and output `t` is
 //! multiplied by `exp(-+2 pi i p t / n)` from the plan's twiddle table (read once per `p`, not per
 //! value). The butterflies of 3, 5 and 7 use the symmetry of the roots of unity: for `a_j` and
 //! `a_(r-j)` the sum and the difference, so a prime radix `r` needs `(r - 1)^2` real multiplications
-//! rather than `r^2` complex ones (`4 r^2` real). Scalar code, and AVX2 stages (`avx2::plain::mixed_stage`, D54) for `s >= 2` on a CPU with AVX2.
+//! rather than `r^2` complex ones (`4 r^2` real). Scalar code, and AVX2 stages (`avx2::plain::mixed_stage`, D54; the first stage D55)
+//! on a CPU with AVX2.
 
-use crate::small::{dft4, dir, mj};
+use crate::small::{dft4, dft8, dir, mj};
 use crate::{Complex, Isa, scale_if};
 
 /// The radices of a length `n` made only of the factors 2, 3, 5 and 7, largest first (pairs of
 /// factors 2 are one radix 4), or `None` if `n` has another prime factor. `n = 1` has none.
 pub(crate) fn radices(n: usize) -> Option<Vec<usize>> {
+    if n == 0 {
+        return None;
+    }
     let mut rest = n;
     let mut out = Vec::new();
+    // the power-of-two radices first (8, then 4 or 2): the stride of the odd radices is then even,
+    // so their AVX2 stages have no scalar tail, and a radix 8 saves a stage (D59)
+    let a = n.trailing_zeros() as usize;
+    let (eights, rest_bits) = if a % 3 == 1 && a >= 4 { ((a - 4) / 3, 4) } else { (a / 3, a % 3) };
+    out.extend(std::iter::repeat_n(8, eights));
+    out.extend(std::iter::repeat_n(4, rest_bits / 2));
+    if rest_bits % 2 == 1 {
+        out.push(2);
+    }
+    rest >>= a;
     for p in [7, 5, 3] {
         while rest.is_multiple_of(p) {
             out.push(p);
             rest /= p;
         }
     }
-    while rest.is_multiple_of(4) {
-        out.push(4);
-        rest /= 4;
-    }
-    if rest == 2 {
-        out.push(2);
-        rest = 1;
-    }
-    (n >= 1 && rest == 1).then_some(out)
+    (rest == 1).then_some(out)
 }
 
 /// `cos(2 pi k / r)` and `sin(2 pi k / r)` for `k` in `0..=(r - 1) / 2`, for r = 3, 5 and 7.
@@ -94,6 +100,7 @@ pub(crate) fn dft<const R: usize, const INV: bool>(a: [Complex; R]) -> [Complex;
             out[1] = a[0] - a[1];
         }
         4 => out.copy_from_slice(&dft4::<INV>([a[0], a[1], a[2], a[3]])),
+        8 => out.copy_from_slice(&dft8::<INV>([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]])),
         3 => out.copy_from_slice(&dft_odd::<3, 1, INV>([a[0], a[1], a[2]], [COS3[1]], [SIN3[1]])),
         5 => out.copy_from_slice(&dft_odd::<5, 2, INV>(
             [a[0], a[1], a[2], a[3], a[4]],
@@ -105,7 +112,7 @@ pub(crate) fn dft<const R: usize, const INV: bool>(a: [Complex; R]) -> [Complex;
             [COS7[1], COS7[2], COS7[3]],
             [SIN7[1], SIN7[2], SIN7[3]],
         )),
-        _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
+        _ => unreachable!("the radices are 2, 3, 4, 5, 7 and 8"),
     }
     out
 }
@@ -166,9 +173,10 @@ pub(crate) fn stage<const SCALE: bool>(
             2 => first!(2),
             3 => first!(3),
             4 => first!(4),
+            8 => first!(8),
             5 => first!(5),
             7 => first!(7),
-            _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
+            _ => unreachable!("the radices are 2, 3, 4, 5, 7 and 8"),
         }
         return;
     }
@@ -184,9 +192,10 @@ pub(crate) fn stage<const SCALE: bool>(
             2 => wide!(2),
             3 => wide!(3),
             4 => wide!(4),
+            8 => wide!(8),
             5 => wide!(5),
             7 => wide!(7),
-            _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
+            _ => unreachable!("the radices are 2, 3, 4, 5, 7 and 8"),
         }
         return;
     }
@@ -203,9 +212,36 @@ pub(crate) fn stage<const SCALE: bool>(
         2 => go!(2),
         3 => go!(3),
         4 => go!(4),
+        8 => go!(8),
         5 => go!(5),
         7 => go!(7),
-        _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
+        _ => unreachable!("the radices are 2, 3, 4, 5, 7 and 8"),
+    }
+}
+
+#[cfg(test)]
+mod radix_tests {
+    use super::radices;
+
+    /// The power of two goes first in radices 8 (4 or 2 for the rest), the odd primes follow
+    /// largest first; a length with another prime factor, and 0, have none.
+    #[test]
+    fn the_radices_of_a_length() {
+        assert_eq!(radices(1), Some(vec![]));
+        assert_eq!(radices(6), Some(vec![2, 3]));
+        assert_eq!(radices(12), Some(vec![4, 3]));
+        assert_eq!(radices(16), Some(vec![4, 4]));
+        assert_eq!(radices(480), Some(vec![8, 4, 5, 3]));
+        assert_eq!(radices(1000), Some(vec![8, 5, 5, 5]));
+        assert_eq!(radices(128 * 7), Some(vec![8, 4, 4, 7]));
+        assert_eq!(radices(3 * 3 * 7), Some(vec![7, 3, 3]));
+        assert_eq!(radices(11), None);
+        assert_eq!(radices(0), None);
+        for n in 1..2000usize {
+            if let Some(r) = radices(n) {
+                assert_eq!(r.iter().product::<usize>(), n, "n = {n}");
+            }
+        }
     }
 }
 
@@ -222,7 +258,7 @@ mod tests {
         if !Isa::Avx2.is_available() {
             return;
         }
-        for r in [2, 3, 4, 5, 7] {
+        for r in [2, 3, 4, 5, 7, 8] {
             for s in [1, 2, 3, 4, 5, 6, 7, 9, 12, 15] {
                 for mult in [1, 2, 3, 4, 5, 8] {
                     let n = r * mult;

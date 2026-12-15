@@ -991,3 +991,22 @@ D58: register transforms of 16 and 32 with AVX2
     choose it).
 *   **Not done:** 8 (13.6 ns against 10.6 for C++), 64 and 128 (1.9x the C++ time), 256 (1.3x); the twiddle factors of the
     stages (`twiddle_pair`: built by scalar loads and a shuffle per use, which a table in the plan would avoid).
+
+
+D59: radix 8 and the power of two first in the mixed-radix plan
+---------------------------------------------------------------
+*   **Decision:** `mixed::radices` puts the power of two first, as 8s and then a 4 (two 4s when the exponent is 1 modulo 3 and at least 4) or a 2, and the odd primes after it (7, 5, 3). Radix 8 is a butterfly of the AVX2 stage and of the scalar one with the
+    arithmetic of `small::dft8` (two 4-point DFTs and the factors `W16^2`, `-i`, `W16^6` for the odd one), so the AVX2 stage still
+    equals the scalar one bit for bit. The butterfly loops of the odd radices are unrolled by macro (`unroll_h!`, 1 to 3).
+*   **Why:** profiling at 480 and 1000 (perf): with the odd radices first the stride `s` of the next stage was odd (5, 15, 25,
+    125 ...), and each of those stages ran one scalar butterfly per `p` for the last `q` of the odd stride, which took about a
+    fifth of the points and the larger part of the time; with the power of two first every stride is even and no stage has a
+    tail. Radix 8 saves a stage (480: 4 stages instead of 5) and makes the number of stages even more often (the copy of the
+    result from the scratch buffer to `x` after an odd number of stages was 5% of the time).
+*   **Tried, not kept:** FMA in the butterflies of the odd radices (`Isa::Avx2Fma` for mixed plans): 1.5% to 4% fewer cycles
+    at 480, 1000 and 10080, with other bits than the scalar stage; not worth giving up the equality. Reordering alone (4s first) was 10% slower at 480 (the first stage of radix 4 is slow, 3.4 cycles per point) and 8% faster at 1000.
+*   **Limit:** B45: 0.85x to 0.99x of the earlier time, 1.5x to 1.7x the best of the three other libraries; the first stage
+    costs 3.4 to 4 cycles per point against 2.4 for the others; a length without a factor 2 (odd lengths) still has odd strides and
+    the scalar tail; 10^6 is memory bound (16 MB buffers). One CPU.
+*   **Not done:** a two-phase transform for the mixed radix (the C++ library, RustFFT and FFTW are at 10 ms for 10^6, otfft-rs at
+    17 ms); fewer stages for the odd radices (15 as one butterfly); a first stage that costs as much as the others.
