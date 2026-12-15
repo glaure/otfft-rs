@@ -717,3 +717,32 @@ B21: SSE2 `Dif8` next to scalar `Dif8`, AVX2 `Dif8` and SSE2 `Dif4`
 of the AVX2 `Dif8` time and 0.93 to 1.61 of the SSE2 `Dif4` time: `Dif4` is the faster class with SSE2 at all lengths
 but N=32 and 2^20 (0.93 and 0.97). The gain over the scalar stage is smaller than that of `Dif4` (B20,
 0.26 to 0.72); the scalar `radix8_stage` is the faster one of the two scalar stages (B6), so there is less to win. One CPU only.
+
+
+B22: SSE2 `Dif16` next to scalar `Dif16`, AVX2 `Dif16`, SSE2 `Dif4` and SSE2 `Dif8`
+-------------------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). A single pass, so noise of
+    about 5% applies (B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'complex_fwd/otfft-rs-(Dif16(-Sse2|-Avx2)?|Dif4-Sse2|Dif8-Sse2)/'`,
+    in place, no scaling, no copy, median of criterion's estimate. `-Sse2` is `Isa::Sse2`,
+    `-Avx2` is `Isa::Avx2`, the column without suffix is `Isa::Scalar`.
+
+| N         | Dif16 scalar | Dif16-Sse2 | Sse2 / scalar | Dif16-Avx2 | Sse2 / Avx2 | Dif4-Sse2 | Dif16 / Dif4 | Dif8-Sse2 | Dif16 / Dif8 |
+|----------:|-------------:|-----------:|--------------:|-----------:|------------:|----------:|-------------:|----------:|-------------:|
+| 16        | 120 ns | 80 ns | 0.67 | 116 ns | 0.69 | 54 ns | 1.50 | 62 ns | 1.29 |
+| 32        | 192 ns | 124 ns | 0.65 | 191 ns | 0.65 | 118 ns | 1.05 | 93 ns | 1.34 |
+| 64        | 337 ns | 206 ns | 0.61 | 289 ns | 0.71 | 190 ns | 1.08 | 244 ns | 0.85 |
+| 256       | 1.90 µs | 1.25 µs | 0.66 | 1.32 µs | 0.95 | 798 ns | 1.57 | 993 ns | 1.26 |
+| 1024      | 8.93 µs | 5.69 µs | 0.64 | 5.62 µs | 1.01 | 4.02 µs | 1.42 | 5.37 µs | 1.06 |
+| 2048      | 20.90 µs | 14.06 µs | 0.67 | 13.06 µs | 1.08 | 9.22 µs | 1.52 | 11.08 µs | 1.27 |
+| 4096      | 47.45 µs | 33.15 µs | 0.70 | 30.49 µs | 1.09 | 18.16 µs | 1.83 | 28.00 µs | 1.18 |
+| 8192      | 95.55 µs | 68.91 µs | 0.72 | 61.23 µs | 1.13 | 42.48 µs | 1.62 | 61.04 µs | 1.13 |
+| 16384     | 205.43 µs | 137.10 µs | 0.67 | 124.90 µs | 1.10 | 88.51 µs | 1.55 | 128.90 µs | 1.06 |
+| 32768     | 468.26 µs | 322.32 µs | 0.69 | 276.90 µs | 1.16 | 196.48 µs | 1.64 | 307.71 µs | 1.05 |
+| 65536     | 995.89 µs | 713.27 µs | 0.72 | 637.50 µs | 1.12 | 380.73 µs | 1.87 | 607.79 µs | 1.17 |
+| 131072    | 2.21 ms | 1.52 ms | 0.69 | 1.34 ms | 1.13 | 968.95 µs | 1.56 | 1.22 ms | 1.24 |
+| 262144    | 4.76 ms | 3.13 ms | 0.66 | 2.97 ms | 1.05 | 1.94 ms | 1.62 | 2.96 ms | 1.06 |
+| 1048576   | 36.67 ms | 24.05 ms | 0.66 | 27.68 ms | 0.87 | 21.57 ms | 1.11 | 21.28 ms | 1.13 |
+
+**Reading:** the SSE2 `Dif16` takes 0.61 to 0.72 of the scalar `Dif16` time, 0.65 to 1.16 of the AVX2 `Dif16` time, 1.05 to 1.87
+of the SSE2 `Dif4` time and 0.85 to 1.34 of the SSE2 `Dif8` time. One CPU only.
