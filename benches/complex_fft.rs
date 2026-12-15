@@ -25,7 +25,12 @@ fn bench(c: &mut Criterion) {
         // stages (named `-Avx2`) for the classes that have them.
         for &kernel in Kernel::ALL {
             for &isa in Isa::ALL {
-                if !isa.is_available() || (isa != Isa::Scalar && !kernel.has_avx2()) {
+                let has = match isa {
+                    Isa::Scalar => true,
+                    Isa::Sse2 => kernel.has_sse2(),
+                    Isa::Avx2 | Isa::Avx2Fma => kernel.has_avx2(),
+                };
+                if !isa.is_available() || !has {
                     continue;
                 }
                 let fft = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();

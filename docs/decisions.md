@@ -416,3 +416,22 @@ D27: the AVX2 stages of Dit16
     registers of x86-64 with nothing left for the twiddle factors and constants, so it may spill
     to the stack (the guess of D13 for the scalar stage; the machine code was not checked). The
     stage is not tiled (D16). One CPU measured.
+
+
+D28: SSE2 as an instruction set, `Dif4` first
+---------------------------------------------
+*   **What:** `Isa::Sse2` and the module `sse2`, one `Complex` in a `__m128d`, so a stage has no special
+    case for the stride (`s = 1` needs no lane sorting as in D20). `Dif4` has `radix4_stage` (all
+    strides) and `radix4_last` in SSE2 (`Kernel::has_sse2`); the other classes and stages run their
+    scalar stages under `Isa::Sse2`. SSE2 has no `addsub`, so the complex multiplication takes
+    the factor as `[w.re, w.re]` and `[-w.im, w.im]`: `re*wr + im*(-wi)` is `re*wr - im*wi` exactly,
+    so the same operations in the same order give the scalar bits (tested, D17). `Isa::Sse2` is
+    checked at run time like the others, although SSE2 is part of the x86-64 baseline.
+*   **Why:** README step 6. One kernel per commit (AGENTS.md 2); `Dif4` first because it is the
+    default with vector stages (D23).
+*   **Not decided:** `Isa::detect()` still returns `Avx2` or `Scalar`, never `Sse2`, and
+    `default_for_isa` has no rule for it. B20 says an SSE2 plan with `Dif4` beats the scalar default
+    (`Dif8`) on the Ryzen 3900X, so `detect()` should return `Sse2` on a CPU without AVX2; to decide
+    once more classes have SSE2 stages.
+*   **Measured (B20):** 0.26 to 0.72 of the scalar `Dif4` time, 1.0 to 2.0 of the AVX2 `Dif4` time.
+*   **Limit:** other classes, the radix-2 stage and NEON are open. One CPU measured.

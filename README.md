@@ -61,7 +61,8 @@ inputs.
       scalar result bit for bit. On the Ryzen 3900X it is 0% to 9% faster, mostly within noise; `detect()` does
       not choose it.
    5. Done: the `Dit` classes in AVX2 (D25 to D27, B17 to B19). Every class now has AVX2 stages.
-   6. SSE2; later NEON.
+   6. SSE2: `Isa::Sse2` and the stages of `Dif4` are done (D28, B20; 0.26 to 0.72 of the scalar time on the
+      Ryzen 3900X). Next: the other classes, one per commit, then `detect()` (D28). Later NEON.
 
    Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),
    and for large N the classes `TwoPhase` and `FourStep` (D43, D63).
