@@ -288,3 +288,48 @@ pub(crate) unsafe fn radix16_stage<const SCALE: bool>(
         }
     }
 }
+
+/// The SSE2 form of `ComplexFft::dit4_stage` (decimation in time): current length `n` (at least
+/// 8), stride `s`, both powers of two, `twiddle` the table of the plan (`n * s` entries). The
+/// inputs are multiplied by the twiddle factors, then the 4-point DFT follows. The scale `k` is
+/// applied if `SCALE`.
+///
+/// # Safety
+/// The CPU must support SSE2.
+#[target_feature(enable = "sse2")]
+pub(crate) unsafe fn dit4_stage<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    let total = twiddle.len(); // the length of the plan
+    assert!(n >= 8 && n.is_power_of_two() && s.is_power_of_two() && n * s == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let kv = _mm_set1_pd(k);
+    let m = n / 4;
+    let step = total / n;
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    for p in 0..m {
+        let (w1r, w1i) = factor(twiddle[p * step], inverse);
+        let (w2r, w2i) = factor(twiddle[2 * p * step], inverse);
+        let (w3r, w3i) = factor(twiddle[3 * p * step], inverse);
+        for q in 0..s {
+            // Indices are below `s * n = total`: `q < s`, `4 * p + 3 < n`, `p + 3 * m < n`.
+            // SAFETY: in bounds by the assertion on the lengths, see above.
+            unsafe {
+                let a = load(sp.add(q + s * (4 * p)));
+                let b = mul(load(sp.add(q + s * (4 * p + 1))), w1r, w1i);
+                let c = mul(load(sp.add(q + s * (4 * p + 2))), w2r, w2i);
+                let d = mul(load(sp.add(q + s * (4 * p + 3))), w3r, w3i);
+                let o = dft4(a, b, c, d, inverse);
+                for (j, v) in o.into_iter().enumerate() {
+                    store(dp.add(q + s * (p + j * m)), if SCALE { _mm_mul_pd(v, kv) } else { v });
+                }
+            }
+        }
+    }
+}
