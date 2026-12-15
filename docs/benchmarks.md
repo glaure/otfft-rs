@@ -1240,3 +1240,27 @@ B37: the real FFT at even lengths that are not a power of two, against `realfft`
 *   **Reading:** 1.5x to 5.0x the time of `realfft`: 5.0x at 24, 3.7x at 120, 2.1x to 2.6x from 1000 to 10^5, 1.5x to 1.7x
     for the Bluestein halves (a call allocates the scratch buffer). In line with the complex transforms of B35 and B36
     (mixed radix 2.1x to 5.3x RustFFT), plus the split and the copy of the input. One CPU; forward only.
+
+
+B38: mixed radix with AVX2 stages
+---------------------------------
+*   **Machine, compiler, crates:** as B35 (Ryzen 9 3900X, rustc 1.100.0; `rustfft` 6.4.1). One pass, noise of 5% (B3, B4).
+*   **Command:** `cargo bench --bench other_lengths -- --noplot mixed_radix`, as B35. "Before" is B36 (scalar butterflies);
+    "after" is D54 (AVX2 stages for `s >= 2`). "RustFFT" is this run's.
+
+| N | before | after | after / before | RustFFT | after / RustFFT |
+|--:|-------:|------:|---------------:|--------:|----------------:|
+| 12 | 84 ns | 71.5 ns | 0.85 | 15.9 ns | 4.5 |
+| 60 | 375 ns | 254 ns | 0.68 | 90.8 ns | 2.8 |
+| 360 | 2.32 µs | 1.50 µs | 0.65 | 729 ns | 2.1 |
+| 1000 | 6.94 µs | 4.44 µs | 0.64 | 2.67 µs | 1.7 |
+| 5040 | 42.2 µs | 25.1 µs | 0.59 | 15.9 µs | 1.6 |
+| 10080 | 92.3 µs | 56.2 µs | 0.61 | 34.1 µs | 1.7 |
+| 59049 | 679 µs | 368 µs | 0.54 | 274 µs | 1.3 |
+| 100000 | 1.07 ms | 636 µs | 0.59 | 471 µs | 1.4 |
+| 1000000 | 21.2 ms | 19.6 ms | 0.92 | 10.3 ms | 1.9 |
+
+*   **Reading:** 0.54 to 0.85 of the earlier time up to 10^5, 0.92 at 10^6 (memory bound, and the stage with `s = 1`
+    stays scalar); 1.3x to 4.5x the time of RustFFT instead of 2.1x to 5.3x. The real FFT with a mixed half
+    (`real_other`, same run, not compared before/after in a quiet pass) took 125 ns at N = 24 and 358 ns at N = 120
+    (B37: 146 ns, 573 ns). One CPU; forward only.

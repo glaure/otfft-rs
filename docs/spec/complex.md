@@ -14,11 +14,11 @@ Rules
     has only the prime factors 2, 3, 5 and 7 (mixed radix, D44). Both directions and all three scales match
     the direct sum in every bin (error below `1e-9 * N`) for every such length up to 400, and `fwd` then
     `inv`, `fwd0` then `invn` give back the input up to 3^9, 5^6, 7^5 and 13440. Such a plan has no
-    algorithm class (`kernel()` is `None`, CFFT-12) and runs scalar stages (`isa()` is `Scalar`);
-    `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`: 2.1x to 5.3x the time of RustFFT at the lengths of B35, B36; the
-    stages have a butterfly for each radix (2, 3, 4, 5, 7, D52) and no SIMD.
+    algorithm class (`kernel()` is `None`, CFFT-12); `isa()` is `Avx2` on a CPU with AVX2 (stages with two values per register, D54) and `Scalar` otherwise, and both give the same bits;
+    `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`: 1.3x to 4.5x the time of RustFFT at the lengths of B35, B36, B38 (it was 2.1x to 5.3x
+    before the AVX2 stages); the stages have a butterfly for each radix (2, 3, 4, 5, 7, D52); the first stage (`s = 1`) is scalar.
     (`every_smooth_length_matches_the_direct_sum`, `forward_then_inverse_returns_the_signal` and
-    `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`)
+    `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`; the AVX2 stage equals the scalar one bit for bit: `the_avx2_stage_equals_the_scalar_stage_bit_for_bit` in `src/mixed.rs`)
 *   **CFFT-15** `[done]` `ComplexFft::new(n)` makes a plan for every `n >= 1`. A length with a prime factor
     above 7 runs Bluestein's algorithm (D45): the chirp `exp(-i pi k^2 / N)` (`k^2 mod 2N` in `u64`, so no
     overflow), a circular convolution of the padded length `L`, the next power of two of `2N - 1`, with

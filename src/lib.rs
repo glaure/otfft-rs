@@ -398,7 +398,9 @@ impl ComplexFft {
             });
         };
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, bluestein: None, threaded: None, straight: false })
+        // only AVX2 has mixed-radix stages besides the scalar ones (D54)
+        let isa = if Isa::detect() == Isa::Avx2 { Isa::Avx2 } else { Isa::Scalar };
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, straight: false })
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -602,8 +604,8 @@ impl ComplexFft {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
             match factor.filter(|_| i == last) {
-                Some(k) => mixed::stage::<true>(src, dst, &self.twiddle, n, s, r, inverse, k),
-                None => mixed::stage::<false>(src, dst, &self.twiddle, n, s, r, inverse, 1.0),
+                Some(k) => mixed::stage::<true>(src, dst, &self.twiddle, n, s, r, inverse, k, self.isa),
+                None => mixed::stage::<false>(src, dst, &self.twiddle, n, s, r, inverse, 1.0, self.isa),
             }
             n /= r;
             s *= r;
