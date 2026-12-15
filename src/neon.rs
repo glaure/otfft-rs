@@ -199,3 +199,94 @@ pub(crate) unsafe fn radix8_stage<const SCALE: bool>(
         }
     }
 }
+
+/// The 8-point DFT of `u`, in the order of the `dft8` closure of the scalar `radix16_stage`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn dft8(u: [float64x2_t; 8], inverse: bool) -> [float64x2_t; 8] {
+    let r = vdupq_n_f64(std::f64::consts::FRAC_1_SQRT_2);
+    let a: [float64x2_t; 4] = std::array::from_fn(|j| vaddq_f64(u[j], u[j + 4]));
+    let d: [float64x2_t; 4] = std::array::from_fn(|j| vsubq_f64(u[j], u[j + 4]));
+    let b1 = vmulq_f64(vaddq_f64(d[1], mul_j(d[1], inverse)), r);
+    let b3 = vmulq_f64(vsubq_f64(mul_j(d[3], inverse), d[3]), r);
+    let even = dft4(a[0], a[1], a[2], a[3], inverse);
+    let odd = dft4(d[0], b1, mul_j(d[2], inverse), b3, inverse);
+    [even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3]]
+}
+
+/// The NEON form of `ComplexFft::radix16_stage`: current length `n` (at least 16), stride `s`,
+/// both powers of two, `twiddle` the table of the plan (`n * s` entries). Same tiles as the scalar
+/// stage. The scale `k` is applied if `SCALE`.
+///
+/// # Safety
+/// The CPU must support NEON.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn radix16_stage<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    const TILE: usize = 8;
+    const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+    const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+    let total = twiddle.len(); // the length of the plan
+    assert!(s.is_power_of_two() && n >= 16 && n * s == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let kv = vdupq_n_f64(k);
+    let step = total / n;
+    let span = total / 16; // distance of the input streams, and number of butterflies
+    let shift = s.trailing_zeros();
+    let len = TILE.min(span); // a power of two, so it divides `span`
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    let r = vdupq_n_f64(std::f64::consts::FRAC_1_SQRT_2);
+    let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+    // multiplication by `cr + i * sg * ci`
+    let mc = |z: float64x2_t, cr: f64, ci: f64| {
+        let (wr, wi) = factor(Complex::new(cr, sg * ci), false);
+        mul(z, wr, wi)
+    };
+    let zero = vdupq_n_f64(0.0);
+    let mut a = [[zero; TILE]; 8];
+    let mut b = [[zero; TILE]; 8];
+    for t0 in (0..span).step_by(len) {
+        for j in 0..8 {
+            for u in 0..len {
+                // Indices are below `16 * span = total`: `t0 + u < span`, `j + 8 < 16`.
+                // SAFETY: in bounds by the assertion on the lengths, see above.
+                let (x, y) = unsafe { (load(sp.add(j * span + t0 + u)), load(sp.add((j + 8) * span + t0 + u))) };
+                let d = vsubq_f64(x, y);
+                a[j][u] = vaddq_f64(x, y);
+                // times exp(-+2 pi i j / 16)
+                b[j][u] = match j {
+                    0 => d,
+                    1 => mc(d, C1, S1),
+                    2 => vmulq_f64(vaddq_f64(d, mul_j(d, inverse)), r),
+                    3 => mc(d, S1, C1),
+                    4 => mul_j(d, inverse),
+                    5 => mc(d, -S1, C1),
+                    6 => vmulq_f64(vsubq_f64(mul_j(d, inverse), d), r),
+                    _ => mc(d, -C1, S1),
+                };
+            }
+        }
+        for u in 0..len {
+            let t = t0 + u;
+            let (p, q) = (t >> shift, t & (s - 1));
+            let even = dft8(std::array::from_fn(|j| a[j][u]), inverse);
+            let odd = dft8(std::array::from_fn(|j| b[j][u]), inverse);
+            let out = q + s * 16 * p;
+            for i in 0..8 {
+                for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
+                    let (wr, wi) = factor(twiddle[rr * p * step], inverse);
+                    let v = mul(v, wr, wi);
+                    // SAFETY: `out + s * rr < s * 16 * (p + 1) <= s * n = total`.
+                    unsafe { store(dp.add(out + s * rr), if SCALE { vmulq_f64(v, kv) } else { v }) };
+                }
+            }
+        }
+    }
+}
