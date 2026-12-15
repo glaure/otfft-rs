@@ -1,8 +1,8 @@
 DCT
 ===
 
-`RealDct`: in-place DCT-II on `&mut [f64]`, and its inverse. Power-of-two lengths from 1 for now (see
-`planned.md`). Behaviour of the C++ `RealDCT` (its `docs/spec/dct.md`, DCT-1 to DCT-5, DCT-7) where it
+`RealDct`: in-place DCT-II on `&mut [f64]`, and its inverse. Length 1 and even lengths (D53; the real
+FFT of length `N` inside, so odd lengths above 1 are refused). Behaviour of the C++ `RealDCT` (its `docs/spec/dct.md`, DCT-1 to DCT-5, DCT-7) where it
 is documented there.
 
 Rules
@@ -19,9 +19,12 @@ Rules
     (`process` takes the scale `Scale::Unitary` as the factor `1/sqrt(N)` only; it does not
     orthogonalise). `inv` after `fwd` and `invn` after `fwd0` give back the input, lengths 1 to 2^16,
     error below `1e-12 * N`. (`forward_then_inverse_returns_the_signal`)
-*   **DCT-4** `[done]` The plan is made for a power of two from 1 up; `N = 1` is the identity (times the
-    scale), `N = 2` works. 0 and lengths that are not a power of two are refused with
-    `Error::UnsupportedLength`. (`small_lengths_work_and_other_lengths_are_refused`)
+*   **DCT-4** `[done]` The plan is made for 1 and for every even length; `N = 1` is the identity (times the
+    scale), `N = 2` works. 0 and odd lengths above 1 are refused with `Error::UnsupportedLength`. For an even length
+    that is not a power of two the forward and the inverse transform give the direct sum (error below `1e-9 * N`) for every
+    even `N` up to 130 and for 1000, 2520 and 10,006, and the round trip.
+    (`small_lengths_work_and_odd_lengths_are_refused`, `the_dct_matches_the_direct_sum_and_round_trips_for_even_lengths`
+    in `tests/real_other.rs`)
 *   **DCT-5** `[done]` `process(x, y, z, dir, scale)` works with the caller's work buffers `y` (real) and
     `z` (complex), both of `scratch_len()` values, and gives the same result as the `*_alloc`
     functions; a buffer of the wrong length is refused with `Error::WrongBufferLength` and nothing

@@ -877,3 +877,24 @@ D52: butterflies per radix for the mixed-radix stages
     (the radix-4 and -2 stages stay; the plan's radix choice is unchanged).
 *   **Not done:** SIMD stages (AVX2 passes for 3, 5 and 7 as in the C++ library's D28, D64), a different order of the
     radices, fusing a radix 2 or 4 stage with a prime one, the smooth padding of Bluestein. Measured on one CPU.
+
+
+D53: the real FFT and the DCT-II for every even length
+------------------------------------------------------
+*   **What:** `RealFft::new(n)` accepts every even `n` of at least 2, and `RealDct::new(n)` accepts 1 and every even `n`.
+    The inner transform is `ComplexFft::new(n / 2)`, which is a power-of-two, mixed-radix or Bluestein plan; the
+    split steps are the same code for any `m = n / 2`: the scalar loops did not depend on a power of two, the AVX2
+    forward pairs need `n` even and the AVX2 inverse pairs `m` even (the call site falls back to the scalar loop for an odd
+    `m`; the assertions of the two functions now say so instead of "power of two"). A Bluestein half plan needs a scratch
+    buffer larger than the `n / 2` values of the upper half of `y`, so `RealFft` allocates one for that call
+    (`half_transform`); the other plans use the upper half as before. `with_kernel_isa` still needs a power of two.
+    `RealDct` is unchanged apart from the guard: its reorder and its weights work for any even `N`.
+*   **Why:** README step 6 (the real FFT and the DCT for the other lengths); what the C++ library supports for the real
+    FFT was not read for this decision.
+*   **Rejected:** odd lengths (a real FFT of odd `N` has no half-length complex transform; they would need a
+    full complex transform of the real input or a different algorithm); a stored scratch buffer in the plan for the
+    Bluestein case (the plans are immutable and can be shared between threads, README design notes; allocation per call is a cost only there).
+*   **Limit:** B37: 1.5x to 5.0x the time of `realfft` (5.0x at N = 24; the mixed-radix half is 2.1x to 5.3x RustFFT, B36);
+    the Bluestein case allocates on each call; the AVX2 split is used only when the half plan has `Isa::Avx2` (a mixed-radix half is
+    scalar, so its split is too); one CPU. No threads for these plans.
+*   **Not done:** odd lengths; SIMD for the mixed-radix half (README step 6); the scratch buffer without allocation.

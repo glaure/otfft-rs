@@ -106,9 +106,9 @@ fn constant_and_alternating_inputs() {
     assert!(x.iter().zip(&direct).all(|(a, b)| (a - b).abs() < 1e-10));
 }
 
-/// DCT-3 and its relatives: the smallest lengths work, lengths that are not a power of two are refused.
+/// DCT-3 and its relatives: the smallest lengths work, 0 and odd lengths above 1 are refused.
 #[test]
-fn small_lengths_work_and_other_lengths_are_refused() {
+fn small_lengths_work_and_odd_lengths_are_refused() {
     let plan = RealDct::new(1).unwrap();
     let mut x = [5.0];
     plan.fwd0_alloc(&mut x);
@@ -119,7 +119,7 @@ fn small_lengths_work_and_other_lengths_are_refused() {
     assert!((x[0] - 8.0).abs() < 1e-14 && (x[1] - (3.0 - 5.0) * (PI / 4.0).cos()).abs() < 1e-14);
     plan.invn_alloc(&mut x);
     assert!((x[0] - 3.0).abs() < 1e-14 && (x[1] - 5.0).abs() < 1e-14);
-    for n in [0usize, 3, 6, 12, 100] {
+    for n in [0usize, 3, 5, 7, 99] {
         assert_eq!(RealDct::new(n).unwrap_err(), Error::UnsupportedLength(n));
     }
 }

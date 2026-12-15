@@ -119,9 +119,9 @@ fn the_spectrum_is_conjugate_symmetric() {
     }
 }
 
-/// RFFT-3, RFFT-12: the smallest length is 2; odd lengths, 0, 1 and other lengths are refused.
+/// RFFT-3, RFFT-12: the smallest length is 2; odd lengths, 0 and 1 are refused.
 #[test]
-fn n_equal_two_works_and_other_lengths_are_refused() {
+fn n_equal_two_works_and_odd_lengths_are_refused() {
     let plan = RealFft::new(2).unwrap();
     let mut y = vec![Complex::default(); 2];
     plan.fwd0(&[3.0, 5.0], &mut y);
@@ -129,7 +129,7 @@ fn n_equal_two_works_and_other_lengths_are_refused() {
     let mut out = [0.0; 2];
     plan.invn(&mut y, &mut out);
     assert_eq!(out, [3.0, 5.0]);
-    for n in [0usize, 1, 3, 5, 6, 12, 100] {
+    for n in [0usize, 1, 3, 5, 7, 99, 1001] {
         assert_eq!(RealFft::new(n).unwrap_err(), Error::UnsupportedLength(n));
     }
 }

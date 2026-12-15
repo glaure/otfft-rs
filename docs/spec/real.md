@@ -1,8 +1,8 @@
 Real FFT
 ========
 
-`RealFft`: out-of-place transform from `f64` samples to a `Complex` spectrum, and back. Power-of-two
-lengths from 2 for now (see `planned.md`). Behaviour of the C++ `RealFFT` (its `docs/spec/real.md`,
+`RealFft`: out-of-place transform from `f64` samples to a `Complex` spectrum, and back. Even lengths
+from 2 (RFFT-3, RFFT-13; D53), the half-length complex transform being any plan of `ComplexFft::new`. Behaviour of the C++ `RealFFT` (its `docs/spec/real.md`,
 RFFT-1 to RFFT-5, RFFT-9, RFFT-12) where it is documented there.
 
 Rules
@@ -17,9 +17,9 @@ Rules
 *   **RFFT-2** `[done]` `process_inv(x, y, scale)` reads the whole spectrum `x` (`n` bins) and writes
     `n` real values `y`: `y[j] = sum over k of x[k] * exp(+2 pi i j k / N)` times the scale. **The
     input `x` is destroyed.** (`inverse_matches_the_direct_sum`)
-*   **RFFT-3** `[done]` The length is a power of two and at least 2. `RealFft::new` returns
-    `Error::UnsupportedLength(n)` for 0, 1, odd lengths and lengths that are not a power of two.
-    (`n_equal_two_works_and_other_lengths_are_refused`)
+*   **RFFT-3** `[done]` The length is even and at least 2. `RealFft::new` returns
+    `Error::UnsupportedLength(n)` for 0, 1 and odd lengths (a power of two was required before D53).
+    (`n_equal_two_works_and_odd_lengths_are_refused`)
 *   **RFFT-4** `[done]` Forward followed by inverse gives back the input when the scales fit: `fwd`
     then `inv`, `fwd0` then `invn`, `fwdu` then `invu`, lengths 2 to 2^16, error below `1e-12 * N`.
     (`forward_then_inverse_returns_the_signal`)
@@ -39,6 +39,14 @@ Rules
     shortest lengths (B33, N = 4 to 128, forward): 3.1x, 2.0x, 2.2x, 2.1x, 2.2x, 1.6x the time of
     `realfft`; the inner transform of N <= 32 is straight-line (CFFT-17) and the split of N <= 32 is one scalar
     loop (D49).
+*   **RFFT-13** `[done]` `RealFft::new(n)` also makes a plan for every even `n` of at least 2 (the complex transform of
+    length `n / 2` is `ComplexFft::new(n / 2)`: mixed radix or Bluestein, CFFT-14, CFFT-15; D53). The forward and the
+    inverse transform give the direct sum in every bin (error below `1e-9 * N`) for every even `n` up to 260, with all
+    three scales, and the round trip for `2 * 10007`, `2 * 3^9`, `2 * 7^5` and `2 * 3 * 11 * 13 * 17`. Odd lengths, 0 and 1 are refused with
+    `Error::UnsupportedLength` (RFFT-3, RFFT-12); `with_kernel_isa` still needs a power of two. When the half plan is
+    Bluestein the call allocates a scratch buffer of that plan's `scratch_len()`. Speed: 1.5x to 5.0x the time of `realfft`
+    (B37). (`every_even_length_matches_the_direct_sum`, `the_inverse_round_trips_and_matches_the_direct_sum`,
+    `long_lengths_with_bluestein_and_mixed_halves`, `odd_lengths_and_zero_and_one_are_still_refused` in `tests/real_other.rs`)
 *   **RFFT-9** `[done]` Every instruction set of this CPU gives the result of the direct sum in both
     directions (RFFT-1, RFFT-2); `Isa::Sse2` and `Isa::Avx2` give the bits of the scalar one for the
     three scales, lengths 2 to 2^11, and `Isa::Avx2Fma` differs by rounding only (below 1e-13 of the

@@ -342,7 +342,7 @@ macro_rules! stages {
         #[target_feature(enable = $features)]
         pub(crate) unsafe fn real_split_fwd_pairs(y: &mut [Complex], twiddle: &[Complex], f: f64) -> usize {
             let n = y.len();
-            assert!(n >= 2 && n.is_power_of_two() && twiddle.len() == n / 2 + 1);
+            assert!(n >= 2 && n.is_multiple_of(2) && twiddle.len() == n / 2 + 1);
             let m = n / 2;
             let fv = _mm256_set1_pd(f);
             let yp = y.as_mut_ptr();
@@ -379,7 +379,7 @@ macro_rules! stages {
         #[target_feature(enable = $features)]
         pub(crate) unsafe fn real_split_inv(x: &mut [Complex], twiddle: &[Complex], f: f64) {
             let n = x.len();
-            assert!(n >= 4 && n.is_power_of_two() && twiddle.len() == n / 2 + 1);
+            assert!(n >= 4 && n.is_multiple_of(4) && twiddle.len() == n / 2 + 1);
             let m = n / 2;
             let fv = _mm256_set1_pd(f);
             let xp = x.as_mut_ptr();
