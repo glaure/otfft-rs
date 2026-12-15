@@ -121,7 +121,8 @@ fn one_scratch_buffer_serves_many_calls() {
 #[test]
 fn refuses_lengths_and_buffers_it_cannot_handle() {
     assert_eq!(ComplexFft::new(0).unwrap_err(), Error::UnsupportedLength(0));
-    assert_eq!(ComplexFft::new(11).unwrap_err(), Error::UnsupportedLength(11));
+    // every other length has a plan (mixed radix, Bluestein)
+    assert!(ComplexFft::new(11).is_ok());
     let fft = ComplexFft::new(8).unwrap();
     let mut short = vec![Complex::default(); 4];
     let mut scratch = vec![Complex::default(); 8];
