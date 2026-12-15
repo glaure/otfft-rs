@@ -65,7 +65,7 @@ Rules
     and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Every class
     has vectorised stages (D17, D18, D19, D25, D26, D27); the radix-2 stage and a stage with a
     single butterfly stay scalar. `Isa::Sse2` has stages for every class, like `Isa::Avx2`, except the radix-2 stage
-    (`Kernel::has_sse2`, D28 to D33). `Isa::Neon` has stages for `Dif4`, `Dif8` and `Dif16` only so far (`Kernel::has_neon`, D34 to D36); it
+    (`Kernel::has_sse2`, D28 to D33). `Isa::Neon` has stages for `Dif4`, `Dif8`, `Dif16` and `Dit4` only so far (`Kernel::has_neon`, D34 to D37); it
     is available on AArch64 only. The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`,
