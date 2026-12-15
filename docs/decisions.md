@@ -1010,3 +1010,27 @@ D59: radix 8 and the power of two first in the mixed-radix plan
     the scalar tail; 10^6 is memory bound (16 MB buffers). One CPU.
 *   **Not done:** a two-phase transform for the mixed radix (the C++ library, RustFFT and FFTW are at 10 ms for 10^6, otfft-rs at
     17 ms); fewer stages for the odd radices (15 as one butterfly); a first stage that costs as much as the others.
+
+
+D60: two-phase transform for a length that is not a power of two (C++ D40, D61)
+-------------------------------------------------------------------------------
+*   **Decision:** a mixed-radix plan (AVX2) of length `N` from 2^19 + 1 to 6,000,000 runs as a two-phase transform on one thread
+    (`src/two_mixed.rs`, `ComplexFft::MIXED_TWO_PHASE_LEN`). `N = R M` with `M` the largest divisor up to `sqrt(N)` (at least 32,
+    `R <= 16 M`, `N >= 1024`: the rules of the C++ `TwoPhaseMixed`, read in `src/otfft_algo_twophasemixed.cpp` of the DEWETRON
+    repository). Phase 1: strips of 4 neighbouring `r` are gathered into 4 rows of a tile, each row is transformed with the plain plan
+    of length `M`, and stored into `y[k R + r]`. Phase 2: strips of 4 neighbouring `k`, `y[k R + r]` times `W_N^(r k)` (and the scale)
+    into the rows of the tile, each row transformed with the plan of length `R`, stored into `x[k + q M]`. The twiddle is the product of
+    two small tables (`W_N^i`, `i < M`, and `W_N^(q M)`, `q < R`; the exponent `r k` is tracked as `q M + rem`, one carry per step because
+    `k < M`). The sub-plans are the plans `ComplexFft::new(M)` and `new(R)` (mixed radix, D59, or a power of two), so the stage code is
+    not duplicated. `with_threads(t)` with any `t >= 1` gives the same one-thread plan for these lengths, `with_threads(0)` the plain one.
+*   **Why:** the plain plan at 10^6 runs every stage through 16 MB buffers and was 1.7x the best of the other libraries (B45). The
+    tile of 4 rows stays in the cache, so the data goes through memory twice, not once per stage.
+*   **Differences from the C++ library:** the range is not that of its D61 (2^19 < N <= 2,500,000): A/B on this CPU (B46) has the
+    two-phase plan faster from 518,400 (0.90x) to 5,000,000 (0.82x) and 6,000,000 (0.83x), slower below 480,000 and at 8,000,000. No
+    threads (the C++ library has them from 250,000 with at least 4, D40, and non-temporal stores, D62); the tile rows are copied with
+    scalar loops, not vector ones.
+*   **Limit:** AVX2 plans only (SSE2, scalar and NEON mixed plans stay plain); the result differs from the plain plan by rounding only;
+    one CPU; the range edges were measured at a few lengths and depend on how `N` splits (a length with only small divisors can give an
+    uneven `M`, `R`).
+*   **Not done:** threads for the mixed lengths; strips of other widths than 4 (not tried); vector gather and scatter of the tiles; the
+    split for lengths with a prime factor above 7 (Bluestein).
