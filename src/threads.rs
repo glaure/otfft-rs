@@ -1,92 +1,97 @@
-//! Two-phase transform on several threads (D46). `N = A B` is a matrix of `A` rows and `B`
-//! columns; the transform is `B` transforms of length `A` over the columns, a multiplication by the
-//! twiddle factors, and `A` transforms of length `B` over the rows. Each phase splits into rows that
-//! do not depend on each other, so the threads work on disjoint chunks (`chunks_mut`) and no
-//! `unsafe` is needed. The transposes make the columns contiguous.
+//! Two-phase transform on several threads (D46, D48), after the C++ `TwoPhase` class (its D35).
+//!
+//! `N = R M`, input `x[R m + r]` with `m < M`, `r < R`. With `F_r` the transform of length `M` of
+//! `x[R m + r]` over `m`, the bins `k + q M` are
+//! `X[k + q M] = sum over r of W_R^(r q) (W_N^(r k) F_r[k])`.
+//!
+//! Phase 1 takes a strip of `C` neighbouring `r`, gathers them into a tile of `M C` values (the
+//! pieces of `C` values are contiguous in `x`), runs the stages of the plan on the tile (`C`
+//! interleaved transforms of length `M`) and stores the rows into `y[k R + r]`. Phase 2 takes a
+//! strip of `C` neighbouring `k`, multiplies `y[k R + r]` by `W_N^(r k)` (and the scale) while it
+//! gathers them into a tile, runs `C` interleaved transforms of length `R`, and stores the pieces
+//! into `x[k + q M]`. Each phase reads and writes the data once, and the tiles stay in the cache.
+//!
+//! The threads write disjoint column blocks of the rows of `y` (phase 1) and of `x` (phase 2): the
+//! rows are cut with `chunks_mut` and a thread gets its block of every row, so no `unsafe` is needed.
 
-use crate::{Complex, ComplexFft, Direction, Scale};
+use crate::{Complex, ComplexFft};
 use std::thread;
 
-/// The data of a threaded plan: the two row plans and the number of threads.
+/// The data of a threaded plan: the shape and the plans of the two tiles.
 #[derive(Clone, Debug)]
 pub(crate) struct TwoPhase {
     threads: usize,
-    a: usize,
-    b: usize,
-    plan_a: ComplexFft,
-    plan_b: ComplexFft,
+    /// Child length and number of children, `n = m r`.
+    m: usize,
+    r: usize,
+    /// Strip width: values in a piece of a strided row.
+    c: usize,
+    /// Plans of length `m c` and `r c`: the class and instruction set of the whole plan.
+    plan_m: ComplexFft,
+    plan_r: ComplexFft,
+    /// `exp(-2 pi i j m / n)` for `j < r`: with the first `m` entries of the plan's table, `W_N^e` for
+    /// `e < n` is the product of two entries, so phase 2 reads two small tables, not one of `n` entries.
+    hi: Vec<Complex>,
 }
 
-/// Runs `f(first_row, chunk_of_a, chunk_of_b)` on chunks of whole rows of `a` and `b`, one chunk
-/// per thread (the first on the calling thread). Both buffers hold `rows` rows of `row_len`.
-fn for_rows<F>(threads: usize, row_len: usize, a: &mut [Complex], b: &mut [Complex], f: F)
-where
-    F: Fn(usize, &mut [Complex], &mut [Complex]) + Sync,
-{
-    let rows = a.len() / row_len;
-    let per = rows.div_ceil(threads.clamp(1, rows));
-    let f = &f;
-    thread::scope(|s| {
-        let mut jobs = a.chunks_mut(per * row_len).zip(b.chunks_mut(per * row_len)).enumerate();
-        let first = jobs.next();
-        for (i, (ca, cb)) in jobs {
-            s.spawn(move || f(i * per, ca, cb));
-        }
-        if let Some((i, (ca, cb))) = first {
-            f(i * per, ca, cb);
-        }
-    });
+/// `(log2 M, C)` for `n = 2^log2n`: the table of the C++ library for 2^16 to 2^24 (its `Shape`, tiles of
+/// at most 2^13 values), `M` the larger half and `C = 4` otherwise, with `C` at most `M` and `R`.
+fn shape(log2n: u32, threads: usize) -> (u32, usize) {
+    let (logm, c) = match log2n {
+        16 => (8, 4),
+        17 | 18 => (9, 4),
+        19 => (10, 4),
+        20 => (10, 8),
+        21 if threads == 1 => (10, 16),
+        22 if threads == 1 => (11, 16),
+        21 => (10, 4),
+        22 | 23 => (11, 4),
+        24.. => (12, 4),
+        _ => (log2n.div_ceil(2), 4),
+    };
+    let r = 1usize << (log2n - logm);
+    (logm, c.min(1 << logm).min(r))
 }
 
-/// Like `for_rows` with one buffer.
-fn for_rows1<F>(threads: usize, row_len: usize, a: &mut [Complex], f: F)
-where
-    F: Fn(usize, &mut [Complex]) + Sync,
-{
-    let rows = a.len() / row_len;
-    let per = rows.div_ceil(threads.clamp(1, rows));
-    let f = &f;
-    thread::scope(|s| {
-        let mut jobs = a.chunks_mut(per * row_len).enumerate();
-        let first = jobs.next();
-        for (i, ca) in jobs {
-            s.spawn(move || f(i * per, ca));
-        }
-        if let Some((i, ca)) = first {
-            f(i * per, ca);
-        }
-    });
-}
-
-/// Transposes `src` (`cols` rows of `rows` elements, `src[c * rows + r]`) into `dst` (`rows` rows of
-/// `cols` elements), `m(r, c, v)` applied to each element; `dst` here is the chunk of rows
-/// `first..` only. Blocks of columns keep the strided reads in the cache.
-fn transpose<M>(src: &[Complex], rows: usize, cols: usize, first: usize, dst: &mut [Complex], m: M)
-where
-    M: Fn(usize, usize, Complex) -> Complex,
-{
-    const BLOCK: usize = 16;
-    let count = dst.len() / cols;
-    for c0 in (0..cols).step_by(BLOCK) {
-        let c1 = (c0 + BLOCK).min(cols);
-        for r in first..first + count {
-            let out = &mut dst[(r - first) * cols..(r - first + 1) * cols];
-            for c in c0..c1 {
-                out[c] = m(r, c, src[c * rows + r]);
-            }
+/// The blocks of columns of `data`, rows of `row_len`: block `b` has one slice per row, columns
+/// `b * cols ..` (the last block may be shorter).
+fn column_blocks(data: &mut [Complex], row_len: usize, cols: usize) -> Vec<Vec<&mut [Complex]>> {
+    let mut blocks: Vec<Vec<&mut [Complex]>> = (0..row_len.div_ceil(cols)).map(|_| Vec::new()).collect();
+    for row in data.chunks_mut(row_len) {
+        for (b, piece) in row.chunks_mut(cols).enumerate() {
+            blocks[b].push(piece);
         }
     }
+    blocks
+}
+
+/// Runs `f(first_column, block)` for every block, the first on the calling thread.
+fn run_blocks<F>(cols: usize, blocks: Vec<Vec<&mut [Complex]>>, f: F)
+where
+    F: Fn(usize, Vec<&mut [Complex]>) + Sync,
+{
+    let f = &f;
+    thread::scope(|s| {
+        let mut jobs = blocks.into_iter().enumerate();
+        let first = jobs.next();
+        for (b, block) in jobs {
+            s.spawn(move || f(b * cols, block));
+        }
+        if let Some((b, block)) = first {
+            f(b * cols, block);
+        }
+    });
 }
 
 impl TwoPhase {
-    /// For a power of two `n` of at least 4: `A = 2^ceil(log2 n / 2)`, `B = n / A`. The row plans
-    /// have the class and instruction set of `plan`.
+    /// For a power of two `n` of at least 4. The tile plans have the class and instruction set of
+    /// `plan`.
     pub(crate) fn new(plan: &ComplexFft, threads: usize) -> Self {
         let n = plan.n;
-        let a = 1usize << n.trailing_zeros().div_ceil(2);
-        let b = n / a;
-        let row = |len| ComplexFft::with_kernel_isa(len, plan.kernel, plan.isa).expect("row plan");
-        TwoPhase { threads, a, b, plan_a: row(a), plan_b: row(b) }
+        let (logm, c) = shape(n.trailing_zeros(), threads);
+        let (m, r) = (1usize << logm, n >> logm);
+        let tile = |len| ComplexFft::with_kernel_isa(len, plan.kernel, plan.isa).expect("tile plan");
+        TwoPhase { threads, m, r, c, plan_m: tile(m * c), plan_r: tile(r * c), hi: (0..r).map(|j| plan.twiddle[j * m]).collect() }
     }
 
     pub(crate) fn threads(&self) -> usize {
@@ -94,45 +99,64 @@ impl TwoPhase {
     }
 
     /// Transform of `x` with `y` as work space; `twiddle` is the table of the whole plan
-    /// (`exp(-2 pi i k / n)`) and `factor` the scale.
-    pub(crate) fn run(&self, twiddle: &[Complex], x: &mut [Complex], y: &mut [Complex], dir: Direction, factor: Option<f64>) {
-        let (a, b, t) = (self.a, self.b, self.threads);
-        let inverse = dir == Direction::Inverse;
-        let k = factor.unwrap_or(1.0);
-        // 1. `x` is `A` rows of `B`; `y` gets `B` rows of `A`: the columns of `x`.
+    /// (`exp(-2 pi i k / n)`; only its first `m` entries are read) and `factor` the scale.
+    pub(crate) fn run(&self, twiddle: &[Complex], x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
+        let (m, r, c) = (self.m, self.r, self.c);
+        let tile_len = m.max(r) * c;
+        // strips per thread, in whole strips
+        let per = |strips: usize| strips.div_ceil(self.threads.clamp(1, strips)) * c;
+        let k_scale = factor.unwrap_or(1.0);
+        let hi: Vec<Complex> = self.hi.iter().map(|w| w.scale(k_scale)).collect();
+        let hi = &hi[..];
+        let lo = &twiddle[..m];
+        let logm = m.trailing_zeros();
+
+        // Phase 1: strips of `c` values `r`; `y[k r_total + r]` gets the transform of length `m`.
         {
-            let src = &*x;
-            for_rows1(t, a, y, |first, chunk| transpose(src, b, a, first, chunk, |_, _, v| v));
-        }
-        // 2. B transforms of length A, with the matching row of `x` as work space.
-        for_rows(t, a, y, x, |_, ry, rx| {
-            for (row, scratch) in ry.chunks_mut(a).zip(rx.chunks_mut(a)) {
-                self.plan_a.process(row, scratch, dir, Scale::None).expect("row length");
-            }
-        });
-        // 3. Twiddle factors `exp(-+2 pi i j k / n)` and the scale, `x` gets `A` rows of `B`.
-        {
-            let src = &*y;
-            for_rows1(t, b, x, |first, chunk| {
-                transpose(src, a, b, first, chunk, |k1, j2, v| {
-                    let w = twiddle[j2 * k1];
-                    let w = if inverse { w.conj() } else { w };
-                    v * w.scale(k)
-                })
+            let input = &*x;
+            let cols = per(r / c);
+            run_blocks(cols, column_blocks(y, r, cols), |r_first, mut rows| {
+                let mut t1 = vec![Complex::default(); m * c];
+                let mut t2 = vec![Complex::default(); m * c];
+                for j in (0..rows[0].len()).step_by(c) {
+                    let r0 = r_first + j;
+                    for (mi, tile_row) in t1.chunks_exact_mut(c).enumerate() {
+                        tile_row.copy_from_slice(&input[r * mi + r0..r * mi + r0 + c]);
+                    }
+                    self.plan_m.stockham_pow2(&mut t1, &mut t2, inverse, None, m);
+                    for (row, tile_row) in rows.iter_mut().zip(t1.chunks_exact(c)) {
+                        row[j..j + c].copy_from_slice(tile_row);
+                    }
+                }
             });
         }
-        // 4. A transforms of length B, with the matching row of `y` as work space.
-        for_rows(t, b, x, y, |_, rx, ry| {
-            for (row, scratch) in rx.chunks_mut(b).zip(ry.chunks_mut(b)) {
-                self.plan_b.process(row, scratch, dir, Scale::None).expect("row length");
-            }
-        });
-        // 5. Bin `k1 + A k2` is at `x[k1 B + k2]`: transpose into `y`, then copy back.
+
+        // Phase 2: strips of `c` values `k`; `x[k + q m]` gets the transform of length `r`.
         {
-            let src = &*x;
-            for_rows1(t, a, y, |first, chunk| transpose(src, b, a, first, chunk, |_, _, v| v));
+            let work = &*y;
+            let cols = per(m / c);
+            run_blocks(cols, column_blocks(x, m, cols), |k_first, mut rows| {
+                let mut t1 = vec![Complex::default(); tile_len];
+                let mut t2 = vec![Complex::default(); tile_len];
+                let (t1, t2) = (&mut t1[..r * c], &mut t2[..r * c]);
+                for j in (0..rows[0].len()).step_by(c) {
+                    let k0 = k_first + j;
+                    for b in 0..c {
+                        let k = k0 + b;
+                        let row = &work[k * r..(k + 1) * r];
+                        for (ri, v) in row.iter().enumerate() {
+                            let e = ri * k;
+                            let w = hi[e >> logm] * lo[e & (m - 1)];
+                            let w = if inverse { w.conj() } else { w };
+                            t1[b + c * ri] = *v * w;
+                        }
+                    }
+                    self.plan_r.stockham_pow2(t1, t2, inverse, None, r);
+                    for (row, tile_row) in rows.iter_mut().zip(t1.chunks_exact(c)) {
+                        row[j..j + c].copy_from_slice(tile_row);
+                    }
+                }
+            });
         }
-        let src = &*y;
-        for_rows1(t, b, x, |first, chunk| chunk.copy_from_slice(&src[first * b..first * b + chunk.len()]));
     }
 }

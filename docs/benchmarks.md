@@ -967,7 +967,7 @@ B29: threaded two-phase transform against one thread
 *   **Reading:** up to 2^18 the threads lose by factors of 2 to 120: a call costs at least the thread starts
     (about 270 µs with 2 threads and 1.3 ms with 12 here, in 5 phases) and more as the length grows. At 2^19 two threads lose (0.72) and
     four or more win by 1.1 to 1.3. From 2^20 every count wins: 1.13 (2 threads) to 2.39 (12 threads),
-    and at 2^22 1.13 to 1.77. `THREADS_MIN_LEN` is 2^20 (D46).
+    and at 2^22 1.13 to 1.77. `THREADS_MIN_LEN` was 2^20 (D46); B32 supersedes it (D48).
 *   **Also:** the one-thread plan takes 21.5 ms at 2^20 against 1.2 ms at 2^18, 17 times more for 4
     times the length: a cache effect. Not investigated here; the two-phase scheme with one thread
     might be faster than the plain plan at these lengths (measured in B31: it is not).
@@ -1042,3 +1042,38 @@ B31: the two-phase transform of D46 on one thread, against the plain plan
     (two buffers of 8 MB) probably no longer fit in this CPU's cache (not checked); the two-phase scheme did not remove that.
     The C++ `TwoPhase` is not this code: it may fuse the transposes with the transforms (not read
     here). Not changed in the library; D46 stays as it is.
+
+
+B32: the fused two-phase transform on 1 to 12 threads
+-----------------------------------------------------
+*   **Machine, compiler:** as B1 (Ryzen 9 3900X: 12 cores, 24 hardware threads; rustc 1.100.0); load
+    average 0.9 when it started.
+*   **Command:** `cargo bench --bench threads -- --noplot`, median of criterion's estimate, 1 s of
+    measurement per entry, one pass (noise of 5%, B3, B4). In place, forward, no scaling,
+    `ComplexFft::new(n)` (`Dif4` up to 2^19, then `Dif8`; `Avx2`); "plain" is that plan, the others are
+    `with_threads_from(t, 0)`: the fused two-phase transform of D48 on `t` threads. The ratio is the
+    time of the plain plan divided by the time of the column: above 1 the two-phase transform wins.
+
+| N     | plain | 1 thread | 2 threads | 4 threads | 8 threads | 12 threads |
+|------:|------:|---------:|----------:|----------:|----------:|-----------:|
+| 2^12 | 11 µs | 30 µs (0.35x) | 119 µs (0.09x) | 198 µs (0.05x) | 362 µs (0.03x) | 357 µs (0.03x) |
+| 2^14 | 54 µs | 134 µs (0.40x) | 225 µs (0.24x) | 269 µs (0.20x) | 405 µs (0.13x) | 513 µs (0.10x) |
+| 2^16 | 237 µs | 535 µs (0.44x) | 754 µs (0.31x) | 551 µs (0.43x) | 576 µs (0.41x) | 652 µs (0.36x) |
+| 2^17 | 567 µs | 1.22 ms (0.47x) | 1.49 ms (0.38x) | 1.06 ms (0.54x) | 828 µs (0.68x) | 882 µs (0.64x) |
+| 2^18 | 1.22 ms | 2.76 ms (0.44x) | 2.90 ms (0.42x) | 1.92 ms (0.64x) | 1.31 ms (0.93x) | 1.28 ms (0.96x) |
+| 2^19 | 6.00 ms | 7.53 ms (0.80x) | 5.21 ms (1.15x) | 3.75 ms (1.60x) | 2.42 ms (2.48x) | 2.14 ms (2.80x) |
+| 2^20 | 21.65 ms | 18.54 ms (1.17x) | 11.20 ms (1.93x) | 7.45 ms (2.91x) | 4.77 ms (4.54x) | 4.12 ms (5.26x) |
+| 2^21 | 46.51 ms | 34.84 ms (1.33x) | 27.39 ms (1.70x) | 18.53 ms (2.51x) | 13.41 ms (3.47x) | 10.89 ms (4.27x) |
+| 2^22 | 97.88 ms | 76.83 ms (1.27x) | 66.98 ms (1.46x) | 44.28 ms (2.21x) | 32.99 ms (2.97x) | 26.94 ms (3.63x) |
+
+*   **Reading:** up to 2^18 the two-phase transform loses with any number of threads (0.03x to 0.96x:
+    the thread starts and, with few threads, the extra pass of the twiddle factors). At 2^19 one
+    thread loses (0.80) and two or more win, 1.15x (2) to 2.80x (12). From 2^20 every count wins: 1.17x (1
+    thread) to 5.26x (12 threads) at 2^20, and 1.27x to 3.63x at 2^22. B29 (the scheme of D46, 5 passes)
+    gave 1.13x to 2.39x at 2^20 and 1.13x to 1.77x at 2^22. One thread: 1.17x, 1.33x and 1.27x at 2^20,
+    2^21, 2^22 (the plain plan takes 0.85, 0.75 and 0.79 of the time); at 2^23 the plain plan is faster
+    (a throwaway run with the same code, `with_threads_from(1, 0)`: 411 ms for a forward plus an inverse
+    transform against 636 ms, one pass; not in the repository).
+    Thresholds in the library (D48): two or more threads from 2^19, one thread from 2^20 to 2^22.
+*   **Not measured:** other thread counts, other CPUs, and the effect of the physical page layout
+    (C++ D53); the C++ library reports that one-thread time at 2^22 depends on it.
