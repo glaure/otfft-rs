@@ -412,6 +412,76 @@ macro_rules! stages {
             [even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3]]
         }
 
+        /// The AVX2 form of `ComplexFft::dit8_stage` (decimation in time): current length `n` (at
+        /// least 8), stride `s`, both powers of two, and a plan of at least 16 values. The inputs are
+        /// multiplied by the twiddle factors, then the 8-point DFT follows. As `dit4_stage`: with
+        /// `s >= 2` two neighbouring `q` share `p` and the twiddle factors; with `s = 1` (the last
+        /// stage) one vector holds the butterflies `p` and `p + 1`, each lane with its own twiddle
+        /// factors, and the outputs `p + r m` and `p + 1 + r m` are neighbours.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn dit8_stage<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let total = twiddle.len(); // the length of the plan
+            assert!(n >= 8 && n.is_power_of_two() && s.is_power_of_two() && n * s == total && total >= 16);
+            assert!(src.len() >= total && dst.len() >= total);
+            let kv = _mm256_set1_pd(k);
+            let m = n / 8; // even when `s = 1`, since then `n >= 16`
+            let step = total / n;
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            if s == 1 {
+                for p in (0..m).step_by(2) {
+                    // SAFETY: `p + 1 < m`, so the loads (`8 * p + 15 < 8 * m = total`) and the
+                    // stores (`p + 1 + 7 * m < 8 * m`) are inside the asserted lengths.
+                    let x: [__m256d; 8] = unsafe { std::array::from_fn(|i| load(sp.add(8 * p + 2 * i))) };
+                    // `x[i]` holds the inputs `2i` and `2i + 1` of `p` for `i < 4`, of `p + 1` above
+                    let u: [__m256d; 8] = std::array::from_fn(|j| {
+                        let (lo, hi) = (x[j / 2], x[j / 2 + 4]);
+                        let v = if j % 2 == 0 {
+                            _mm256_permute2f128_pd::<0x20>(lo, hi)
+                        } else {
+                            _mm256_permute2f128_pd::<0x31>(lo, hi)
+                        };
+                        let (wr, wi) = twiddle_pair(twiddle[j * p * step], twiddle[j * (p + 1) * step], inverse);
+                        mul(v, wr, wi)
+                    });
+                    for (r, v) in dft8(u, inverse).into_iter().enumerate() {
+                        // SAFETY: see above.
+                        unsafe { store(dp.add(p + r * m), scale_if::<SCALE>(v, kv)) };
+                    }
+                }
+                return;
+            }
+            for p in 0..m {
+                let tw: [(__m256d, __m256d); 8] = std::array::from_fn(|j| {
+                    let w = twiddle[j * p * step];
+                    let w = if inverse { w.conj() } else { w };
+                    (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+                });
+                for q in (0..s).step_by(2) {
+                    // Indices are below `s * n = total`: `q + 1 < s`, `8 * p + 7 < n`.
+                    // SAFETY: in bounds by the assertion on the lengths, see above.
+                    unsafe {
+                        let u: [__m256d; 8] = std::array::from_fn(|j| {
+                            mul(load(sp.add(q + s * (8 * p + j))), tw[j].0, tw[j].1)
+                        });
+                        for (r, v) in dft8(u, inverse).into_iter().enumerate() {
+                            store(dp.add(q + s * (p + r * m)), scale_if::<SCALE>(v, kv));
+                        }
+                    }
+                }
+            }
+        }
+
         /// The AVX2 form of `ComplexFft::radix16_stage`: current length `n` (at least 16), stride `s`,
         /// with `s` a power of two and at least 2, so that the butterflies `t` and `t + 1` (`t` even)
         /// share `p` and the twiddle factors. Same tiles as the scalar stage, in pairs.

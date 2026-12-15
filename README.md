@@ -60,7 +60,7 @@ inputs.
    4. Done: FMA is its own instruction set, `Isa::Avx2Fma` (D24, B16), so `Isa::Avx2` keeps the
       scalar result bit for bit. On the Ryzen 3900X it is 0% to 9% faster, mostly within noise; `detect()` does
       not choose it.
-   5. The `Dit` classes in AVX2: `Dit4` is done (D25, B17); `Dit8` and `Dit16` are next. Then SSE2;
+   5. The `Dit` classes in AVX2: `Dit4` and `Dit8` are done (D25, D26, B17, B18); `Dit16` is next. Then SSE2;
       later NEON.
 
    Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),

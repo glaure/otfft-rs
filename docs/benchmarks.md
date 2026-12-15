@@ -593,3 +593,35 @@ B17: AVX2 `Dit4` next to scalar `Dit4` and AVX2 `Dif4`
 
 **Reading:** the AVX2 `Dit4` takes 0.14 to 0.72 of the scalar `Dit4` time, and 0.96 to 1.11 of the
 time of the AVX2 `Dif4`. Nothing here says what the order is on another CPU. One CPU only.
+
+
+B18: AVX2 `Dit8` next to scalar `Dit8`, AVX2 `Dif8` and AVX2 `Dit4`
+-------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). Load average about 1
+    (a single pass, so noise of about 5% applies, B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot
+    'complex_fwd/otfft-rs-(Dit8(-Avx2)?|Dif8-Avx2|Dit4-Avx2)/'`, in place, no scaling, no copy,
+    median of criterion's estimate. `-Avx2` is `Isa::Avx2`, the first `Dit8` column is `Isa::Scalar`.
+
+| N         | Dit8 scalar | Dit8-Avx2 | Avx2 / scalar | Dif8-Avx2 | Dit8-Avx2 / Dif8-Avx2 | Dit4-Avx2 | Dit8-Avx2 / Dit4-Avx2 |
+|----------:|------------:|----------:|--------------:|----------:|----------------------:|----------:|----------------------:|
+| 16        | 76 ns | 44 ns | 0.58 | 53 ns | 0.83 | 30 ns | 1.46 |
+| 32        | 161 ns | 68 ns | 0.42 | 69 ns | 0.98 | 75 ns | 0.91 |
+| 64        | 377 ns | 148 ns | 0.39 | 160 ns | 0.92 | 108 ns | 1.38 |
+| 256       | 1.72 µs | 598 ns | 0.35 | 619 ns | 0.96 | 436 ns | 1.37 |
+| 1024      | 8.86 µs | 2.95 µs | 0.33 | 3.21 µs | 0.92 | 2.51 µs | 1.17 |
+| 2048      | 19.18 µs | 7.36 µs | 0.38 | 6.53 µs | 1.13 | 5.34 µs | 1.38 |
+| 4096      | 56.62 µs | 27.44 µs | 0.48 | 16.18 µs | 1.70 | 10.00 µs | 2.74 |
+| 8192      | 103.64 µs | 47.55 µs | 0.46 | 39.16 µs | 1.21 | 26.90 µs | 1.77 |
+| 16384     | 220.84 µs | 99.12 µs | 0.45 | 83.35 µs | 1.19 | 56.38 µs | 1.76 |
+| 32768     | 600.64 µs | 309.23 µs | 0.51 | 199.66 µs | 1.55 | 124.46 µs | 2.48 |
+| 65536     | 1.18 ms | 575.41 µs | 0.49 | 415.89 µs | 1.38 | 243.01 µs | 2.37 |
+| 131072    | 2.42 ms | 1.17 ms | 0.48 | 822.08 µs | 1.43 | 580.10 µs | 2.02 |
+| 262144    | 5.91 ms | 3.30 ms | 0.56 | 1.96 ms | 1.69 | 1.25 ms | 2.64 |
+| 1048576   | 27.93 ms | 21.81 ms | 0.78 | 20.38 ms | 1.07 | 21.66 ms | 1.01 |
+
+**Reading:** the AVX2 `Dit8` takes 0.33 to 0.78 of the scalar `Dit8` time, 0.83 to 1.70 of the time of the
+AVX2 `Dif8` and 0.91 to 2.74 of the time of the AVX2 `Dit4`. From N = 2048 it is slower than both (1.1x to 1.7x
+the `Dif8` time, 1.4x to 2.7x the `Dit4` time, except at 2^20, where all three are within 7%); that the stage is not tiled
+(D15, unlike the `Dif8` stage) may be the reason, which is not tested. Nothing here says what the order is on another CPU.
+One CPU only.
