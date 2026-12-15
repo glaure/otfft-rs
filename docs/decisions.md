@@ -651,3 +651,20 @@ D42: the split of the real FFT in AVX2
 *   **Limit:** still slower than `realfft` at every length for the forward transform, and at the shortest
     lengths and at 2^20 for both; not investigated. The copy of the input into the spectrum buffer
     is a separate pass (the C++ library skips it, its D45, D67). One CPU measured.
+
+
+D43: the DCT-II through the real FFT of the same length
+-------------------------------------------------------
+*   **What:** `RealDct` (`src/dct.rs`) does what the C++ `DCT0` does: reorder (`y[p] = x[2p]`,
+    `y[N-1-p] = x[2p+1]`), real FFT of length N, `X[k] = v[k].re Y[k].re + v[k].im Y[k].im` with
+    `v[k] = exp(i pi k / (2N))` (the table is computed as there: `v[N-p]` from the swapped sine and
+    cosine of `v[p]`); the inverse builds `Z[0] = X[0]`, `Z[k] = v[k] (X[k] - i X[N-k])`, runs the
+    inverse real FFT and undoes the reordering. The scales and names are those of the C++ library
+    (AGENTS.md 5; `fwdn` = `fwd`, `inv0` = `inv`), as `*_alloc` methods like the complex FFT; `process`
+    takes the work buffers (`y`: N reals, `z`: N complex) from the caller. The scale is applied inside
+    the real FFT (D41), so there is no extra pass. `N = 1` is the identity.
+*   **Why:** README step 5; the same algorithm and the same formulas as the C++ library.
+*   **Not done:** speed (no benchmark: no other crate in the dev-dependencies has a DCT; the cost is that
+    of the real FFT of length N, D41, D42, plus two linear passes), a half-length real FFT (the DCT-II
+    needs only `N` real values, and this runs a real FFT of N, as the C++ library), an orthonormal variant,
+    other lengths. No speed is claimed.

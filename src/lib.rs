@@ -25,6 +25,7 @@
 //! assert!((x[3].re - 1.0).abs() < 1e-12);
 //! ```
 
+mod dct;
 mod real;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
@@ -33,6 +34,7 @@ mod sse2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 
+pub use dct::RealDct;
 pub use real::RealFft;
 
 use std::f64::consts::PI;
