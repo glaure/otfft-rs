@@ -1073,3 +1073,25 @@ D62: split of the mixed two-phase transform without a 4 KiB stride; range to 16,
     the fastest split (800 x 2500 took 27.7 ms at 2,000,000 against 30.4 ms for 1250 x 1600); not measured for the split of every length.
 *   **Not done:** padding the rows of `y` instead of avoiding the factor (needs a larger work buffer); a choice of the split by the time of the
     sub-plans.
+
+
+D63: first mixed stage and mixed stages with a constant direction
+-----------------------------------------------------------------
+*   **Decision:** `avx2::mixed_first` and `avx2::mixed_stage` are wrappers that call `mixed_first_dir` and `mixed_stage_dir` with the
+    direction as a const generic (`INV`), so the sign masks and blends of `mul_j`, `dft4` and the twiddle conjugation are constants in the
+    loops. In the first stage the twiddle factors of `p` and `p + 1` are loaded as two 128-bit halves of one vector (`_mm256_set_m128d`) and
+    split into the doubled real and imaginary parts (`movedup`, `permute`), not built from four scalar loads; the loads are pointer reads
+    with a bound that follows from the loop (`(R - 1)(m - 1) step < twiddle.len()`), not bounds-checked indexing. The arithmetic is
+    unchanged, so the AVX2 stage still equals the scalar one bit for bit.
+*   **Why:** a profile of 480 (perf annotate) showed the first stage at 43% of the time with the sign handling of `inverse`
+    (`vpsllq`, `vpbroadcastq`, `vblendvpd`), the four-load twiddle build and about 600 scalar integer instructions around 200
+    vector ones.
+*   **Result (B49):** 480 1.24 to 0.95 µs, 1000 2.80 to 2.41, 3000 10.26 to 9.05, 10080 35.4 to 30.9, 100000 491 to 446, 10^6 11.62 to 10.96 ms
+    (complex); the first stage is 36%, 29% and 24% of the time at 480, 1000 and 10080 (was 43%, 39%, 31%). The mixed stages with `s >= 2`
+    gain from the constant direction too (the 7% of the first change was measured on all stages together, 480: 1.25 to 1.16 µs).
+*   **Tried, not kept:** one 256-bit store for two adjacent outputs `t`, `t + 1` of a `p` (`permute2f128`) for the even radices: within the
+    3% noise (480: 1.03 to 1.06 µs, 100000: 460 to 448 µs).
+*   **Limit:** AVX2 only; the code of the stages is twice as large (two directions); instructions per cycle are about 3.4 at 1000 (perf stat),
+    so the rest of the gap is the number of instructions, not stalls.
+*   **Not done:** a first stage with a table of twiddle vectors in the plan (no index arithmetic); fusing the first two stages (8 x 5 as one
+    pass); radix 8 for the stages with `s >= 2` where the radices are 4 or 2 (fewer passes); SSE2 and NEON stages.

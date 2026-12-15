@@ -877,6 +877,28 @@ macro_rules! stages {
             inverse: bool,
             k: f64,
         ) {
+            // the direction is a constant in the loops: no sign masks or blends in them
+            // SAFETY: the caller has checked the CPU features of this function.
+            unsafe {
+                if inverse {
+                    mixed_stage_dir::<R, SCALE, true>(src, dst, twiddle, n, s, k)
+                } else {
+                    mixed_stage_dir::<R, SCALE, false>(src, dst, twiddle, n, s, k)
+                }
+            }
+        }
+
+        #[allow(clippy::too_many_arguments, dead_code)]
+        #[target_feature(enable = $features)]
+        unsafe fn mixed_stage_dir<const R: usize, const SCALE: bool, const INV: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            k: f64,
+        ) {
+            let inverse = INV;
             assert!(s >= 2 && n.is_multiple_of(R) && twiddle.len().is_multiple_of(n));
             assert!(src.len() >= n * s && dst.len() >= n * s);
             let m = n / R;
@@ -935,11 +957,33 @@ macro_rules! stages {
             inverse: bool,
             k: f64,
         ) {
+            // the direction is a constant in the loop: no sign masks or blends in it
+            // SAFETY: the caller has checked the CPU features of this function.
+            unsafe {
+                if inverse {
+                    mixed_first_dir::<R, SCALE, true>(src, dst, twiddle, n, k)
+                } else {
+                    mixed_first_dir::<R, SCALE, false>(src, dst, twiddle, n, k)
+                }
+            }
+        }
+
+        #[allow(clippy::too_many_arguments, dead_code)]
+        #[target_feature(enable = $features)]
+        unsafe fn mixed_first_dir<const R: usize, const SCALE: bool, const INV: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            k: f64,
+        ) {
+            let inverse = INV;
             assert!(n.is_multiple_of(R) && twiddle.len().is_multiple_of(n));
             assert!(src.len() >= n && dst.len() >= n);
             let m = n / R;
             let step = twiddle.len() / n; // twiddle index of `exp(-2 pi i / n)`
             let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let tp = twiddle.as_ptr();
             let kv = _mm256_set1_pd(k);
             let tw = |t: usize, p: usize| {
                 let w = twiddle[t * p * step];
@@ -964,8 +1008,18 @@ macro_rules! stages {
                     let v = if t == 0 {
                         v
                     } else {
-                        let (w0, w1) = (tw(t, p), tw(t, p + 1));
-                        mul(v, _mm256_set_pd(w1.re, w1.re, w0.re, w0.re), _mm256_set_pd(w1.im, w1.im, w0.im, w0.im))
+                        // the factors of `p` and `p + 1` as one vector: two 128-bit loads (the table is
+                        // indexed, so a bad index panics), then the real and imaginary parts doubled
+                        // SAFETY: `t <= R - 1` and `p + 1 <= m - 1`, so the indices are at most
+                        // `(R - 1) (m - 1) step < R m step = twiddle.len()`; a `Complex` is two `f64`.
+                        let w = unsafe {
+                            let (w0, w1) = (tp.add(t * p * step), tp.add(t * (p + 1) * step));
+                            _mm256_set_m128d(_mm_loadu_pd(w1 as *const f64), _mm_loadu_pd(w0 as *const f64))
+                        };
+                        let wi = _mm256_permute_pd::<0b1111>(w);
+                        // the conjugate for the inverse: the imaginary parts negated
+                        let wi = if INV { _mm256_xor_pd(wi, _mm256_set1_pd(-0.0)) } else { wi };
+                        mul(v, _mm256_movedup_pd(w), wi)
                     };
                     let v = if SCALE { _mm256_mul_pd(v, kv) } else { v };
                     // SAFETY: `R * p + t` and `R * (p + 1) + t` are below `n`; a `Complex` is two `f64`.
