@@ -17,10 +17,10 @@ Rules
     against RustFFT. The results are in `docs/benchmarks.md` (D7).
 *   **BLD-8** `[done]` The cargo feature `fftw` (off by default) links the system `libfftw3` for
     `cargo bench --features fftw --bench vs_fftw`, which compares `otfft-rs`, RustFFT and FFTW
-    (`FFTW_MEASURE` and `FFTW_ESTIMATE`) on power-of-two lengths 2^4 to 2^22 with the method of the
-    C++ benchmark, and for `cargo test --features fftw`. The library does not use FFTW; without
+    (`FFTW_MEASURE` and `FFTW_ESTIMATE`) on power-of-two lengths 2^4 to 2^22 as the "fresh" mode of
+    the C++ benchmark does (D22), and for `cargo test --features fftw`. The library does not use FFTW; without
     the feature nothing links it and CI does not need it (D11). (`the_binding_computes_the_direct_sum`,
-    `otfft_rs_equals_fftw` in `tests/fftw.rs`)
+    `otfft_rs_equals_fftw`, `copy_input_fills_the_input_like_set_input` in `tests/fftw.rs`)
 
 Decided
 -------

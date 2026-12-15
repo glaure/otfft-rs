@@ -56,3 +56,18 @@ fn otfft_rs_equals_fftw() {
         assert!(diff.sqrt() <= 1e-12 * norm.sqrt().max(1.0), "n={n}: {diff} vs {norm}");
     }
 }
+
+/// The block copy that the benchmark uses before each run gives the same input as `set_input`.
+#[test]
+fn copy_input_fills_the_input_like_set_input() {
+    let n = 64;
+    let data: Vec<(f64, f64)> = (0..n).map(|i| (i as f64, -(i as f64) / 3.0)).collect();
+    let pairs: Vec<[f64; 2]> = data.iter().map(|&(re, im)| [re, im]).collect();
+    let mut set = FftwPlan::new(n, Planning::Estimate);
+    set.set_input(data.iter().copied());
+    set.execute();
+    let mut copied = FftwPlan::new(n, Planning::Estimate);
+    copied.copy_input(&pairs);
+    copied.execute();
+    assert!(set.output().eq(copied.output()));
+}

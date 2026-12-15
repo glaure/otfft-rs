@@ -479,3 +479,52 @@ The last two columns are unscaled time after / before.
 known). The gain is small where memory or the earlier stages dominate. A first version with the
 scalar stages inlined was 6% to 33% slower than before at N = 16 and 32, also unscaled; see D21.
 `Dif16` and the `Dit` classes were not measured. One CPU only.
+
+
+B15: against the C++ library and RustFFT on the same machine
+-----------------------------------------------------------
+*   **Machine:** Ryzen 9 3900X, Linux, governor `schedutil`, one thread, load average about 1,
+    2026-12-15.
+*   **Code:** `otfft-rs` after D21 (rustc 1.100.0); DEWETRON/otfft `master` 2aebea7 (g++ 15.2.0,
+    Release, OTFFT's own choice of backend and algorithm, which is `OTFFT` in its output); FFTW
+    3.3.10 (Debian package), both programs the same library; RustFFT 6.4.1.
+*   **Commands:** `cargo bench --features fftw --bench vs_fftw -- --noplot`, and in a build of the
+    C++ tree with `-DOTFFT_BUILD_BENCHMARKS=ON`, `OMP_NUM_THREADS=1 otfft_bench --kinds complex
+    --sizes pow2all --threads 1 --min-n 16 --max-n 4194304 --input fresh,resident`.
+*   **What is timed:** both in "fresh" mode (D22): the input is copied into the buffer that the
+    transform reads, then one forward unnormalised transform; the time includes the copy.
+    criterion (10 samples of 3 s) here, 11 batches of 2 ms in C++; C++ buffers are aligned to 64
+    bytes, ours come from `Vec`.
+*   **Check of the two harnesses:** FFTW (`FFTW_MEASURE`) takes 0.89 to 1.06 of the time here
+    that it takes in the C++ program (2^22 from a second run without the planning limit, which
+    the first run still had).
+*   **Columns:** "best" is the faster of `Dif4` and `Dif8` (AVX2) at that length. `ComplexFft::new`
+    picks `Dif8`, so its ratio to C++ is the `Dif8` column divided by the C++ one.
+
+| N        | C++ OTFFT | Dif4      | Dif8      | best / C++ | RustFFT   | best / RustFFT | FFTW (C++ program) |
+|---------:|----------:|----------:|----------:|-----------:|----------:|---------------:|-------------------:|
+| 16       | 15.2 ns   | 30.0 ns   | 60.3 ns   | 1.97 | 16.4 ns   | 1.83 | 21.1 ns   |
+| 32       | 34.8 ns   | 76.1 ns   | 77.7 ns   | 2.19 | 35.4 ns   | 2.15 | 41.2 ns   |
+| 64       | 63.0 ns   | 110.4 ns  | 173.7 ns  | 1.75 | 80.1 ns   | 1.38 | 71.4 ns   |
+| 128      | 139.7 ns  | 264.9 ns  | 363.5 ns  | 1.90 | 145.1 ns  | 1.83 | 153.0 ns  |
+| 256      | 325.2 ns  | 448.5 ns  | 626.3 ns  | 1.38 | 330.8 ns  | 1.36 | 306.8 ns  |
+| 512      | 697.2 ns  | 1.20 µs   | 1.52 µs   | 1.72 | 837.7 ns  | 1.43 | 750.4 ns  |
+| 1024     | 1.65 µs   | 2.49 µs   | 3.36 µs   | 1.50 | 1.98 µs   | 1.26 | 1.70 µs   |
+| 2048     | 4.01 µs   | 5.77 µs   | 7.19 µs   | 1.44 | 4.63 µs   | 1.25 | 4.02 µs   |
+| 4096     | 9.55 µs   | 10.92 µs  | 17.87 µs  | 1.14 | 10.86 µs  | 1.01 | 10.09 µs  |
+| 8192     | 19.42 µs  | 28.23 µs  | 41.22 µs  | 1.45 | 22.33 µs  | 1.26 | 21.39 µs  |
+| 16384    | 42.03 µs  | 59.14 µs  | 87.04 µs  | 1.41 | 50.46 µs  | 1.17 | 58.38 µs  |
+| 32768    | 88.94 µs  | 129.13 µs | 210.57 µs | 1.45 | 113.95 µs | 1.13 | 124.48 µs |
+| 65536    | 210.62 µs | 236.99 µs | 429.77 µs | 1.13 | 258.24 µs | 0.92 | 265.13 µs |
+| 131072   | 522.85 µs | 586.73 µs | 849.53 µs | 1.12 | 565.51 µs | 1.04 | 602.08 µs |
+| 262144   | 1.60 ms   | 1.34 ms   | 2.34 ms   | 0.84 | 1.47 ms   | 0.91 | 1.54 ms   |
+| 524288   | 5.14 ms   | 6.73 ms   | 8.31 ms   | 1.31 | 4.20 ms   | 1.60 | 6.36 ms   |
+| 1048576  | 11.06 ms  | 22.07 ms  | 22.50 ms  | 2.00 | 9.90 ms   | 2.23 | 13.91 ms  |
+| 2097152  | 23.41 ms  | 53.20 ms  | 47.55 ms  | 2.03 | 22.08 ms  | 2.15 | 27.98 ms  |
+| 4194304  | 50.96 ms  | 106.69 ms | 100.66 ms | 1.98 | 53.57 ms  | 1.88 | 60.40 ms  |
+
+**Reading:** the better of the two classes takes 0.84x to 2.19x the C++ time: 1.1x to 1.5x for
+most lengths from 1024 to 2^19, about 2x at the shortest lengths and from 2^20. The default,
+`Dif8`, takes 1.5x to 4.0x the C++ time and 1.5x to 3.7x the RustFFT time. `Dif4` is faster than
+`Dif8` at every length up to 2^19, about equal at 2^20 and slower at 2^21 and 2^22. Resident
+input was not compared. One run per program, one CPU.

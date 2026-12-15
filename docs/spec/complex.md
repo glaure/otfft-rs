@@ -48,12 +48,14 @@ Rules
 *   **CFFT-10** `[built]` No allocation in `process`, and no `unsafe` code except in `src/avx2.rs`
     (CFFT-13).
 *   **CFFT-12** `[done]` The algorithm class is chosen with `ComplexFft::with_kernel(n, Kernel)`;
-    `kernel()` returns it. `ComplexFft::new(n)` uses `Kernel::default_for(n)` (`Dif8`). Every
+    `kernel()` returns it. `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 up
+    to 2^19, `Dif8` otherwise. Every
     class (`Kernel::ALL`: `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8`, `Dit16`) gives the result of CFFT-2 and CFFT-3 in every bin, for lengths 1 to
     2^11, and in a spread of bins up to 2^15; a length that is not a power of two is refused for
     every class. (`every_kernel_matches_the_direct_sum`,
     `large_lengths_of_every_log2_remainder_match_the_direct_sum`,
-    `new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths`)
+    `new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths`,
+    `the_default_class_depends_on_the_instruction_set_and_the_length`)
 *   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar` or `Isa::Avx2`.
     `with_kernel_isa(n, kernel, isa)` picks it and returns `Error::IsaUnavailable(isa)` if the CPU
     lacks it; `new` and `with_kernel` use `Isa::detect()` (the best one of this CPU); `isa()`
@@ -63,9 +65,10 @@ Rules
     classes run their scalar stages. The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`)
-*   **CFFT-11** `[gap]` Speed: scalar radix 8 in tiles, finished by one radix-4 or radix-2 stage
-    (D9), 2.3x to 5.5x slower than RustFFT (`docs/benchmarks.md`, B3). That is the default class. Right: at least as fast as the C++ library at the
-    same length (planned steps 3 and 4 in the README). Not compared with the C++ library yet.
+*   **CFFT-11** `[gap]` Speed: right is at least as fast as the C++ library at the same length. With
+    the default class (AVX2) a forward transform takes 0.84x to 2.19x the time of the C++ library
+    (2.0x at 2^20 and above) and 0.91x to 2.27x that of RustFFT (`docs/benchmarks.md`, B15; one
+    CPU, lengths 16 and up).
 
 In the C++ library
 ------------------

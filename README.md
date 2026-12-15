@@ -10,8 +10,9 @@ The C++ fork and its measurements are the reference: <https://github.com/DEWETRO
 ## Status
 
 A scalar Stockham FFT for power-of-two lengths (classes `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8` and `Dit16`, step 3 in progress), with the names
-and scales of the C++ library (`fwd` divides by N, `inv` does not). It is the correctness baseline,
-not yet fast: 2.3x to 5.5x slower than RustFFT (`cargo bench`, `docs/benchmarks.md` B3).
+and scales of the C++ library (`fwd` divides by N, `inv` does not). It is not yet as fast as the
+C++ library: on a Ryzen 9 3900X it takes 0.8x to 2.2x its time, about 2x at the shortest lengths
+and from N = 2^20 (`docs/benchmarks.md`, B15).
 
 ```rust
 use otfft_rs::{Complex, ComplexFft};
@@ -54,8 +55,8 @@ inputs.
       C++ kernels do. The result stays equal to the scalar one bit for bit.
    2. Done: scaling inside the last stage instead of a separate pass (C++ `scalepz2` in its end
       stages).
-   3. Compare with the C++ library on the same machine: `cargo bench --features fftw --bench vs_fftw`
-      follows the method of the C++ benchmark. So far the two were only timed with different programs.
+   3. Done: compared with the C++ library on the same machine (D22, B15). The gap is largest at
+      the shortest lengths and from N = 2^20, where the C++ library uses `TwoPhase`.
    4. Decide on FMA (C++ D21). It gives up the equality with the scalar result bit for bit (D17).
    5. The `Dit` classes in AVX2, then SSE2; later NEON.
 
