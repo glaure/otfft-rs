@@ -521,3 +521,15 @@ D34: NEON as an instruction set, `Dif4` first
     which runs `every_isa_matches_the_direct_sum_and_the_scalar_bits` with `Isa::Neon`. No speed is
     claimed (AGENTS.md 9); `detect()` stays on `Scalar` for AArch64 until someone measures.
 *   **Limit:** the other classes are open. No measurement.
+
+
+D35: the NEON stage of Dif8
+---------------------------
+*   **What:** `neon::radix8_stage`, the scalar stage with one `Complex` per vector, as the SSE2 stage
+    (D29): the same tiles of 8 butterflies (D8), the same operations in the same order (separate
+    multiply and add, D34). `Kernel::has_neon` is true for `Dif8`; its other stages are those of
+    `Dif4` (D34) and the scalar radix-2 stage.
+*   **Why:** README step 6, one kernel per commit.
+*   **Not measured, not run here:** as D34. Checked with `cargo clippy --lib` for two AArch64
+    targets; run by the `macos-latest` CI job. No speed is claimed.
+*   **Limit:** the other classes are open. No measurement.
