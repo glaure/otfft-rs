@@ -26,6 +26,7 @@
 //! ```
 
 mod dct;
+mod mixed;
 mod real;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
@@ -97,7 +98,8 @@ impl Mul for Complex {
 /// Why a plan or a transform call was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The length is 0 or not a power of two (other lengths come with the mixed radix and Bluestein steps).
+    /// The length is 0, or has a prime factor above 7 (those lengths come with the Bluestein step), or
+    /// is not a power of two where only powers of two work (`with_kernel`, the real FFT, the DCT).
     UnsupportedLength(usize),
     /// A buffer does not have the length of the plan.
     WrongBufferLength { expected: usize, got: usize },
@@ -108,7 +110,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::UnsupportedLength(n) => write!(f, "length {n} is not a power of two"),
+            Error::UnsupportedLength(n) => write!(f, "length {n} is not supported"),
             Error::WrongBufferLength { expected, got } => {
                 write!(f, "buffer has {got} elements, the plan is for {expected}")
             }
@@ -344,16 +346,35 @@ pub struct ComplexFft {
     isa: Isa,
     /// `exp(-2 pi i k / n)` for `k` in `0..n` (a stage reads up to index `(radix - 1) n / radix`)
     twiddle: Vec<Complex>,
+    /// The radices of a mixed-radix plan (D44), largest first; empty for a power of two, where
+    /// `kernel` and `isa` choose the stages.
+    radices: Vec<usize>,
+    /// For each radix of `radices`, its roots of unity `exp(-2 pi i k / r)`.
+    roots: Vec<Vec<Complex>>,
 }
 
 impl ComplexFft {
-    /// Plan for length `n` (a power of two, at least 1) with the default class for that length.
+    /// Plan for length `n`: a power of two gets the default class for that length; another length
+    /// made of the prime factors 2, 3, 5 and 7 gets the mixed-radix stages (D44, scalar code, so its
+    /// `isa()` is `Scalar` and its `kernel()` is `None`); any other length is refused.
     pub fn new(n: usize) -> Result<Self, Error> {
+        if n != 0 && !n.is_power_of_two() {
+            return Self::mixed(n);
+        }
         let isa = Isa::detect();
         Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)
     }
 
-    /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU.
+    /// Plan with mixed-radix stages for a length that is not a power of two (D44).
+    fn mixed(n: usize) -> Result<Self, Error> {
+        let radices = mixed::radices(n).ok_or(Error::UnsupportedLength(n))?;
+        let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
+        let roots = radices.iter().map(|&r| mixed::roots(r)).collect();
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots })
+    }
+
+    /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
+    /// (a power of two only).
     pub fn with_kernel(n: usize, kernel: Kernel) -> Result<Self, Error> {
         Self::with_kernel_isa(n, kernel, Isa::detect())
     }
@@ -368,12 +389,12 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new() })
     }
 
-    /// The algorithm class of this plan.
-    pub fn kernel(&self) -> Kernel {
-        self.kernel
+    /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
+    pub fn kernel(&self) -> Option<Kernel> {
+        self.radices.is_empty().then_some(self.kernel)
     }
 
     /// The instruction set of this plan.
@@ -426,6 +447,9 @@ impl ComplexFft {
     fn stockham(&self, x: &mut [Complex], y: &mut [Complex], dir: Direction, factor: Option<f64>) {
         let total = self.n;
         let inverse = dir == Direction::Inverse;
+        if !self.radices.is_empty() {
+            return self.stockham_mixed(x, y, inverse, factor);
+        }
         if self.kernel == Kernel::Dit4 {
             return self.stockham_dit4(x, y, inverse, factor);
         }
@@ -461,6 +485,28 @@ impl ComplexFft {
                 scaled!(factor, self.radix2(src, dst, s));
                 n = 1;
             }
+            in_x = !in_x;
+        }
+        if !in_x {
+            x.copy_from_slice(y);
+        }
+    }
+
+    /// Stockham autosort, decimation in frequency, with the mixed radices of the plan (D44).
+    fn stockham_mixed(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
+        let (mut n, mut s) = (self.n, 1);
+        let mut in_x = true;
+        let last = self.radices.len() - 1;
+        for (i, &r) in self.radices.iter().enumerate() {
+            let (src, dst): (&[Complex], &mut [Complex]) =
+                if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+            let roots = &self.roots[i];
+            match factor.filter(|_| i == last) {
+                Some(k) => mixed::stage::<true>(src, dst, &self.twiddle, roots, n, s, r, inverse, k),
+                None => mixed::stage::<false>(src, dst, &self.twiddle, roots, n, s, r, inverse, 1.0),
+            }
+            n /= r;
+            s *= r;
             in_x = !in_x;
         }
         if !in_x {

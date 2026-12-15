@@ -121,7 +121,7 @@ fn one_scratch_buffer_serves_many_calls() {
 #[test]
 fn refuses_lengths_and_buffers_it_cannot_handle() {
     assert_eq!(ComplexFft::new(0).unwrap_err(), Error::UnsupportedLength(0));
-    assert_eq!(ComplexFft::new(12).unwrap_err(), Error::UnsupportedLength(12));
+    assert_eq!(ComplexFft::new(11).unwrap_err(), Error::UnsupportedLength(11));
     let fft = ComplexFft::new(8).unwrap();
     let mut short = vec![Complex::default(); 4];
     let mut scratch = vec![Complex::default(); 8];
@@ -228,7 +228,7 @@ fn every_kernel_matches_the_direct_sum() {
             let input = signal(n);
             for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
                 let fft = ComplexFft::with_kernel(n, kernel).unwrap();
-                assert_eq!(fft.kernel(), kernel);
+                assert_eq!(fft.kernel(), Some(kernel));
                 let mut x = input.clone();
                 let mut scratch = vec![Complex::default(); fft.scratch_len()];
                 fft.process(&mut x, &mut scratch, dir, Scale::None).unwrap();
@@ -248,7 +248,7 @@ fn every_kernel_matches_the_direct_sum() {
 fn new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths() {
     for log_n in 0..=12 {
         let n = 1usize << log_n;
-        assert_eq!(ComplexFft::new(n).unwrap().kernel(), Kernel::default_for(n));
+        assert_eq!(ComplexFft::new(n).unwrap().kernel(), Some(Kernel::default_for(n)));
     }
     for &kernel in Kernel::ALL {
         for n in [0, 3, 12, 1000] {
@@ -360,7 +360,7 @@ fn the_default_class_depends_on_the_instruction_set_and_the_length() {
     for log_n in 0..=12 {
         let n = 1usize << log_n;
         let plan = ComplexFft::new(n).unwrap();
-        assert_eq!(plan.kernel(), Kernel::default_for_isa(n, plan.isa()));
+        assert_eq!(plan.kernel(), Some(Kernel::default_for_isa(n, plan.isa())));
         assert_eq!(plan.isa(), Isa::detect());
     }
 }

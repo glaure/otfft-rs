@@ -668,3 +668,28 @@ D43: the DCT-II through the real FFT of the same length
     of the real FFT of length N, D41, D42, plus two linear passes), a half-length real FFT (the DCT-II
     needs only `N` real values, and this runs a real FFT of N, as the C++ library), an orthonormal variant,
     other lengths. No speed is claimed.
+
+
+D44: mixed radix with one generic scalar stage
+----------------------------------------------
+*   **What:** `ComplexFft::new(n)` accepts a length that is not a power of two and has only the prime
+    factors 2, 3, 5 and 7. The plan holds the radices (largest first: 7, 5, 3, then 4, and a 2 if
+    one factor 2 is left) and their roots of unity. One generic stage (`src/mixed.rs`) does the
+    Stockham decimation-in-frequency step for any radix `r`: the `r` inputs `N/r` apart in the
+    stride layout, the `r`-point DFT as `r^2` multiplications with the `r`-th roots, and the
+    twiddle factor `exp(-+2 pi i p t / n)` from the plan's table (index `t p N / n`, as the power-of-two
+    stages). The scale goes into the last stage (D21). Index arithmetic is `usize`, so the overflow of C++
+    issue #16 cannot happen.
+*   **API:** `kernel()` returns `Option<Kernel>` (it was `Kernel`): a mixed-radix plan has no class.
+    `isa()` of such a plan is `Scalar`, because the stages are scalar. `with_kernel` and
+    `with_kernel_isa` still take powers of two only; `RealFft` and `RealDct` too. `Error::UnsupportedLength`
+    now means "not supported" (a prime factor above 7, or 0, or a non-power-of-two where only those work).
+    The break of `kernel()` is internal to this private crate (AGENTS.md 5 concerns the names and scales
+    of the C++ API, which are kept).
+*   **Why:** README step 6; the C++ library runs any length with a mixed-radix algorithm (CFFT-5).
+    One generic stage first (correctness for every combination, one place to check), the
+    specialised butterflies and SIMD stages after it, one per commit as for the power of two.
+*   **Not done:** radix-specific butterflies (3, 5, 7, 4, 2), SIMD stages, Bluestein for other prime
+    factors (and the choice at which prime factor it beats the direct stage, C++ D13), a smooth
+    padded length for it (C++ D42), the real FFT and the DCT for these lengths, tuning of the
+    order of the radices. No speed is claimed and none was measured.
