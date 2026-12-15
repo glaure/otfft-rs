@@ -57,7 +57,9 @@ inputs.
       stages).
    3. Done: compared with the C++ library on the same machine (D22, B15). The gap is largest at
       the shortest lengths and from N = 2^20, where the C++ library uses `TwoPhase`.
-   4. Decide on FMA (C++ D21). It gives up the equality with the scalar result bit for bit (D17).
+   4. Done: FMA is its own instruction set, `Isa::Avx2Fma` (D24, B16), so `Isa::Avx2` keeps the
+      scalar result bit for bit. On the Ryzen 3900X it is 0% to 9% faster, mostly within noise; `detect()` does
+      not choose it.
    5. The `Dit` classes in AVX2, then SSE2; later NEON.
 
    Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),

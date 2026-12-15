@@ -110,20 +110,24 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The instruction set of the stages. `Scalar` is plain Rust and always available; `Avx2` needs the
-/// CPU feature, found at run time (D17). Both give the same result bit for bit; kernels without
-/// an AVX2 form (`Kernel::has_avx2`) run their scalar stages under either.
+/// The instruction set of the stages. `Scalar` is plain Rust and always available; `Avx2` needs
+/// the CPU feature AVX2, found at run time (D17), and gives the same result as `Scalar` bit for
+/// bit. `Avx2Fma` needs AVX2 and FMA and uses a fused multiply-add in the complex multiplication
+/// (D24): its result differs from the others in the last bits, by rounding. Kernels without an
+/// AVX2 form (`Kernel::has_avx2`) run their scalar stages under any of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Isa {
     Scalar,
     Avx2,
+    Avx2Fma,
 }
 
 impl Isa {
     /// Every instruction set, scalar first.
-    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Avx2];
+    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Avx2, Isa::Avx2Fma];
 
-    /// The best instruction set of this CPU.
+    /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit, so
+    /// `Avx2` or `Scalar`. `Avx2Fma` is chosen only by asking for it (D24).
     pub fn detect() -> Isa {
         if Isa::Avx2.is_available() { Isa::Avx2 } else { Isa::Scalar }
     }
@@ -134,8 +138,12 @@ impl Isa {
             Isa::Scalar => true,
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => std::arch::is_x86_feature_detected!("avx2"),
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2Fma => {
+                std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+            }
             #[cfg(not(target_arch = "x86_64"))]
-            Isa::Avx2 => false,
+            Isa::Avx2 | Isa::Avx2Fma => false,
         }
     }
 }
@@ -198,7 +206,7 @@ impl Kernel {
     /// (D23): `Dif4` with AVX2 up to 2^19, where it was the faster one (B15), and `Dif8` for
     /// scalar stages (B6) and for the longer lengths.
     pub fn default_for_isa(n: usize, isa: Isa) -> Kernel {
-        if isa == Isa::Avx2 && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
+        if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
     }
 
     /// Whether the class has stages in AVX2 form: the `Dif` classes, whose radix-4, radix-8 and
@@ -230,6 +238,24 @@ macro_rules! scaled {
         match $factor {
             Some(k) => $plan.$stage::<true>($($arg,)* k),
             None => $plan.$stage::<false>($($arg,)* 1.0),
+        }
+    };
+}
+
+/// Calls the AVX2 form of a stage in the module of the plan's instruction set (`avx2::plain` for
+/// `Isa::Avx2`, `avx2::fused` for `Isa::Avx2Fma`) and returns, when `$cond` holds and the plan has
+/// one of them; otherwise it does nothing.
+#[cfg(target_arch = "x86_64")]
+macro_rules! avx2_stage {
+    ($plan:ident, $cond:expr, $f:ident $(::<$g:ident>)? ($($arg:expr),*)) => {
+        if $cond {
+            // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if `with_kernel_isa` found the
+            // CPU features of that instruction set.
+            match $plan.isa {
+                Isa::Avx2 => return unsafe { avx2::plain::$f$(::<$g>)?($($arg),*) },
+                Isa::Avx2Fma => return unsafe { avx2::fused::$f$(::<$g>)?($($arg),*) },
+                Isa::Scalar => {}
+            }
         }
     };
 }
@@ -734,49 +760,35 @@ impl ComplexFft {
         }
     }
 
-    /// `radix4_stage` in the instruction set of the plan, when it has a form for this stride.
+    /// `radix4_stage` in the instruction set of the plan: the first stage (`s = 1`) and the later
+    /// ones have their own AVX2 forms.
     fn radix4_stage_isa(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool) {
         #[cfg(target_arch = "x86_64")]
-        if self.isa == Isa::Avx2 {
-            // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe {
-                if s == 1 {
-                    avx2::radix4_first(src, dst, &self.twiddle, inverse)
-                } else {
-                    avx2::radix4_stage(src, dst, &self.twiddle, n, s, inverse)
-                }
-            };
+        {
+            avx2_stage!(self, s == 1, radix4_first(src, dst, &self.twiddle, inverse));
+            avx2_stage!(self, s > 1, radix4_stage(src, dst, &self.twiddle, n, s, inverse));
         }
         self.radix4_stage(src, dst, n, s, inverse);
     }
 
-    /// `radix8_stage` in the instruction set of the plan, when it has a form for this stride.
+    /// `radix8_stage` in the instruction set of the plan, when it has a form for this length.
     fn radix8_stage_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
-        if self.isa == Isa::Avx2 && self.n >= 16 {
-            // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k) };
-        }
+        avx2_stage!(self, self.n >= 16, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         self.radix8_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 
     /// `radix16_stage` in the instruction set of the plan, when it has a form for this stride.
     fn radix16_stage_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
-        if self.isa == Isa::Avx2 && s >= 2 {
-            // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k) };
-        }
+        avx2_stage!(self, s >= 2, radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         self.radix16_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 
     /// `radix4_last` in the instruction set of the plan.
     fn radix4_last_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
-        if self.isa == Isa::Avx2 && s >= 2 {
-            // SAFETY: a plan has `Isa::Avx2` only if `with_kernel_isa` found the CPU feature.
-            return unsafe { avx2::radix4_last::<SCALE>(src, dst, s, inverse, k) };
-        }
+        avx2_stage!(self, s >= 2, radix4_last::<SCALE>(src, dst, s, inverse, k));
         self.radix4_last::<SCALE>(src, dst, s, inverse, k);
     }
 
