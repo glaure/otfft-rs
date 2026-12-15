@@ -1140,3 +1140,52 @@ B34: the real FFT at 2^21 to 2^23 with the one-thread two-phase transform inside
     complex transform (B32: 0.75 to 0.85). It is still 1.7x to 2.1x the time of `realfft` at these lengths, so the
     gap of B28 at 2^20 (1.9x, 2.1x) is not a cache effect of the complex transform alone: the split (two passes over the
     whole spectrum, one thread) and the copy of the input are the candidates, as in B28.
+
+
+B35: lengths that are not a power of two, against RustFFT
+---------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0; `rustfft` 6.4.1); load average 0.3 when it
+    started. One pass, 1 s of measurement per entry, noise of 5% (B3, B4).
+*   **Command:** `cargo bench --bench other_lengths -- --noplot`, median of criterion's estimate. In place, forward,
+    no scaling, caller-owned scratch (`scratch_len()` for `otfft-rs`; Bluestein needs twice the padded length).
+    `otfft-rs` is `ComplexFft::new(n)`: mixed radix (D44, scalar generic stages, `Isa::Scalar`) for the first table,
+    Bluestein (D45, power-of-two padding with the AVX2 transform inside) for the second. RustFFT plans each length
+    itself (its planner picks butterflies, mixed radix, Rader or Bluestein).
+
+Mixed radix (prime factors 2, 3, 5, 7 only):
+
+| N | otfft-rs | rustfft | otfft-rs / rustfft |
+|---:|---:|---:|---:|
+| 12 | 176 ns | 16 ns | 10.99 |
+| 60 | 1.4 µs | 89 ns | 15.25 |
+| 360 | 10.4 µs | 724 ns | 14.43 |
+| 1000 | 41.0 µs | 2.7 µs | 15.27 |
+| 5040 | 240.9 µs | 15.5 µs | 15.55 |
+| 10080 | 512.6 µs | 33.8 µs | 15.15 |
+| 59049 | 2.6 ms | 271.3 µs | 9.72 |
+| 100000 | 6.6 ms | 475.4 µs | 13.85 |
+| 1000000 | 85.1 ms | 10.4 ms | 8.23 |
+
+Bluestein (a prime factor above 7):
+
+| N | otfft-rs | rustfft | otfft-rs / rustfft |
+|---:|---:|---:|---:|
+| 11 | 222 ns | 15 ns | 15.06 |
+| 13 | 224 ns | 29 ns | 7.86 |
+| 22 | 358 ns | 45 ns | 8.02 |
+| 101 | 1.3 µs | 826 ns | 1.52 |
+| 1009 | 13.7 µs | 7.7 µs | 1.77 |
+| 4001 | 60.0 µs | 36.0 µs | 1.67 |
+| 10007 | 273.8 µs | 159.4 µs | 1.72 |
+| 46189 | 1.3 ms | 745.4 µs | 1.73 |
+| 100003 | 2.9 ms | 2.4 ms | 1.22 |
+| 1000003 | 83.4 ms | 54.8 ms | 1.52 |
+
+*   **Reading:** mixed radix takes 8x to 16x the time of RustFFT at every length measured (11x at 12, 14x to 16x at 60 to 10,080,
+    8x at 10^6). The stages are generic and scalar, `r^2` multiplications per butterfly (D44), so this is expected; no
+    SIMD and no radix-specific butterfly. Bluestein takes 1.2x to 1.8x the time of RustFFT from N = 101 up, and 8x to 15x
+    for the shortest primes 11 and 13 and for 22, where the padded length (32 or 64) and three transforms of it
+    cost far more than a direct small-prime butterfly. The prime 1,000,003 takes 83 ms against 55 ms.
+*   **Not measured:** other CPUs; the break-even between Bluestein and a direct radix for a prime factor of 11 to 100 (D13,
+    D45: no direct radix exists here); the padding to a smooth length instead of a power of two (the padded length of
+    11 is 32, of 100,003 is 262,144); forward only.
