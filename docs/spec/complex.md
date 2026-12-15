@@ -53,13 +53,16 @@ Rules
     `large_threaded_transform_matches_the_direct_sum_and_round_trips`,
     `with_threads_chooses_where_two_phase_pays`, `a_plan_that_cannot_be_two_phase_stays_plain`,
     `a_threaded_plan_can_be_shared_between_threads` in `tests/threads.rs`)
-*   **CFFT-17** `[done]` A plan from `ComplexFft::new` for the length 2, 4, 8 or 16 runs a straight-line
+*   **CFFT-17** `[done]` A plan from `ComplexFft::new` for the length 2, 4, 8 or 16 (32 too with AVX2, see below) runs a straight-line
     transform (D49) in place of the stages: the same DFT, in both directions and all three scales, in every
     bin (error below `1e-12 * N`), equal to the stages of every class up to rounding, with the scratch
     buffer left unused but still of length `len()` and still checked. A plan from `with_kernel` or
     `with_kernel_isa` runs the stages, as before. Speed (B33): 5.3 ns (2), 6.0 ns (4), 12.4 ns (8) and
     24.5 ns (16) against 19.3, 22.5, 28.0 and 32.4 ns for the stages, and 2.8, 5.9, 9.7 and 13.9 ns for RustFFT.
-    (`lengths_2_to_16_match_the_direct_sum_in_both_directions_and_all_scales`,
+    With AVX2 (`Isa::detect`), 16 and 32 run a register transform instead (D58, `avx2::small_dft`; the same DFT, rounding
+    differs from the stages in the last bits): 13.7 ns and 30.6 ns against 23.5 ns and 92 ns before (B43; C++ 14.2 and 29.2 ns,
+    RustFFT 13.8 and 27.1 ns, same machine).
+    (`lengths_2_to_32_match_the_direct_sum_in_both_directions_and_all_scales`,
     `they_agree_with_the_stages_of_every_class`, `the_round_trip_and_the_scratch_buffer_are_unchanged` in
     `tests/small.rs`)
 *   **CFFT-18** `[done]` `ComplexFft::new(n)` makes the plan of `with_threads(1)` (CFFT-16): for a power of two from

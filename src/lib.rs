@@ -361,6 +361,9 @@ pub struct ComplexFft {
     /// Whether `process` runs the straight-line transform of `small` (D49): a plan from `new` for
     /// the lengths 2, 4, 8 and 16.
     straight: bool,
+    /// Whether `process` runs the register transform `small_dft` of `avx2` (a plan from `new`,
+    /// lengths 16 and 32, with AVX2).
+    small_simd: bool,
 }
 
 impl ComplexFft {
@@ -375,7 +378,8 @@ impl ComplexFft {
         }
         let isa = Isa::detect();
         let mut plan = Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)?;
-        plan.straight = small::has(n);
+        plan.small_simd = cfg!(target_arch = "x86_64") && matches!(plan.isa, Isa::Avx2 | Isa::Avx2Fma) && matches!(n, 16 | 32);
+        plan.straight = small::has(n) && !plan.small_simd;
         // the lengths where the two-phase transform on one thread is faster (D50, B32)
         Ok(plan.with_threads(1))
     }
@@ -395,12 +399,13 @@ impl ComplexFft {
                 bluestein: Some(Box::new(bluestein)),
                 threaded: None,
                 straight: false,
+                small_simd: false,
             });
         };
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
         // only AVX2 has mixed-radix stages besides the scalar ones (D54)
         let isa = if Isa::detect() == Isa::Avx2 { Isa::Avx2 } else { Isa::Scalar };
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, straight: false })
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, straight: false, small_simd: false })
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -419,7 +424,7 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, straight: false })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, straight: false, small_simd: false })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
@@ -538,7 +543,7 @@ impl ComplexFft {
             Scale::Unitary => Some(1.0 / (self.n as f64).sqrt()),
         };
         let inverse = dir == Direction::Inverse;
-        if self.bluestein.is_some() || self.straight || self.n < 4 {
+        if self.bluestein.is_some() || self.straight || self.small_simd || self.n < 4 {
             x.copy_from_slice(src);
             self.stockham(x, y, dir, factor);
         } else if let Some(t) = &self.threaded {
@@ -568,6 +573,10 @@ impl ComplexFft {
         }
         if self.straight {
             return small::run(x, inverse, factor);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.small_simd {
+            return self.small_simd(x, inverse, factor);
         }
         if !self.radices.is_empty() {
             return self.stockham_mixed(x, y, inverse, factor, None);
@@ -624,6 +633,29 @@ impl ComplexFft {
         }
         if !in_x {
             x.copy_from_slice(y);
+        }
+    }
+
+    /// The register transform of `avx2::small_dft` for the lengths 16 and 32 (D58).
+    #[cfg(target_arch = "x86_64")]
+    fn small_simd(&self, x: &mut [Complex], inverse: bool, factor: Option<f64>) {
+        macro_rules! go {
+            ($m:ident) => {
+                // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if the CPU has the features.
+                unsafe {
+                    match (self.n, factor) {
+                        (16, None) => avx2::$m::small_dft::<16, 4, 2, false>(x, &self.twiddle, inverse, 1.0),
+                        (16, Some(k)) => avx2::$m::small_dft::<16, 4, 2, true>(x, &self.twiddle, inverse, k),
+                        (32, None) => avx2::$m::small_dft::<32, 8, 4, false>(x, &self.twiddle, inverse, 1.0),
+                        (32, Some(k)) => avx2::$m::small_dft::<32, 8, 4, true>(x, &self.twiddle, inverse, k),
+                        _ => unreachable!("small_simd is set for 16 and 32 only"),
+                    }
+                }
+            };
+        }
+        match self.isa {
+            Isa::Avx2 => go!(plain),
+            _ => go!(fused),
         }
     }
 
@@ -1248,7 +1280,7 @@ mod tests {
                 }
             }
         }
-        for n in [3usize, 12, 60, 105, 360, 17, 101, 4, 8, 16, 1 << 12] {
+        for n in [3usize, 12, 60, 105, 360, 17, 101, 4, 8, 16, 32, 1 << 12] {
             plans.push(ComplexFft::new(n).unwrap());
         }
         plans.push(ComplexFft::new(1 << 12).unwrap().with_threads_from(2, 0));

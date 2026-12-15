@@ -965,3 +965,29 @@ D57: the one-thread two-phase transform from 2^19, with the tile 512 by 8
 *   **Limit:** one CPU; one pass of the grid; `Isa::Sse2` and the scalar plans were not measured here.
 *   **Not done:** a cheaper two-phase transform (the copies and the twiddle product of phase 2 are the extra cost); radix-8 or
     radix-16 stages that are as fast as radix 4 in the cache (`Dif8` is 1.7x `Dif4` at 2^18, so fewer passes do not pay).
+
+
+D58: register transforms of 16 and 32 with AVX2
+-----------------------------------------------
+*   **Decision:** a plan from `ComplexFft::new` with `Isa::Avx2` (or `Avx2Fma`) for the length 16 or 32 runs
+    `avx2::small_dft::<N, N / 4, N / 8, SCALE>` in place of the scalar straight-line transform of 16 (D49) and of the stages
+    of 32. The vector is two `Complex`; the transform is four rows of `M = N / 4`: the 4-point DFTs down the columns (all
+    vector operations, two columns per vector), the twiddle factors, the 128-bit halves of two rows exchanged so that a lane
+    holds a row, then a DFT of length `M` over the vectors with no shuffle at all (the lanes are two independent signals:
+    `dft4` for 16, one radix-2 step and two `dft4` for 32) whose outputs are `X[k1 + 4 k2]`, adjacent in memory. The loops
+    are unrolled by a macro (`unroll!`, the optimiser did not unroll them: B43 notes), the rows of a pair are computed
+    twice from the input (the second pair needs the input, so the outputs of the first are kept in registers), and
+    `process_from` and the real FFT use it like any other plan. `with_kernel` and `with_kernel_isa` still run the stages.
+*   **Why:** B43 (against the C++ library and RustFFT on the same machine): 16 takes 13.7 ns (was 23.5) and 32 takes
+    30.6 ns (was 92), the C++ library 14.2 and 29.2 ns, RustFFT 13.8 and 27.1 ns. Part of the cost of the stages at these
+    lengths is that every stage reads and writes memory and builds its twiddle factors with scalar loads; this keeps all
+    the values in registers.
+*   **Tried, not kept:** the same design for 64 and 128 (rows of 16 and 32): 93 to 97 ns and 430 to 500 ns against 109 and
+    250 ns for the stages (B43: C++ 56 and 126 ns); it needs 32 or 64 vectors alive, there are 16 registers, and the
+    values go through the stack (a memset of the arrays and about 400 vector moves in the disassembly at 64). A recursive
+    scalar straight-line 32 and 64 was also slower than the stages (D49).
+*   **Limit:** one CPU; AVX2 only (SSE2, scalar and NEON plans keep the old paths); the rounding differs from the stages (the
+    tests compare with the direct sum and with the stages up to `1e-12`); not measured with `Avx2Fma` (`detect` does not
+    choose it).
+*   **Not done:** 8 (13.6 ns against 10.6 for C++), 64 and 128 (1.9x the C++ time), 256 (1.3x); the twiddle factors of the
+    stages (`twiddle_pair`: built by scalar loads and a shuffle per use, which a table in the plan would avoid).
