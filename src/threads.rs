@@ -40,6 +40,7 @@ fn shape(log2n: u32, threads: usize) -> (u32, usize) {
     let (logm, c) = match log2n {
         16 => (8, 4),
         17 | 18 => (9, 4),
+        19 if threads == 1 => (9, 8),
         19 => (10, 4),
         20 => (10, 8),
         21 if threads == 1 => (10, 16),

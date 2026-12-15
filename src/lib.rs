@@ -458,7 +458,7 @@ impl ComplexFft {
     /// Shortest and longest length that `with_threads(1)` runs as a two-phase transform on one
     /// thread (D48, B32): inside it the tiles stay in the cache and the transform is faster than the
     /// plain plan; above it the plain plan is faster (with the strips of this code).
-    pub const SERIAL_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = (1 << 20)..=(1 << 22);
+    pub const SERIAL_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = (1 << 19)..=(1 << 22);
 
     /// The same plan as a two-phase transform on `threads` threads (`threads = 1` is one thread), where that
     /// is faster: from `THREADS_MIN_LEN` for two or more threads, inside `SERIAL_TWO_PHASE_LEN` for one.
