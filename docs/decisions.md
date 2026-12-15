@@ -114,7 +114,7 @@ D10: the last radix-4 stage has no twiddles and no tiling
 D11: benchmark against FFTW through an optional feature and a small binding
 ---------------------------------------------------------------------------
 *   **What:** `benches/vs_fftw.rs` times `otfft-rs`, RustFFT and FFTW 3 (`FFTW_MEASURE` and
-    `FFTW_ESTIMATE`, planning limited to 10 s, one thread) for N = 2^4 to 2^22, with the method of
+    `FFTW_ESTIMATE`, planning limited to 10 s (superseded by D22), one thread) for N = 2^4 to 2^22, with the method of
     the C++ benchmark: one forward unnormalised transform with the plan built; `otfft-rs` works in
     place and includes the copy of the input, RustFFT and FFTW work out of place; random input in
     [-1, 1]; every result is compared with RustFFT first and a relative error above 1e-9 stops the
@@ -302,3 +302,16 @@ D21: the last stage applies the scale
     `inline(never)` supports).
 *   **Limit:** `Dif4` at N = 32 is slower when scaled (B14). `Dif16` and the `Dit` classes are
     tested but not measured. One CPU measured.
+
+
+D22: the FFTW benchmark follows the "fresh" mode of the C++ benchmark
+--------------------------------------------------------------------
+*   **What:** in `benches/vs_fftw.rs` every library gets its input copied before each run and the
+    time includes the copy (C++ D37); FFTW plans without a time limit; `otfft-rs` is timed with
+    `Dif4` and `Dif8`. Supersedes, in D11, the copy for the in-place library only and the limit of
+    10 s.
+*   **Why:** the C++ benchmark changed after D11, and numbers of two programs can only be compared
+    if they time the same thing. With the limit FFTW's plan at 2^22 was about 4x slower (B15).
+*   **Rejected:** the "resident" mode as well (a transform in place destroys its input, which
+    criterion cannot refill outside the timing every few runs without a custom loop).
+*   **Limit:** buffer alignment and statistics still differ (B15).

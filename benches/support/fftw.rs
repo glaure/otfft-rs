@@ -6,7 +6,7 @@
 use std::ffi::{c_int, c_uint, c_void};
 use std::sync::Mutex;
 
-/// FFTW's planner (making and destroying plans, the time limit) is not thread-safe; `fftw_execute`
+/// FFTW's planner (making and destroying plans) is not thread-safe; `fftw_execute`
 /// is. Tests run in parallel threads, so every planner call takes this lock.
 static PLANNER: Mutex<()> = Mutex::new(());
 
@@ -23,7 +23,6 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn fftw_execute(plan: *mut c_void);
     fn fftw_destroy_plan(plan: *mut c_void);
-    fn fftw_set_timelimit(seconds: f64);
 }
 
 const FFTW_FORWARD: c_int = -1;
@@ -53,8 +52,8 @@ pub struct FftwPlan {
 
 impl FftwPlan {
     /// Plan for length `n`. FFTW overwrites the buffers while it plans with `Measure`, so the
-    /// input is set afterwards with `set_input`. The planning time is limited to 10 s, as in the
-    /// C++ benchmark.
+    /// input is set afterwards with `set_input`. The planning time is not limited, as in the C++
+    /// benchmark: with a limit of 10 s FFTW ends with a slow plan at 2^22.
     pub fn new(n: usize, planning: Planning) -> Self {
         let flags = match planning {
             Planning::Measure => FFTW_MEASURE,
@@ -65,7 +64,6 @@ impl FftwPlan {
         // plan gets the same pointers and `n` (see the invariant on the struct). The planner lock
         // is held.
         unsafe {
-            fftw_set_timelimit(10.0);
             let bytes = 2 * n * size_of::<f64>();
             let input = fftw_malloc(bytes) as *mut f64;
             let output = fftw_malloc(bytes) as *mut f64;
@@ -87,6 +85,16 @@ impl FftwPlan {
             count += 1;
         }
         assert_eq!(count, self.n, "set_input needs exactly n values");
+    }
+
+    /// Copy `n` pairs into the input buffer in one block, as a benchmark does before each run
+    /// (`set_input` goes value by value and would dominate the time).
+    pub fn copy_input(&mut self, values: &[[f64; 2]]) {
+        assert_eq!(values.len(), self.n, "copy_input needs exactly n values");
+        // SAFETY: `input` holds `n` pairs of doubles with the layout and alignment of `[f64; 2]`
+        // (struct invariant) and `&mut self` is unique.
+        let buf = unsafe { std::slice::from_raw_parts_mut(self.input as *mut [f64; 2], self.n) };
+        buf.copy_from_slice(values);
     }
 
     /// Run the transform: input buffer to output buffer, forward, no scaling.

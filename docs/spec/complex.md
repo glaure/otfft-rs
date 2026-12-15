@@ -63,9 +63,10 @@ Rules
     classes run their scalar stages. The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`)
-*   **CFFT-11** `[gap]` Speed: scalar radix 8 in tiles, finished by one radix-4 or radix-2 stage
-    (D9), 2.3x to 5.5x slower than RustFFT (`docs/benchmarks.md`, B3). That is the default class. Right: at least as fast as the C++ library at the
-    same length (planned steps 3 and 4 in the README). Not compared with the C++ library yet.
+*   **CFFT-11** `[gap]` Speed: right is at least as fast as the C++ library at the same length. With
+    the default class (`Dif8`, AVX2) a forward transform takes 1.5x to 4.0x the time of the C++
+    library and 1.5x to 3.7x that of RustFFT; the better of `Dif4` and `Dif8` takes 0.84x to 2.19x
+    the C++ time (`docs/benchmarks.md`, B15; one CPU).
 
 In the C++ library
 ------------------
