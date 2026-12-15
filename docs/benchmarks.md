@@ -869,3 +869,38 @@ B26: the six classes with SSE2, to choose the default class
 at every length except N=32, where `Dit8` takes 0.82 and `Dif8` 0.91 of its time, and 2^20, where `Dif8`
 takes 0.91. The SSE2 `Dif4` takes 0.43 to 0.95 of the time of the scalar `Dif8`. This is the rule of AVX2
 (D23, B15): `Dif4` up to 2^19, `Dif8` above. One CPU only; no CPU without AVX2 was measured.
+
+
+B27: the real FFT against `realfft`, scalar split
+-------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0; `realfft` 3.5.1, as in
+    `Cargo.lock`). A single pass, so noise of about 5% applies (B3, B4). The load average was 0.1.
+*   **Command:** `cargo bench --bench real_fft -- --noplot`, out of place, no scaling, median of
+    criterion's estimate. `otfft-rs` is `RealFft::fwd0` and `inv` (`Isa::detect()`, so `Isa::Avx2`
+    and `Dif4` up to N/2 = 2^19; the split step is scalar, D41), `realfft` is its forward and inverse
+    plan with `process_with_scratch`. The outputs differ: `otfft-rs` writes all N bins, `realfft` the
+    first N/2 + 1, so `otfft-rs` also writes the mirror half (and its inverse reads it). The inverse destroys its input in both and the benchmark does not restore it (the values
+    grow; the time does not change, as in B1), except for the imaginary parts of bins 0 and N/2.
+
+| N         | fwd otfft-rs | fwd realfft | otfft-rs / realfft | inv otfft-rs | inv realfft | otfft-rs / realfft |
+|----------:|-------------:|------------:|-------------------:|-------------:|------------:|-------------------:|
+| 16        | 52 ns | 19 ns | 2.76 | 53 ns | 23 ns | 2.31 |
+| 32        | 77 ns | 35 ns | 2.21 | 82 ns | 36 ns | 2.27 |
+| 64        | 158 ns | 64 ns | 2.46 | 176 ns | 67 ns | 2.64 |
+| 256       | 550 ns | 261 ns | 2.11 | 562 ns | 271 ns | 2.07 |
+| 1024      | 2.38 µs | 1.32 µs | 1.80 | 2.28 µs | 1.28 µs | 1.78 |
+| 2048      | 4.63 µs | 2.85 µs | 1.62 | 4.61 µs | 2.93 µs | 1.58 |
+| 4096      | 9.89 µs | 6.29 µs | 1.57 | 9.79 µs | 6.13 µs | 1.60 |
+| 8192      | 19.96 µs | 14.18 µs | 1.41 | 19.27 µs | 14.50 µs | 1.33 |
+| 16384     | 43.46 µs | 31.23 µs | 1.39 | 43.33 µs | 30.24 µs | 1.43 |
+| 32768     | 93.06 µs | 67.78 µs | 1.37 | 88.96 µs | 65.35 µs | 1.36 |
+| 65536     | 200.95 µs | 143.47 µs | 1.40 | 194.23 µs | 144.32 µs | 1.35 |
+| 131072    | 383.05 µs | 303.71 µs | 1.26 | 373.21 µs | 308.40 µs | 1.21 |
+| 262144    | 910.34 µs | 681.67 µs | 1.34 | 864.41 µs | 660.74 µs | 1.31 |
+| 1048576   | 8.16 ms | 4.41 ms | 1.85 | 8.31 ms | 3.95 ms | 2.11 |
+
+**Reading:** the forward transform of `otfft-rs` takes 1.26 to 2.76 of the time of `realfft`, the inverse
+1.21 to 2.64: it is slower at every length, most at the shortest lengths and at 2^20. The complex FFT of length
+N/2 is only part of it: the AVX2 `Dif4` of length 32768 takes 115.20 µs in B20 (another run), against 200.95 µs
+for the whole real transform of N = 65536 here, so the scalar split and the copy would take about 40% of it.
+That is a cross-run estimate, not a measurement of the split. One CPU only.

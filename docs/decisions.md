@@ -608,3 +608,24 @@ D40: `detect()` chooses SSE2 when AVX2 is missing
     CPU without AVX2 was measured. Whether a CPU without AVX2 would choose another class is
     unknown. `detect()` for NEON is open (needs an ARM machine). The result is unchanged on a CPU
     with AVX2, and on AArch64 (`Scalar`).
+
+
+D41: the real FFT is a complex FFT of half the length and a split
+-----------------------------------------------------------------
+*   **What:** `RealFft` (`src/real.rs`) runs a `ComplexFft` of length `N/2` on the pairs
+    `x[2j] + i x[2j+1]` and splits the result: `X[k] = Xe[k] + w^k Xo[k]`, `X[N-k] = conj(X[k])`; the
+    inverse builds `Z[k] = (X[k] + X[k+M]) + i (X[k] - X[k+M]) conj(w^k)` (`M = N/2`), runs the
+    inverse complex transform and reads the real and imaginary parts as `y[2j]` and `y[2j+1]`. Both
+    directions write and read the whole `N`-bin spectrum, as the C++ `RealFFT` (RFFT-1, RFFT-2): the
+    names `fwd`, `fwd0`, `fwdu`, `inv`, `invu`, `invn` and the scales are those of the complex FFT
+    (AGENTS.md 5). The scale is applied in the split step, the inner transform is unscaled. The
+    inner transform uses the upper half of the spectrum buffer as its scratch buffer, so the caller
+    gives no scratch buffer and nothing is allocated; the input of `inv` is destroyed.
+    The twiddle table has `N/2 + 1` entries, the last one exactly `-1`.
+*   **Why:** README step 5; the same algorithm as the C++ library (its `RealFFT` runs a complex FFT of
+    length `N/2`, RFFT-6 of the C++ spec).
+*   **Not decided / not done:** only power-of-two lengths from 2 (odd lengths come with the mixed
+    radix and Bluestein steps, `planned.md`); a half-spectrum output (`N/2 + 1` bins); a SIMD split
+    (the C++ library takes two values of `k` at once, its D66, D71), which B27 says is worth doing; the DCT-II, which is the next commit of step 5.
+*   **Measured (B27):** 1.26x to 2.76x (forward) and 1.21x to 2.64x (inverse) the time of `realfft`, with the
+    scalar split; the benchmark is `benches/real_fft.rs`.

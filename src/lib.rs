@@ -25,12 +25,15 @@
 //! assert!((x[3].re - 1.0).abs() < 1e-12);
 //! ```
 
+mod real;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
 mod sse2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+
+pub use real::RealFft;
 
 use std::f64::consts::PI;
 use std::fmt;

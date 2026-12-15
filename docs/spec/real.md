@@ -1,0 +1,57 @@
+Real FFT
+========
+
+`RealFft`: out-of-place transform from `f64` samples to a `Complex` spectrum, and back. Power-of-two
+lengths from 2 for now (see `planned.md`). Behaviour of the C++ `RealFFT` (its `docs/spec/real.md`,
+RFFT-1 to RFFT-5, RFFT-9, RFFT-12) where it is documented there.
+
+Rules
+-----
+
+*   **RFFT-1** `[done]` `process_fwd(x, y, scale)` reads `n` real values `x` and writes the whole
+    spectrum to `y`, `n` bins: bin `k` is `sum over j of x[j] * exp(-2 pi i j k / N)` times the scale,
+    for every `k` in `0..n`, so the upper half is the conjugate mirror of the lower one (bin `0` and
+    bin `n/2` are real, and `y[n-k]` is the exact conjugate of `y[k]`). `x` is not changed. It matches
+    the direct sum with an error below `1e-9 * N`, lengths 2 to 2^11.
+    (`forward_matches_the_direct_sum_in_every_bin`, `the_spectrum_is_conjugate_symmetric`)
+*   **RFFT-2** `[done]` `process_inv(x, y, scale)` reads the whole spectrum `x` (`n` bins) and writes
+    `n` real values `y`: `y[j] = sum over k of x[k] * exp(+2 pi i j k / N)` times the scale. **The
+    input `x` is destroyed.** (`inverse_matches_the_direct_sum`)
+*   **RFFT-3** `[done]` The length is a power of two and at least 2. `RealFft::new` returns
+    `Error::UnsupportedLength(n)` for 0, 1, odd lengths and lengths that are not a power of two.
+    (`n_equal_two_works_and_other_lengths_are_refused`)
+*   **RFFT-4** `[done]` Forward followed by inverse gives back the input when the scales fit: `fwd`
+    then `inv`, `fwd0` then `invn`, `fwdu` then `invu`, lengths 2 to 2^16, error below `1e-12 * N`.
+    (`forward_then_inverse_returns_the_signal`)
+*   **RFFT-5** `[done]` The scales are those of CFFT-5 (and of the C++ library), `N` the number of
+    real values: `fwd` 1/N, `fwd0` none, `fwdu` 1/sqrt(N), `inv` none, `invu` 1/sqrt(N), `invn` 1/N.
+    The functions `fwd`, `fwd0`, `fwdu`, `inv`, `invu` and `invn` panic on a buffer of the wrong
+    length (as the `*_alloc` methods of `ComplexFft`, ERR-5); `process_fwd` and `process_inv` return
+    an error. (`forward_matches_the_direct_sum_in_every_bin`, `inverse_matches_the_direct_sum`)
+*   **RFFT-6** `[done]` N = 2 works: `fwd0` of `[a, b]` is `[a + b, a - b]`, and `invn` gives it back.
+    (`n_equal_two_works_and_other_lengths_are_refused`)
+*   **RFFT-7** `[done]` A buffer of the wrong length is refused with `Error::WrongBufferLength`, and the
+    call changes nothing (ERR-2, ERR-3). (`a_wrong_buffer_is_refused_and_nothing_changes`)
+*   **RFFT-8** `[gap]` Speed: right is at least as fast as `realfft` at the same length. Today the
+    forward transform takes 1.26x to 2.76x and the inverse 1.21x to 2.64x the time of `realfft`
+    (`docs/benchmarks.md`, B27; the split is scalar, one CPU, and `realfft` writes N/2 + 1 bins where
+    this writes N).
+
+How it works
+------------
+
+A complex transform of length `n/2` on the pairs `x[2j] + i x[2j+1]`, then a split step that
+separates the spectra of the even and the odd samples and combines them with the factors
+`exp(-2 pi i k / N)` (D41). The upper half of `y` is the scratch buffer of the complex transform, so
+no buffer is allocated.
+
+Decided
+-------
+
+*   D41.
+
+Questions
+---------
+
+*   Should `process_fwd` also offer the half spectrum (`n/2 + 1` bins), as `realfft` does? The C++
+    library writes all `N` bins (RFFT-1 of the C++ spec), which is kept here.
