@@ -62,9 +62,9 @@ Rules
     (`Avx2` or `Scalar`, never `Avx2Fma`); `isa()` returns it. `Isa::Avx2` gives the same bits as
     `Isa::Scalar` for every class and both directions, lengths 1 to 2^11; `Isa::Avx2Fma` differs
     from them by rounding only (below 1e-13 of the largest value); both give the result of CFFT-2
-    and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Only the `Dif`
-    classes (`Dif4`, `Dif8`, `Dif16`), `Dit4` and `Dit8` have vectorised stages so far (D17,
-    D18, D19, D25, D26); `Dit16` runs its scalar stages. The first stage (stride 1) of `Dif4` and `Dif8` is
+    and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Every class
+    has vectorised stages (D17, D18, D19, D25, D26, D27); the radix-2 stage and a stage with a
+    single butterfly stay scalar. The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`,
     `avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose`)
