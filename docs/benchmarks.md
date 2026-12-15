@@ -1604,3 +1604,27 @@ B48: the split of the mixed two-phase transform, and the range
 *   **Larger (plain / two-phase, with the rule):** 12000000: 281.5 / 237.6; 14400000: 343 / 292.6; 16000000: 379 / 336; 20000000: 468 / 445; 25000000:
     575 / 584; 30000000: 781 / 693.
 *   **Not claimed:** the cause of the slow splits (a cache-set hypothesis, D62); results on another CPU; lengths with a split not measured.
+
+
+B49: the first mixed stage, constant direction
+----------------------------------------------
+*   **Machine, compiler:** as B44 (one thread). `cargo bench --features fftw --bench four_way -- --lib otfft-rs --kinds complex,real --sizes smooth,prime`, two passes, the
+    faster of the two; "before" is the run after PR 63 (the same method, the faster of two passes); the other libraries are from that run
+    (the C++ library, RustFFT, FFTW; not re-run, the machine was the same).
+*   **Complex, smooth:**
+
+| N | before | after | after / before | best of the others | after / best |
+|--:|-------:|------:|---------------:|-------------------:|-------------:|
+| 480 | 1.24 µs | 0.95 µs | 0.77 | 0.71 µs (FFTW) | 1.34 |
+| 1000 | 2.80 µs | 2.41 µs | 0.86 | 1.78 µs (C++) | 1.35 |
+| 3000 | 10.26 µs | 9.05 µs | 0.88 | 6.27 µs (FFTW) | 1.44 |
+| 10080 | 35.4 µs | 30.9 µs | 0.87 | 24.5 µs (C++) | 1.26 |
+| 100000 | 491 µs | 446 µs | 0.91 | 317 µs (C++) | 1.41 |
+| 1000000 | 11.62 ms | 10.96 ms | 0.94 | 9.94 ms (RustFFT) | 1.10 |
+
+*   **Real, smooth:** 480 0.92 to 0.80 µs (best other 0.45, FFTW: 1.77x), 1000 1.96 to 1.78 (1.14, C++: 1.56x), 3000 6.75 to 6.21 (4.02: 1.54x), 10080 22.9 to 19.8
+    (14.9: 1.33x), 100000 285 to 258 (201: 1.28x), 10^6 6.39 to 5.94 ms (4.18, FFTW: 1.42x).
+*   **Primes (Bluestein, complex):** 1009 12.7 µs, 10007 243 µs, 100003 2.90 ms (B45: 12.5, 238, 2.9): unchanged, as expected (the padded length is a power of two).
+*   **Steps (the `mixn` A/B, µs, forward, 480 / 1000 / 3000 / 10080 / 100000):** before 1.25 / 3.00 / 10.98 / 37.05 / 507; constant direction 1.16 / 2.81 / 10.26 / 34.6 /
+    484; and the twiddle pair from two loads 1.03 / 2.57 / 9.47 / 32.5 / 460; and pointer loads 0.98 / 2.51 / 9.3 / 31.7 / 435.
+*   **Not claimed:** the same gain on another CPU; the C++ library was not re-run for this entry.
