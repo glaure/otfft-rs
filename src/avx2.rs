@@ -176,6 +176,79 @@ macro_rules! stages {
             }
         }
 
+        /// The AVX2 form of `ComplexFft::dit4_stage` (decimation in time): current length `n` (at
+        /// least 8), stride `s`, both powers of two. The inputs are multiplied by the twiddle
+        /// factors, then the 4-point DFT follows. With `s >= 2` two neighbouring `q` share `p` and
+        /// the twiddle factors. With `s = 1` (the last stage, `n` the length of the plan) one vector
+        /// holds the butterflies `p` and `p + 1`: their inputs `4p + j` and `4p + 4 + j` are
+        /// sorted into one vector per `j`, each lane with its own twiddle factor, and the outputs
+        /// `p + j m` and `p + 1 + j m` are neighbours.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn dit4_stage<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let total = twiddle.len(); // the length of the plan
+            assert!(n >= 8 && n.is_power_of_two() && s.is_power_of_two() && n * s == total);
+            assert!(src.len() >= total && dst.len() >= total);
+            let kv = _mm256_set1_pd(k);
+            let m = n / 4; // even when `s = 1`, since `n >= 8`
+            let step = total / n;
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            if s == 1 {
+                for p in (0..m).step_by(2) {
+                    // SAFETY: `p + 1 < m`, so the loads (`4 * p + 7 < 4 * m = total`) and the
+                    // stores (`p + 1 + 3 * m < 4 * m`) are inside the asserted lengths.
+                    let (x0, x1, x2, x3) = unsafe {
+                        (load(sp.add(4 * p)), load(sp.add(4 * p + 2)), load(sp.add(4 * p + 4)), load(sp.add(4 * p + 6)))
+                    };
+                    // x0 = [4p, 4p+1], x1 = [4p+2, 4p+3], x2 = [4p+4, 4p+5], x3 = [4p+6, 4p+7]
+                    let a = _mm256_permute2f128_pd::<0x20>(x0, x2); // [4p, 4p+4]
+                    let b = _mm256_permute2f128_pd::<0x31>(x0, x2); // [4p+1, 4p+5]
+                    let c = _mm256_permute2f128_pd::<0x20>(x1, x3); // [4p+2, 4p+6]
+                    let d = _mm256_permute2f128_pd::<0x31>(x1, x3); // [4p+3, 4p+7]
+                    let tw = |j: usize| twiddle_pair(twiddle[j * p * step], twiddle[j * (p + 1) * step], inverse);
+                    let ((w1r, w1i), (w2r, w2i), (w3r, w3i)) = (tw(1), tw(2), tw(3));
+                    let o = dft4(a, mul(b, w1r, w1i), mul(c, w2r, w2i), mul(d, w3r, w3i), inverse);
+                    for (j, v) in o.into_iter().enumerate() {
+                        // SAFETY: see above.
+                        unsafe { store(dp.add(p + j * m), scale_if::<SCALE>(v, kv)) };
+                    }
+                }
+                return;
+            }
+            for p in 0..m {
+                let tw = |j: usize| {
+                    let w = twiddle[j * p * step];
+                    let w = if inverse { w.conj() } else { w };
+                    (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+                };
+                let ((w1r, w1i), (w2r, w2i), (w3r, w3i)) = (tw(1), tw(2), tw(3));
+                for q in (0..s).step_by(2) {
+                    // Indices are below `s * n = total`: `q + 1 < s`, `4 * p + 3 < n`.
+                    // SAFETY: in bounds by the assertion on the lengths, see above.
+                    unsafe {
+                        let a = load(sp.add(q + s * (4 * p)));
+                        let b = mul(load(sp.add(q + s * (4 * p + 1))), w1r, w1i);
+                        let c = mul(load(sp.add(q + s * (4 * p + 2))), w2r, w2i);
+                        let d = mul(load(sp.add(q + s * (4 * p + 3))), w3r, w3i);
+                        let o = dft4(a, b, c, d, inverse);
+                        for (j, v) in o.into_iter().enumerate() {
+                            store(dp.add(q + s * (p + j * m)), scale_if::<SCALE>(v, kv));
+                        }
+                    }
+                }
+            }
+        }
+
         /// The AVX2 form of `ComplexFft::radix4_last`: `s` a power of two and at least 2.
         ///
         /// # Safety
