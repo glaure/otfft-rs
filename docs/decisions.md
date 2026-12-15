@@ -931,3 +931,20 @@ D55: the first mixed-radix stage in AVX2
     rejected item "vectorising the first stage over `p`" of D54.
 *   **Limit:** B39: 0.67 to 0.99 of the time of B38; one CPU; forward only.
 *   **Not done:** SSE2 and NEON stages for mixed radix.
+
+
+D56: the forward real FFT reads its input in the first stage of the half transform
+---------------------------------------------------------------------------------
+*   **Decision:** `RealFft::process_fwd` no longer copies the pairs of `x` into `y` before the complex transform of length
+    `n / 2`. `ComplexFft::process_from` (crate-private) takes the source as a separate read-only slice: the first stage of the
+    Stockham drivers (all six classes and the mixed radix) reads it instead of `x`, and phase 1 of the two-phase transform
+    gathers its tiles from it; Bluestein, the straight-line lengths and `n < 4` copy first. `x: &[f64]` is viewed as
+    `&[Complex]` with `unsafe` (`Complex` is `repr(C)`, two `f64`, alignment 8; the comment at the cast states it).
+*   **Why:** B40: the copy pass was 6% to 10% of the forward time; the data layout already was the one of the complex values.
+*   **Tests:** `process_from_equals_process_on_a_copy` (`src/lib.rs`, bit equal to `process` on a copy, the output buffer
+    holds NaN so a read of it fails, all classes and instruction sets, mixed, Bluestein, straight, two-phase), and the real
+    FFT tests against the direct sum (`tests/real.rs`, `tests/real_other.rs`, `tests/threads.rs`).
+*   **Limit:** B40: 0.88 to 0.94 of the earlier time, 1.1x to 2.5x the time of `realfft` (1.1x to 1.2x from 2^12 to 2^18, 1.7x
+    to 1.9x from 2^20: the complex transform of length 2^19 and above is the cost); one CPU; forward only.
+*   **Not done:** the same for the inverse (the last stage writing to `y`: the destination changes with the parity of the
+    stage count); the split step into the last stage; the cache cliff of the complex transform at 2^19 (B31, B40).
