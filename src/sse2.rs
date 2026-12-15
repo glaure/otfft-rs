@@ -333,3 +333,42 @@ pub(crate) unsafe fn dit4_stage<const SCALE: bool>(
         }
     }
 }
+
+/// The SSE2 form of `ComplexFft::dit8_stage` (decimation in time): current length `n` (at least
+/// 8), stride `s`, both powers of two, `twiddle` the table of the plan (`n * s` entries). The
+/// inputs are multiplied by the twiddle factors, then the 8-point DFT follows. The scale `k` is
+/// applied if `SCALE`.
+///
+/// # Safety
+/// The CPU must support SSE2.
+#[target_feature(enable = "sse2")]
+pub(crate) unsafe fn dit8_stage<const SCALE: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    inverse: bool,
+    k: f64,
+) {
+    let total = twiddle.len(); // the length of the plan
+    assert!(n >= 8 && n.is_power_of_two() && s.is_power_of_two() && n * s == total);
+    assert!(src.len() >= total && dst.len() >= total);
+    let kv = _mm_set1_pd(k);
+    let m = n / 8;
+    let step = total / n;
+    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+    for p in 0..m {
+        let tw: [(__m128d, __m128d); 8] = std::array::from_fn(|j| factor(twiddle[j * p * step], inverse));
+        for q in 0..s {
+            // Indices are below `s * n = total`: `q < s`, `8 * p + 7 < n`, `p + 7 * m < n`.
+            // SAFETY: in bounds by the assertion on the lengths, see above.
+            unsafe {
+                let u: [__m128d; 8] = std::array::from_fn(|j| mul(load(sp.add(q + s * (8 * p + j))), tw[j].0, tw[j].1));
+                for (r, v) in dft8(u, inverse).into_iter().enumerate() {
+                    store(dp.add(q + s * (p + r * m)), if SCALE { _mm_mul_pd(v, kv) } else { v });
+                }
+            }
+        }
+    }
+}

@@ -399,5 +399,6 @@ fn sse2_is_available_on_x86_64_and_detect_does_not_choose_it() {
     assert!(Kernel::Dif8.has_sse2());
     assert!(Kernel::Dif16.has_sse2());
     assert!(Kernel::Dit4.has_sse2());
-    assert!(!Kernel::Dit8.has_sse2());
+    assert!(Kernel::Dit8.has_sse2());
+    assert!(!Kernel::Dit16.has_sse2());
 }
