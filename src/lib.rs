@@ -32,6 +32,7 @@ mod real;
 mod small;
 mod threads;
 mod tuning;
+mod two_mixed;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
@@ -358,6 +359,8 @@ pub struct ComplexFft {
     bluestein: Option<Box<bluestein::Bluestein>>,
     /// The two-phase plan on several threads (D46); `None` for one thread.
     threaded: Option<Box<threads::TwoPhase>>,
+    /// The two-phase plan of a length that is not a power of two, on one thread (D60).
+    two_mixed: Option<Box<two_mixed::TwoPhaseMixed>>,
     /// Whether `process` runs the straight-line transform of `small` (D49): a plan from `new` for
     /// the lengths 2, 4, 8 and 16.
     straight: bool,
@@ -397,7 +400,7 @@ impl ComplexFft {
                 twiddle: Vec::new(),
                 radices: Vec::new(),
                 bluestein: Some(Box::new(bluestein)),
-                threaded: None,
+                threaded: None, two_mixed: None,
                 straight: false,
                 small_simd: false,
             });
@@ -405,7 +408,9 @@ impl ComplexFft {
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
         // only AVX2 has mixed-radix stages besides the scalar ones (D54)
         let isa = if Isa::detect() == Isa::Avx2 { Isa::Avx2 } else { Isa::Scalar };
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, straight: false, small_simd: false })
+        let plan = ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false };
+        // the lengths where the two-phase transform on one thread is faster (D60, B46)
+        Ok(plan.with_threads(1))
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -424,7 +429,7 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, straight: false, small_simd: false })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
@@ -465,11 +470,15 @@ impl ComplexFft {
     /// plain plan; above it the plain plan is faster (with the strips of this code).
     pub const SERIAL_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = (1 << 19)..=(1 << 22);
 
+    /// Lengths that are not a power of two and run as a two-phase transform on one thread (D60,
+    /// B46); `with_threads` makes that of a mixed-radix plan with any `threads >= 1`.
+    pub const MIXED_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = ((1 << 19) + 1)..=6_000_000;
+
     /// The same plan as a two-phase transform on `threads` threads (`threads = 1` is one thread), where that
     /// is faster: from `THREADS_MIN_LEN` for two or more threads, inside `SERIAL_TWO_PHASE_LEN` for one.
     /// Other lengths, and `threads = 0`, stay on the plain plan. See `with_threads_from`.
     pub fn with_threads(self, threads: usize) -> Self {
-        let range = if threads == 1 { Self::SERIAL_TWO_PHASE_LEN } else { Self::THREADS_MIN_LEN..=usize::MAX };
+        let range = if !self.radices.is_empty() { Self::MIXED_TWO_PHASE_LEN } else if threads == 1 { Self::SERIAL_TWO_PHASE_LEN } else { Self::THREADS_MIN_LEN..=usize::MAX };
         if range.contains(&self.n) { self.with_threads_from(threads, 0) } else { self.with_threads_from(0, 0) }
     }
 
@@ -481,6 +490,13 @@ impl ComplexFft {
     /// (the results differ from the plain plan by rounding only). `min_len` is the shortest length
     /// that gets it. Otherwise the plan comes back as the plain plan.
     pub fn with_threads_from(mut self, threads: usize, min_len: usize) -> Self {
+        if !self.radices.is_empty() {
+            // a length that is not a power of two: one thread, whatever `threads` (D60)
+            self.two_mixed = (threads >= 1 && self.n >= min_len && self.isa == Isa::Avx2)
+                .then(|| two_mixed::TwoPhaseMixed::new(self.n).map(Box::new))
+                .flatten();
+            return self;
+        }
         let possible = self.n >= 4
             && self.n.is_power_of_two()
             && self.radices.is_empty()
@@ -497,7 +513,7 @@ impl ComplexFft {
 
     /// Whether the plan is a two-phase transform (on one or more threads) and not the plain plan.
     pub fn is_two_phase(&self) -> bool {
-        self.threaded.is_some()
+        self.threaded.is_some() || self.two_mixed.is_some()
     }
 
     /// Length of the scratch buffer that `process` needs: `len()`, or for a Bluestein plan (D45)
@@ -548,6 +564,8 @@ impl ComplexFft {
             self.stockham(x, y, dir, factor);
         } else if let Some(t) = &self.threaded {
             t.run(&self.twiddle, Some(src), x, y, inverse, factor);
+        } else if let Some(t) = &self.two_mixed {
+            t.run(Some(src), x, y, inverse, factor);
         } else if !self.radices.is_empty() {
             self.stockham_mixed(x, y, inverse, factor, Some(src));
         } else {
@@ -570,6 +588,9 @@ impl ComplexFft {
         }
         if let Some(t) = &self.threaded {
             return t.run(&self.twiddle, None, x, y, inverse, factor);
+        }
+        if let Some(t) = &self.two_mixed {
+            return t.run(None, x, y, inverse, factor);
         }
         if self.straight {
             return small::run(x, inverse, factor);

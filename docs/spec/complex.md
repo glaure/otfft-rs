@@ -72,6 +72,15 @@ Rules
     2^21 to 2^23 takes 0.69 to 0.84 of its earlier time (B34).
     (`new_runs_the_two_phase_transform_on_one_thread_where_it_pays`,
     `the_real_fft_of_two_to_the_21_uses_it_and_matches_the_direct_sum`, `two_to_the_19_on_one_thread_matches_the_direct_sum` in `tests/threads.rs`)
+*   **CFFT-19** `[done]` `ComplexFft::new(n)` (and `with_threads(t)` for `t >= 1`) for a length that is not a power of two, has no
+    prime factor above 7, lies in `ComplexFft::MIXED_TWO_PHASE_LEN` (2^19 + 1 to 6,000,000) and runs on AVX2 makes a two-phase plan on one
+    thread (D60: `N = R M`, the plans of length `M` and `R` on tiles of 4 rows; `is_two_phase()` is true, `threads()` is 1). The result is
+    the DFT as before (CFFT-2, CFFT-3), including the scales and `process_from` (`RealFft` of an even length whose half is in the range);
+    it differs from the plain plan by rounding only. `with_threads(0)` gives the plain plan. Speed: 0.78x of the plain time at 10^6, 0.69x to
+    0.89x from 540,000 to 6,000,000 (B46).
+    (`every_split_matches_the_direct_sum_in_both_directions_and_all_scales`, `new_runs_it_in_its_range_and_only_there`,
+    `a_million_values_match_the_direct_sum_and_round_trip`,
+    `the_real_fft_of_two_million_reads_the_input_in_phase_1_and_matches_the_direct_sum` in `tests/two_mixed.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)

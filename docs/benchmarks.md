@@ -1548,3 +1548,23 @@ B45: mixed radix with radix 8 and the power of two first
 *   **Profile (perf, cycles per call at 480 before the change):** the first stage 34%, radix 4 25%, radix 3 24%, radix 2 9%, the copy
     of the result 5%; at 1000 radix 5 47% and the first stage 29%. Cycles per call after: 480 5260 (was 5750 with the
     unrolled butterflies and 5900 before), 1000 12250 (13570, 15070), 10080 154.6K (174K).
+
+
+B46: two-phase transform for the mixed radix
+--------------------------------------------
+*   **Machine, compiler:** as B44 (AMD Ryzen 9 3900X, rustc 1.100.0, one thread). Commands: `cargo bench --features fftw --bench four_way -- --lib
+    otfft-rs --kinds complex,real --sizes smooth`; for the A/B, a program that times `ComplexFft::new(n).with_threads(0)` (plain plan) and
+    `with_threads_from(1, 0)` (two-phase) in turn, the best of 4 rounds of 10 calls, complex forward, unscaled.
+
+| N | before (B45) | after | after / before | best of C++, RustFFT, FFTW (B44) | after / best |
+|--:|-------------:|------:|---------------:|---------------------------------:|-------------:|
+| 100000 | 497 µs | 485 µs | 0.98 (plain plan, same code) | 318 µs (C++) | 1.53 |
+| 1000000 | 17.27 ms | 13.41 ms | 0.78 | 10.01 ms (C++) | 1.34 |
+
+*   **A/B of the two plans (ms, plain / two-phase):** 100000: 0.48 / 1.01; 250000: 1.30 / 2.51; 400000: 2.91 / 5.71; 480000: 4.79 / 6.38;
+    518400: 6.42 / 5.77 (6.19 / 7.36 in an earlier run: the edge); 540000: 6.87 / 6.14; 720000: 12.69 / 8.74; 1000000: 17.08 / 13.32; 2000000:
+    43.62 / 34.04; 2500000: 55.79 / 41.57; 4000000: 91.41 / 70.24; 5000000: 110.89 / 90.83; 6000000: 138.22 / 114.83; 8000000: 184.07 / 231.01;
+    10^7: 235.36 / 234.64; 1.6 10^7: 379.92 / 393.88. The range of D60 follows from this.
+*   **Real FFT:** 10^6 (half transform of 500,000, outside the range) 6.45 ms against 6.56 ms in B45 (noise); 2 10^6 is in the range (test
+    `the_real_fft_of_two_million_reads_the_input_in_phase_1_and_matches_the_direct_sum`), not measured.
+*   **Not claimed:** the same gain on another CPU (the cache sizes set where it pays), or with threads.
