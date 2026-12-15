@@ -806,3 +806,34 @@ B24: SSE2 `Dit8` next to scalar `Dit8`, AVX2 `Dit8` and SSE2 `Dit4`
 of the SSE2 `Dit4` time. The gain over the scalar `Dit8` is smallest at N=4096 and from 2^15 (0.82 to 0.95), where
 the SSE2 `Dit8` is 2.1 to 2.8 times the time of the SSE2 `Dit4`; the AVX2 `Dit8` slows down the same way (B18). The stage is
 not tiled; whether the power-of-two distance of its eight streams is the cause was not tested. One CPU only.
+
+
+B25: SSE2 `Dit16` next to scalar `Dit16`, AVX2 `Dit16`, SSE2 `Dit4` and SSE2 `Dit8`
+-------------------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). A single pass, so noise of
+    about 5% applies (B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'complex_fwd/otfft-rs-(Dit16(-Sse2|-Avx2)?|Dit4-Sse2|Dit8-Sse2)/'`,
+    in place, no scaling, no copy, median of criterion's estimate. `-Sse2` is `Isa::Sse2`,
+    `-Avx2` is `Isa::Avx2`, the column without suffix is `Isa::Scalar`.
+
+| N         | Dit16 scalar | Dit16-Sse2 | Sse2 / scalar | Dit16-Avx2 | Sse2 / Avx2 | Dit4-Sse2 | Dit16 / Dit4 | Dit8-Sse2 | Dit16 / Dit8 |
+|----------:|-------------:|-----------:|--------------:|-----------:|------------:|----------:|-------------:|----------:|-------------:|
+| 16        | 77 ns | 57 ns | 0.74 | 77 ns | 0.74 | 40 ns | 1.45 | 53 ns | 1.08 |
+| 32        | 148 ns | 117 ns | 0.79 | 91 ns | 1.29 | 103 ns | 1.14 | 82 ns | 1.43 |
+| 64        | 319 ns | 197 ns | 0.62 | 156 ns | 1.26 | 180 ns | 1.10 | 201 ns | 0.98 |
+| 256       | 1.82 µs | 888 ns | 0.49 | 764 ns | 1.16 | 785 ns | 1.13 | 849 ns | 1.05 |
+| 1024      | 8.68 µs | 4.31 µs | 0.50 | 3.67 µs | 1.17 | 4.01 µs | 1.08 | 4.29 µs | 1.01 |
+| 2048      | 26.12 µs | 21.64 µs | 0.83 | 15.54 µs | 1.39 | 8.86 µs | 2.44 | 11.89 µs | 1.82 |
+| 4096      | 57.50 µs | 69.92 µs | 1.22 | 46.86 µs | 1.49 | 17.16 µs | 4.07 | 50.47 µs | 1.39 |
+| 8192      | 106.89 µs | 96.01 µs | 0.90 | 63.59 µs | 1.51 | 41.94 µs | 2.29 | 71.58 µs | 1.34 |
+| 16384     | 226.89 µs | 194.31 µs | 0.86 | 134.60 µs | 1.44 | 94.50 µs | 2.06 | 150.74 µs | 1.29 |
+| 32768     | 610.01 µs | 603.55 µs | 0.99 | 366.13 µs | 1.65 | 190.75 µs | 3.16 | 497.02 µs | 1.21 |
+| 65536     | 1.26 ms | 1.52 ms | 1.21 | 917.69 µs | 1.66 | 399.54 µs | 3.82 | 964.84 µs | 1.58 |
+| 131072    | 2.74 ms | 3.12 ms | 1.14 | 1.89 ms | 1.65 | 964.58 µs | 3.24 | 1.94 ms | 1.61 |
+| 262144    | 5.64 ms | 6.37 ms | 1.13 | 3.96 ms | 1.61 | 2.05 ms | 3.10 | 5.67 ms | 1.12 |
+| 1048576   | 37.96 ms | 40.15 ms | 1.06 | 30.39 ms | 1.32 | 22.85 ms | 1.76 | 26.00 ms | 1.54 |
+
+**Reading:** the SSE2 `Dit16` takes 0.49 to 1.22 of the scalar `Dit16` time, 0.74 to 1.66 of the AVX2 `Dit16` time, 1.08 to 4.07
+of the SSE2 `Dit4` time and 0.98 to 1.82 of the SSE2 `Dit8` time. The SSE2 `Dit16` is slower than the scalar one (1.06 to 1.22) at N=4096 and from 2^16 up, and
+2.1 to 4.1 times the SSE2 `Dit4` from N=2048. The stage is not tiled, and 16 values per butterfly with the twiddle
+factors exceed the 16 `xmm` registers; neither was tested as the cause (as for the AVX2 form, B19). One CPU only.

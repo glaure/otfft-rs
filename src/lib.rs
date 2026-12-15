@@ -226,10 +226,13 @@ impl Kernel {
         )
     }
 
-    /// Whether the class has stages in SSE2 form (`Isa::Sse2`, D28): `Dif4`, `Dif8`, `Dif16` and
-    /// `Dit4` and `Dit8` so far; the others run their scalar stages.
+    /// Whether the class has stages in SSE2 form (`Isa::Sse2`, D28): every class has (D28 to D33).
+    /// The radix-2 stage stays scalar.
     pub fn has_sse2(self) -> bool {
-        matches!(self, Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16 | Kernel::Dit4 | Kernel::Dit8)
+        matches!(
+            self,
+            Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16 | Kernel::Dit4 | Kernel::Dit8 | Kernel::Dit16
+        )
     }
 
     /// Largest radix of the stages.
@@ -822,7 +825,10 @@ impl ComplexFft {
     /// `dit16_stage` in the instruction set of the plan, when it has a form for this length.
     fn dit16_stage_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
         #[cfg(target_arch = "x86_64")]
-        avx2_stage!(self, self.n >= 32, dit16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
+        {
+            sse2_stage!(self, true, dit16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
+            avx2_stage!(self, self.n >= 32, dit16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
+        }
         self.dit16_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 
