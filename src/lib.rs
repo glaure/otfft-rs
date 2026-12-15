@@ -1,7 +1,7 @@
 //! Stockham FFT after OTFFT by OK Ojisan (Takuya OKAHISA).
 //!
 //! Scalar Stockham autosort FFT for power-of-two lengths, in several algorithm classes (`Kernel`):
-//! radix-4 stages (`Dif4`), radix-8 stages in tiles (`Dif8`, the default) and radix-16 stages in
+//! radix-4 stages (`Dif4`), radix-8 stages in tiles (`Dif8`) and radix-16 stages in
 //! tiles (`Dif16`), decimation in time (`Dit4`, `Dit8`, `Dit16`), each ending with a smaller stage when `log2(N)` does not fit (step 3). It is the correctness baseline that the
 //! SIMD versions are measured against.
 //!
@@ -187,10 +187,18 @@ impl Kernel {
     /// Every class, in the order of the radix.
     pub const ALL: &'static [Kernel] = &[Kernel::Dif4, Kernel::Dif8, Kernel::Dif16, Kernel::Dit4, Kernel::Dit8, Kernel::Dit16];
 
-    /// The class that `ComplexFft::new` picks for length `n`: the fastest one measured on the
-    /// development machine (`docs/benchmarks.md`), until the tuning of README step 8 exists.
-    pub fn default_for(_n: usize) -> Kernel {
-        Kernel::Dif8
+    /// The class that `ComplexFft::new` picks for length `n` on this CPU: `default_for_isa` with
+    /// `Isa::detect()`. A fixed rule from the measurements of `docs/benchmarks.md`, until the
+    /// tuning of README step 8 exists.
+    pub fn default_for(n: usize) -> Kernel {
+        Kernel::default_for_isa(n, Isa::detect())
+    }
+
+    /// The class that `ComplexFft::new` picks for length `n` with the instruction set `isa`
+    /// (D23): `Dif4` with AVX2 up to 2^19, where it was the faster one (B15), and `Dif8` for
+    /// scalar stages (B6) and for the longer lengths.
+    pub fn default_for_isa(n: usize, isa: Isa) -> Kernel {
+        if isa == Isa::Avx2 && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
     }
 
     /// Whether the class has stages in AVX2 form: the `Dif` classes, whose radix-4, radix-8 and
@@ -240,7 +248,8 @@ pub struct ComplexFft {
 impl ComplexFft {
     /// Plan for length `n` (a power of two, at least 1) with the default class for that length.
     pub fn new(n: usize) -> Result<Self, Error> {
-        Self::with_kernel(n, Kernel::default_for(n))
+        let isa = Isa::detect();
+        Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU.

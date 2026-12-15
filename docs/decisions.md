@@ -152,6 +152,7 @@ D12: the algorithm class is part of the plan
     machine (the Ryzen 3900X, one compiler).
 *   **Rejected:** a cargo feature per class (a rebuild per machine, which D22 of the C++ library
     avoids); choosing by measuring at plan time (planning time and noise, left to step 8).
+*   **Superseded in part** by D23: the default depends on the instruction set and the length.
 *   **Limit:** the default is one class for all lengths, from B3 on one machine; there is no
     tuning file or `ffttune` port yet (README step 8). `Dif4` is not tiled (B2 is its measurement).
     Plans of different classes use the same twiddle table, `n` entries.
@@ -281,7 +282,7 @@ D20: the first stage (s = 1) of Dif4 and Dif8 in AVX2
 *   **Rejected:** a size limit that keeps the scalar stage for large `N` in `Dif8` (a threshold from
     one CPU; the choice per length is README step 8).
 *   **Limit:** `Dif16` and the radix-2 stage keep a scalar first stage. `Kernel::default_for` is
-    still `Dif8`, although B13 has `Dif4` faster at most lengths: the default changes only after
+    still `Dif8` (changed by D23), although B13 has `Dif4` faster at most lengths: the default changes only after
     a run that measures both together. One CPU measured.
 
 
@@ -315,3 +316,19 @@ D22: the FFTW benchmark follows the "fresh" mode of the C++ benchmark
 *   **Rejected:** the "resident" mode as well (a transform in place destroys its input, which
     criterion cannot refill outside the timing every few runs without a custom loop).
 *   **Limit:** buffer alignment and statistics still differ (B15).
+
+
+D23: the default class depends on the instruction set and the length
+--------------------------------------------------------------------
+*   **What:** `Kernel::default_for_isa(n, isa)`: `Dif4` for `Isa::Avx2` up to n = 2^19, `Dif8`
+    otherwise. `default_for(n)` uses the instruction set of this CPU, and `ComplexFft::new` plans
+    with both. Supersedes the single default `Dif8` of D12.
+*   **Why:** B15, the run that measures both classes together as D20 asked: the AVX2 `Dif4` is
+    faster than the AVX2 `Dif8` at every length from 16 to 2^19 (by 1.0x to 2.0x), about equal
+    at 2^20 and slower at 2^21 and 2^22. With the default `Dif8` the transform took up to 4.0x the C++
+    time; now it takes 0.84x to 2.19x. Scalar stages keep `Dif8`, the fastest scalar class (B6).
+*   **Rejected:** a limit at 2^20 (equal there, 2%, within noise); a default that also looks at
+    the length for scalar stages (nothing measured changed them).
+*   **Limit:** one CPU (Ryzen 9 3900X), one run; lengths below 16 were not timed; `Dif16` and the
+    `Dit` classes have no AVX2 stages that could change the choice, except `Dif16`, which B12
+    puts behind `Dif8`. The per-machine choice is README step 8.
