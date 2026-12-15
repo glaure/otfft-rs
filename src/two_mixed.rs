@@ -30,6 +30,11 @@ pub(crate) struct TwoPhaseMixed {
     /// `W_N^i` for `i < m` and `W_N^(q m)` for `q < r`.
     lo: Vec<Complex>,
     hi: Vec<Complex>,
+    /// `lo` conjugated, for the inverse transform
+    lo_inv: Vec<Complex>,
+    /// AVX2 was detected: the row of twiddle products is computed by `avx2::twiddle_row`
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    avx2: bool,
 }
 
 /// The split `(M, R)` of `n`: `M` the largest divisor up to `sqrt(n)` that is at least 32, with
@@ -61,7 +66,10 @@ impl TwoPhaseMixed {
         let table = |count: usize, step: usize| -> Vec<Complex> {
             (0..count).map(|j| Complex::expj(-2.0 * PI * (j * step) as f64 / n as f64)).collect()
         };
-        Some(TwoPhaseMixed { m, r, plan_m: ComplexFft::new(m).ok()?, plan_r: ComplexFft::new(r).ok()?, lo: table(m, 1), hi: table(r, m) })
+        let lo = table(m, 1);
+        let lo_inv = lo.iter().map(|w| w.conj()).collect();
+        let avx2 = cfg!(target_arch = "x86_64") && crate::Isa::detect() == crate::Isa::Avx2;
+        Some(TwoPhaseMixed { m, r, plan_m: ComplexFft::new(m).ok()?, plan_r: ComplexFft::new(r).ok()?, lo, hi: table(r, m), lo_inv, avx2 })
     }
 
     /// Transform of `x` with `y` as work space (both `n` values); `factor` is the scale. With `src`
@@ -69,7 +77,9 @@ impl TwoPhaseMixed {
     pub(crate) fn run(&self, src: Option<&[Complex]>, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
         let (m, r, c) = (self.m, self.r, STRIP);
         let dir = if inverse { Direction::Inverse } else { Direction::Forward };
-        let hi: Vec<Complex> = self.hi.iter().map(|w| w.scale(factor.unwrap_or(1.0))).collect();
+        // the tables of the direction: conjugated for the inverse, `hi` with the scale
+        let hi: Vec<Complex> = self.hi.iter().map(|w| w.scale(factor.unwrap_or(1.0))).map(|w| if inverse { w.conj() } else { w }).collect();
+        let lo = if inverse { &self.lo_inv } else { &self.lo };
         let mut tile = vec![Complex::default(); c * m.max(r)];
         let mut work = vec![Complex::default(); m.max(r)];
 
@@ -77,9 +87,10 @@ impl TwoPhaseMixed {
         let input = src.unwrap_or(&*x);
         for r0 in (0..r).step_by(c) {
             let w = c.min(r - r0);
-            for (b, row) in tile.chunks_exact_mut(m).take(w).enumerate() {
-                for (mi, v) in row.iter_mut().enumerate() {
-                    *v = input[r * mi + r0 + b];
+            // `w` neighbouring values of `input` are contiguous: read them together
+            for mi in 0..m {
+                for (b, v) in input[r * mi + r0..r * mi + r0 + w].iter().enumerate() {
+                    tile[b * m + mi] = *v;
                 }
             }
             for row in tile.chunks_exact_mut(m).take(w) {
@@ -97,10 +108,16 @@ impl TwoPhaseMixed {
             let w = c.min(m - k0);
             for (b, row) in tile.chunks_exact_mut(r).take(w).enumerate() {
                 let k = k0 + b;
+                let y_row = &y[k * r..(k + 1) * r];
+                #[cfg(target_arch = "x86_64")]
+                if self.avx2 {
+                    // SAFETY: `self.avx2` is set only when `Isa::detect()` is `Avx2`.
+                    unsafe { crate::avx2::twiddle_row(row, y_row, &hi, lo, k, m) };
+                    continue;
+                }
                 let (mut q, mut rem) = (0, 0);
-                for (v, y) in row.iter_mut().zip(&y[k * r..(k + 1) * r]) {
-                    let t = hi[q] * self.lo[rem];
-                    *v = *y * if inverse { t.conj() } else { t };
+                for (v, y) in row.iter_mut().zip(y_row) {
+                    *v = *y * (hi[q] * lo[rem]);
                     // the exponent grows by `k < m` per step: at most one carry
                     rem += k;
                     if rem >= m {

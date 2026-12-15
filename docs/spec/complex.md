@@ -76,11 +76,12 @@ Rules
     prime factor above 7, lies in `ComplexFft::MIXED_TWO_PHASE_LEN` (2^19 + 1 to 6,000,000) and runs on AVX2 makes a two-phase plan on one
     thread (D60: `N = R M`, the plans of length `M` and `R` on tiles of 4 rows; `is_two_phase()` is true, `threads()` is 1). The result is
     the DFT as before (CFFT-2, CFFT-3), including the scales and `process_from` (`RealFft` of an even length whose half is in the range);
-    it differs from the plain plan by rounding only. `with_threads(0)` gives the plain plan. Speed: 0.78x of the plain time at 10^6, 0.69x to
-    0.89x from 540,000 to 6,000,000 (B46).
+    it differs from the plain plan by rounding only. `with_threads(0)` gives the plain plan. Speed: 0.67x of the plain time at 10^6, 0.65x to
+    0.86x from 540,000 to 6,000,000 (B46, B47). Phase 2 uses `avx2::twiddle_row` on AVX2 (D61).
     (`every_split_matches_the_direct_sum_in_both_directions_and_all_scales`, `new_runs_it_in_its_range_and_only_there`,
     `a_million_values_match_the_direct_sum_and_round_trip`,
-    `the_real_fft_of_two_million_reads_the_input_in_phase_1_and_matches_the_direct_sum` in `tests/two_mixed.rs`)
+    `the_real_fft_of_two_million_reads_the_input_in_phase_1_and_matches_the_direct_sum` in `tests/two_mixed.rs`,
+    `the_twiddle_row_equals_the_scalar_product_bit_for_bit` in `src/avx2.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)
