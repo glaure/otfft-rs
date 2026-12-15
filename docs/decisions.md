@@ -395,3 +395,24 @@ D26: the AVX2 stages of Dit8
     and the AVX2 stage together, at the price of other signs of zero and of non-finite values;
     not done. `Dit16` is scalar so far, and so is its `n = 8` stage, which still calls the scalar
     `dit8_stage`. One CPU measured.
+
+
+D27: the AVX2 stages of Dit16
+-----------------------------
+*   **What:** `avx2::dit16_stage`, in both forms of the instruction set (D24), as `dit8_stage`
+    (D26): the inputs are multiplied by the twiddle factors (all sixteen), then the 16-point DFT
+    of the `Dif16` stage, written as `dft16`: two 8-point DFTs, of the sums and of the
+    differences times `exp(-+2 pi i j / 16)`. With `s >= 2`, two neighbouring `q` share `p` and
+    the twiddle factors. With `s = 1`, the last stage, one vector holds the butterflies `p` and
+    `p + 1`, each lane with its own twiddle factors. A plan of 16 values is scalar (one
+    butterfly). The `n = 4` and `n = 8` stages of `Dit16` now use the AVX2 `radix4_last` and
+    `dit8_stage` (they were scalar). Same operations and order as the scalar stage, no FMA in
+    `Avx2`: the result equals the scalar one bit for bit (tested, D17). The radix-2 stage stays
+    scalar. With this every class has AVX2 stages (`Kernel::has_avx2`).
+*   **Why:** README step 4, and D12: every class stays.
+*   **Measured (B19):** 0.40 to 1.00 of the scalar `Dit16` time, 0.53 to 1.51 of the time of the AVX2
+    `Dif16` and 1.15 to 1.96 of the time of the AVX2 `Dit8`.
+*   **Limit:** a 16-point butterfly holds 16 vectors of two values, as many as the 16 `ymm`
+    registers of x86-64 with nothing left for the twiddle factors and constants, so it may spill
+    to the stack (the guess of D13 for the scalar stage; the machine code was not checked). The
+    stage is not tiled (D16). One CPU measured.

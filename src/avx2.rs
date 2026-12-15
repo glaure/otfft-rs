@@ -482,6 +482,105 @@ macro_rules! stages {
             }
         }
 
+        /// The 16-point DFT of `u`, in the order of the scalar `dit16_stage`: two 8-point DFTs, of the
+        /// sums `u[j] + u[j + 8]` and of the differences times `exp(-+2 pi i j / 16)`.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn dft16(u: [__m256d; 16], inverse: bool) -> [__m256d; 16] {
+            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+            let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            // multiplication by `cr + i * sg * ci`
+            let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
+            let a: [__m256d; 8] = std::array::from_fn(|j| _mm256_add_pd(u[j], u[j + 8]));
+            let b: [__m256d; 8] = std::array::from_fn(|j| {
+                let d = _mm256_sub_pd(u[j], u[j + 8]);
+                match j {
+                    0 => d,
+                    1 => mc(d, C1, S1),
+                    2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                    3 => mc(d, S1, C1),
+                    4 => mul_j(d, inverse),
+                    5 => mc(d, -S1, C1),
+                    6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                    _ => mc(d, -C1, S1),
+                }
+            });
+            let (even, odd) = (dft8(a, inverse), dft8(b, inverse));
+            std::array::from_fn(|i| if i % 2 == 0 { even[i / 2] } else { odd[i / 2] })
+        }
+
+        /// The AVX2 form of `ComplexFft::dit16_stage` (decimation in time): current length `n` (at
+        /// least 16), stride `s`, both powers of two, and a plan of at least 32 values. The inputs
+        /// are multiplied by the twiddle factors, then the 16-point DFT follows. As `dit8_stage`:
+        /// with `s >= 2` two neighbouring `q` share `p` and the twiddle factors; with `s = 1` (the
+        /// last stage) one vector holds the butterflies `p` and `p + 1`, each lane with its own
+        /// twiddle factors, and the outputs `p + r m` and `p + 1 + r m` are neighbours.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn dit16_stage<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let total = twiddle.len(); // the length of the plan
+            assert!(n >= 16 && n.is_power_of_two() && s.is_power_of_two() && n * s == total && total >= 32);
+            assert!(src.len() >= total && dst.len() >= total);
+            let kv = _mm256_set1_pd(k);
+            let m = n / 16; // even when `s = 1`, since then `n >= 32`
+            let step = total / n;
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            if s == 1 {
+                for p in (0..m).step_by(2) {
+                    // SAFETY: `p + 1 < m`, so the loads (`16 * p + 31 < 16 * m = total`) and the
+                    // stores (`p + 1 + 15 * m < 16 * m`) are inside the asserted lengths.
+                    let x: [__m256d; 16] = unsafe { std::array::from_fn(|i| load(sp.add(16 * p + 2 * i))) };
+                    // `x[i]` holds the inputs `2i` and `2i + 1` of `p` for `i < 8`, of `p + 1` above
+                    let u: [__m256d; 16] = std::array::from_fn(|j| {
+                        let (lo, hi) = (x[j / 2], x[j / 2 + 8]);
+                        let v = if j % 2 == 0 {
+                            _mm256_permute2f128_pd::<0x20>(lo, hi)
+                        } else {
+                            _mm256_permute2f128_pd::<0x31>(lo, hi)
+                        };
+                        let (wr, wi) = twiddle_pair(twiddle[j * p * step], twiddle[j * (p + 1) * step], inverse);
+                        mul(v, wr, wi)
+                    });
+                    for (r, v) in dft16(u, inverse).into_iter().enumerate() {
+                        // SAFETY: see above.
+                        unsafe { store(dp.add(p + r * m), scale_if::<SCALE>(v, kv)) };
+                    }
+                }
+                return;
+            }
+            for p in 0..m {
+                let tw: [(__m256d, __m256d); 16] = std::array::from_fn(|j| {
+                    let w = twiddle[j * p * step];
+                    let w = if inverse { w.conj() } else { w };
+                    (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+                });
+                for q in (0..s).step_by(2) {
+                    // Indices are below `s * n = total`: `q + 1 < s`, `16 * p + 15 < n`.
+                    // SAFETY: in bounds by the assertion on the lengths, see above.
+                    unsafe {
+                        let u: [__m256d; 16] = std::array::from_fn(|j| {
+                            mul(load(sp.add(q + s * (16 * p + j))), tw[j].0, tw[j].1)
+                        });
+                        for (r, v) in dft16(u, inverse).into_iter().enumerate() {
+                            store(dp.add(q + s * (p + r * m)), scale_if::<SCALE>(v, kv));
+                        }
+                    }
+                }
+            }
+        }
+
         /// The AVX2 form of `ComplexFft::radix16_stage`: current length `n` (at least 16), stride `s`,
         /// with `s` a power of two and at least 2, so that the butterflies `t` and `t + 1` (`t` even)
         /// share `p` and the twiddle factors. Same tiles as the scalar stage, in pairs.
