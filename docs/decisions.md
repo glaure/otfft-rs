@@ -356,3 +356,21 @@ D24: FMA as its own instruction set (`Isa::Avx2Fma`)
     FMA in the butterflies' additions (there is no multiplication to fuse), or in the scale (it
     is applied to the finished outputs, D21).
 *   **Limit:** one CPU measured. The two modules double the machine code of the AVX2 stages.
+
+
+D25: the AVX2 stages of Dit4
+----------------------------
+*   **What:** `avx2::dit4_stage` for every stage with twiddles (`n` of 8 or more), in both forms
+    of the instruction set (D24); the `n = 4` stage uses the AVX2 `radix4_last` (it was scalar).
+    The inputs of a butterfly are multiplied by the twiddle factors, then the 4-point DFT of
+    the `Dif` stages follows. With `s >= 2`, two neighbouring `q` share `p` and the twiddle
+    factors, as in D17. With `s = 1`, which is the last stage, one vector holds the butterflies
+    `p` and `p + 1`: the inputs `4p + j` and `4p + 4 + j` are sorted into one vector per `j`
+    with `permute2f128`, each lane has its own twiddle factor, and the outputs are neighbours.
+    Same operations and order as the scalar stage, no FMA in `Avx2`: the result equals the scalar
+    one bit for bit (tested, D17). The radix-2 stage stays scalar.
+*   **Why:** README step 4, and D12: every class stays.
+*   **Measured (B17):** 0.14 to 0.72 of the scalar `Dit4` time, and 0.96 to 1.11 of the time of
+    the AVX2 `Dif4`.
+*   **Limit:** `Dit8` and `Dit16` are scalar so far, and so are their `n = 4` stages, which still
+    call the scalar `radix4_last`. One CPU measured.

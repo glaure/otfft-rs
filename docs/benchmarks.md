@@ -564,3 +564,32 @@ B16: `Avx2Fma` next to `Avx2`
 multiply-add gives a small gain on this CPU, up to 9% for `Dif4` and about 1% to 2% for `Dif8`, each
 length near the noise of one run. The C++ library measured 5% to 7%
 over all sizes on an Intel CPU (its D21); not measured here. One CPU only.
+
+
+B17: AVX2 `Dit4` next to scalar `Dit4` and AVX2 `Dif4`
+-------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). Load average 0.9 to 1.3
+    (a single pass, so noise of about 5% applies, B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot
+    'complex_fwd/otfft-rs-(Dit4|Dif4)(-Avx2)?/'`, in place, no scaling, no copy, median of
+    criterion's estimate. `-Avx2` is `Isa::Avx2`, the other `Dit4` column is `Isa::Scalar`.
+
+| N         | Dit4 scalar | Dit4-Avx2 | Avx2 / scalar | Dif4-Avx2 | Dit4-Avx2 / Dif4-Avx2 |
+|----------:|------------:|----------:|--------------:|----------:|----------------------:|
+| 16        | 140 ns | 29 ns | 0.21 | 26 ns | 1.11 |
+| 32        | 334 ns | 76 ns | 0.23 | 69 ns | 1.09 |
+| 64        | 672 ns | 108 ns | 0.16 | 105 ns | 1.02 |
+| 256       | 3.04 µs | 429 ns | 0.14 | 411 ns | 1.04 |
+| 1024      | 14.35 µs | 2.45 µs | 0.17 | 2.36 µs | 1.04 |
+| 2048      | 29.01 µs | 5.12 µs | 0.18 | 5.35 µs | 0.96 |
+| 4096      | 60.22 µs | 10.34 µs | 0.17 | 10.02 µs | 1.03 |
+| 8192      | 132.72 µs | 26.27 µs | 0.20 | 25.64 µs | 1.02 |
+| 16384     | 276.63 µs | 55.62 µs | 0.20 | 51.46 µs | 1.08 |
+| 32768     | 573.55 µs | 129.13 µs | 0.23 | 120.79 µs | 1.07 |
+| 65536     | 1.17 ms | 238.51 µs | 0.20 | 240.41 µs | 0.99 |
+| 131072    | 2.59 ms | 605.96 µs | 0.23 | 587.33 µs | 1.03 |
+| 262144    | 5.40 ms | 1.29 ms | 0.24 | 1.25 ms | 1.03 |
+| 1048576   | 30.21 ms | 21.62 ms | 0.72 | 21.58 ms | 1.00 |
+
+**Reading:** the AVX2 `Dit4` takes 0.14 to 0.72 of the scalar `Dit4` time, and 0.96 to 1.11 of the
+time of the AVX2 `Dif4`. Nothing here says what the order is on another CPU. One CPU only.

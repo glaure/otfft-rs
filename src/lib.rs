@@ -211,9 +211,10 @@ impl Kernel {
 
     /// Whether the class has stages in AVX2 form: the `Dif` classes, whose radix-4, radix-8 and
     /// radix-16 stages with a stride of 2 or more are vectorised (D17, D18, D19), and the first
-    /// stage (stride 1) of `Dif4` and `Dif8` (D20). The `Dit` classes are scalar so far.
+    /// stage (stride 1) of `Dif4` and `Dif8` (D20); and `Dit4` (D25). `Dit8` and `Dit16` are scalar
+    /// so far.
     pub fn has_avx2(self) -> bool {
-        matches!(self, Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16)
+        matches!(self, Kernel::Dif4 | Kernel::Dif8 | Kernel::Dif16 | Kernel::Dit4)
     }
 
     /// Largest radix of the stages.
@@ -410,8 +411,8 @@ impl ComplexFft {
             let k = factor.filter(|_| n == self.n);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
-                4 => scaled!(k, self.radix4_last(src, dst, s, inverse)),
-                _ => scaled!(k, self.dit4_stage(src, dst, n, s, inverse)),
+                4 => scaled!(k, self.radix4_last_isa(src, dst, s, inverse)),
+                _ => scaled!(k, self.dit4_stage_isa(src, dst, n, s, inverse)),
             }
             in_x = !in_x;
             n *= 4;
@@ -783,6 +784,13 @@ impl ComplexFft {
         #[cfg(target_arch = "x86_64")]
         avx2_stage!(self, s >= 2, radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         self.radix16_stage::<SCALE>(src, dst, n, s, inverse, k);
+    }
+
+    /// `dit4_stage` in the instruction set of the plan.
+    fn dit4_stage_isa<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], n: usize, s: usize, inverse: bool, k: f64) {
+        #[cfg(target_arch = "x86_64")]
+        avx2_stage!(self, n >= 8, dit4_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
+        self.dit4_stage::<SCALE>(src, dst, n, s, inverse, k);
     }
 
     /// `radix4_last` in the instruction set of the plan.
