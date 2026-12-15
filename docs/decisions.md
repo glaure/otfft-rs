@@ -1034,3 +1034,21 @@ D60: two-phase transform for a length that is not a power of two (C++ D40, D61)
     uneven `M`, `R`).
 *   **Not done:** threads for the mixed lengths; strips of other widths than 4 (not tried); vector gather and scatter of the tiles; the
     split for lengths with a prime factor above 7 (Bluestein).
+
+
+D61: phase 2 of the mixed two-phase transform in AVX2, and the order of the phase-1 gather
+-----------------------------------------------------------------------------------------
+*   **Decision:** `avx2::twiddle_row` computes the row of phase 2, `y[r] * hi[q] * lo[rem]` with `r k = q m + rem`, two values per
+    vector: the two table entries are loaded as 128-bit halves, multiplied, and multiplied with `y` (the same operations in the same
+    order as the scalar code, no fma, so the result equals it bit for bit). The inverse transform uses conjugated tables (`lo_inv`
+    in the plan, `hi` conjugated per call) instead of conjugating the product, which is the same value. The phase-1 gather reads
+    the `w` neighbouring values of the input together (`mi` outer, `b` inner), so each cache line of the input is read once per strip.
+*   **Why:** a profile of 10^6 after D60 (B46) had 56% of the time in the glue of `TwoPhaseMixed::run` and 41% in the stages.
+    After this change `run` is 37% and `twiddle_row` 14% (perf, 200 calls).
+*   **Tried, not kept (A/B on 10^6 and 5,000,000, B47):** the same order change for the phase-1 store into `y` and for the phase-2
+    scatter into `x` (reading the tile with a stride of a row): 10^6 got slower (15.2 ms against 13.7 ms before the change; each of the
+    two alone: 14.2 ms); a strip of 8 instead of 4: 12.4 ms against 11.55 ms at 10^6 (faster at 2,000,000: 29.2 against 30.5 ms).
+*   **Limit:** AVX2 only (other plans keep the scalar loop); the remaining copies of `run` (gather, store and scatter of 16-byte values
+    with a stride) are memory bound and not vectorized; one thread.
+*   **Not done:** a blocked transpose for the stores (instead of the strided scatter); non-temporal stores for the phase-1 rows (C++ D62:
+    with several threads only); a strip width by length (8 from about 2,000,000).

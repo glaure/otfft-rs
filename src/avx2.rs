@@ -1090,5 +1090,87 @@ macro_rules! stages {
     };
 }
 
+/// Phase 2 of the two-phase transform for lengths that are not a power of two (D60, D61):
+/// `out[r] = y[r] * hi[r k div m] * lo[r k mod m]` for `r` in `0..out.len()`, two values per vector.
+/// The exponent `r k` is tracked as `q m + rem` (at most one carry per step because `k < m`), the
+/// tables are read by indexing (so out-of-range indices panic) and `hi` and `lo` may be the
+/// conjugated tables for an inverse transform. Rounds as the scalar `y * (hi * lo)`, bit for bit.
+///
+/// # Safety
+/// The caller must have checked that the CPU has AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn twiddle_row(out: &mut [Complex], y: &[Complex], hi: &[Complex], lo: &[Complex], k: usize, m: usize) {
+    assert!(y.len() == out.len() && k < m && lo.len() >= m);
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn cmul(a: __m256d, w: __m256d) -> __m256d {
+        let (wr, wi) = (_mm256_movedup_pd(w), _mm256_permute_pd::<0b1111>(w));
+        let swapped = _mm256_permute_pd::<0b0101>(a);
+        // even lanes: re * wr - im * wi, odd lanes: im * wr + re * wi (the scalar order, no fma)
+        _mm256_addsub_pd(_mm256_mul_pd(a, wr), _mm256_mul_pd(swapped, wi))
+    }
+    // SAFETY (all loads and stores): `c` is a reference to a `Complex` (`repr(C)`, two `f64`), so
+    // 16 bytes are readable from it; the stores below are at `i` and `i + 1` with `i + 2 <= len`.
+    let load2 = |c: &Complex| unsafe { _mm_loadu_pd(c as *const Complex as *const f64) };
+    let n = out.len();
+    let (mut q, mut rem) = (0usize, 0usize);
+    let mut step = || {
+        let at = (q, rem);
+        rem += k;
+        if rem >= m {
+            rem -= m;
+            q += 1;
+        }
+        at
+    };
+    let mut i = 0;
+    while i + 2 <= n {
+        let ((q0, r0), (q1, r1)) = (step(), step());
+        let h = _mm256_set_m128d(load2(&hi[q1]), load2(&hi[q0]));
+        let l = _mm256_set_m128d(load2(&lo[r1]), load2(&lo[r0]));
+        // SAFETY: `y[i..i + 2]` and `out[i..i + 2]` are in range (`i + 2 <= n`, `y.len() == n`).
+        unsafe {
+            let a = _mm256_loadu_pd(y.as_ptr().add(i) as *const f64);
+            _mm256_storeu_pd(out.as_mut_ptr().add(i) as *mut f64, cmul(a, cmul(h, l)));
+        }
+        i += 2;
+    }
+    if i < n {
+        let (q0, r0) = step();
+        out[i] = y[i] * (hi[q0] * lo[r0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_twiddle_row_equals_the_scalar_product_bit_for_bit() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let (m, r) = (35usize, 36usize);
+        let n = m * r;
+        let w = |e: usize| Complex::expj(-2.0 * std::f64::consts::PI * e as f64 / n as f64);
+        let lo: Vec<Complex> = (0..m).map(w).collect();
+        let hi: Vec<Complex> = (0..r).map(|q| w(q * m).scale(0.5)).collect();
+        // even and odd lengths, to cover the scalar tail
+        for len in [r, r - 1, 1, 2, 3] {
+            let y: Vec<Complex> = (0..len).map(|i| Complex::new(i as f64 * 0.3 - 1.0, (i * i) as f64 * 0.01)).collect();
+            for k in [0, 1, 7, m - 1] {
+                let mut out = vec![Complex::default(); len];
+                // SAFETY: AVX2 was checked above.
+                unsafe { twiddle_row(&mut out, &y, &hi, &lo, k, m) };
+                for (i, (&got, &v)) in out.iter().zip(&y).enumerate() {
+                    let e = i * k;
+                    let want = v * (hi[e / m] * lo[e % m]);
+                    assert!(got.re.to_bits() == want.re.to_bits() && got.im.to_bits() == want.im.to_bits(), "len {len} k {k} i {i}");
+                }
+            }
+        }
+    }
+}
+
 stages!(plain, "avx2", cmul_plain);
 stages!(fused, "avx2,fma", cmul_fused);

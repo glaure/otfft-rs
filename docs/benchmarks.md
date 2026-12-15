@@ -1568,3 +1568,23 @@ B46: two-phase transform for the mixed radix
 *   **Real FFT:** 10^6 (half transform of 500,000, outside the range) 6.45 ms against 6.56 ms in B45 (noise); 2 10^6 is in the range (test
     `the_real_fft_of_two_million_reads_the_input_in_phase_1_and_matches_the_direct_sum`), not measured.
 *   **Not claimed:** the same gain on another CPU (the cache sizes set where it pays), or with threads.
+
+
+B47: AVX2 phase 2 for the mixed two-phase transform
+---------------------------------------------------
+*   **Machine, compiler:** as B46. Same A/B program as B46 (best of 8 rounds of 10 calls, complex forward, unscaled); `cargo bench --features fftw
+    --bench four_way -- --lib otfft-rs --kinds complex,real --sizes smooth` for the table.
+
+| N | plain plan | two-phase, B46 code | two-phase, gather order only | two-phase, with `twiddle_row` |
+|--:|-----------:|--------------------:|-----------------------------:|------------------------------:|
+| 540000 | 7.0 ms | 6.15 ms | not run | 6.0 ms |
+| 720000 | 12.7 ms | 9.03 ms | not run | 8.3 ms |
+| 1000000 | 17.3 ms | 13.72 ms | 12.5 to 12.9 ms | 11.55 ms |
+| 2000000 | 44.1 ms | 33.82 ms | not run | 30.5 to 31.1 ms |
+| 5000000 | 111 ms | 92.71 ms | 83.8 to 84.6 ms | 80.9 to 81.1 ms |
+
+*   **four_way (otfft-rs, complex, smooth):** 10^6 11.72 ms (13.41 ms in B46; 17.27 ms in B45; best of C++, RustFFT, FFTW 10.01 ms in B44, so
+    1.17x); 100000 491 µs (485 µs in B46, plain plan: noise). Real FFT 10^6 6.46 ms (half transform outside the range).
+*   **Profile at 10^6 (perf, cycles by function):** `run` 37%, radix-5 stages 27%, first radix-8 stage 19%, `twiddle_row` 14%; was 56%, 24%, 17%
+    before (B46 code).
+*   **Not claimed:** the same gain on another CPU; the C++ library was not re-run for this entry.
