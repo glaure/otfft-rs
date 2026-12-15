@@ -1189,3 +1189,29 @@ Bluestein (a prime factor above 7):
 *   **Not measured:** other CPUs; the break-even between Bluestein and a direct radix for a prime factor of 11 to 100 (D13,
     D45: no direct radix exists here); the padding to a smooth length instead of a power of two (the padded length of
     11 is 32, of 100,003 is 262,144); forward only.
+
+
+B36: mixed radix with radix-specific butterflies
+------------------------------------------------
+*   **Machine, compiler, crates:** as B35 (Ryzen 9 3900X, rustc 1.100.0; `rustfft` 6.4.1); load average 0.1 when
+    it started. One pass, noise of 5% (B3, B4).
+*   **Command:** `cargo bench --bench other_lengths -- --noplot mixed_radix`, as B35. "Before" is B35 (generic stage,
+    `r^2` complex multiplications per butterfly, twiddle factor read for every value); "after" has the butterflies of D52
+    for the radices 2, 3, 4, 5 and 7 and reads the twiddle factors once per `p`. "RustFFT" is this run's.
+
+| N | before (B35) | after | after / before | rustfft | after / rustfft |
+|--:|-------------:|------:|---------------:|--------:|----------------:|
+| 12 | 176 ns | 84 ns | 0.48 | 16 ns | 5.33 |
+| 60 | 1.4 µs | 375 ns | 0.28 | 92 ns | 4.09 |
+| 360 | 10.4 µs | 2.3 µs | 0.22 | 722 ns | 3.21 |
+| 1000 | 41.0 µs | 6.9 µs | 0.17 | 2.7 µs | 2.58 |
+| 5040 | 240.9 µs | 42.2 µs | 0.18 | 15.8 µs | 2.67 |
+| 10080 | 512.6 µs | 92.3 µs | 0.18 | 32.8 µs | 2.81 |
+| 59049 | 2.64 ms | 678.8 µs | 0.26 | 268.3 µs | 2.53 |
+| 100000 | 6.59 ms | 1.07 ms | 0.16 | 465.2 µs | 2.30 |
+| 1000000 | 85.14 ms | 21.16 ms | 0.25 | 10.21 ms | 2.07 |
+
+*   **Reading:** the mixed-radix transform takes 0.16 to 0.48 of its earlier time (0.16 to 0.28 from N = 60), and is
+    2.1x to 5.3x the time of RustFFT instead of 8x to 16x (5.3x at 12, 2.1x at 10^6). Still scalar code with one
+    complex value at a time; the C++ library has AVX passes for the radices 3, 5 and 7 (its D28, D64; not read here).
+    One CPU; forward only.

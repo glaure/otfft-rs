@@ -1,11 +1,14 @@
-//! Mixed-radix Stockham stages for lengths `2^a 3^b 5^c 7^d` (README step 6, D44).
+//! Mixed-radix Stockham stages for lengths `2^a 3^b 5^c 7^d` (README step 6, D44, D52).
 //!
-//! The same decimation-in-frequency autosort scheme as the power-of-two stages, with one generic
-//! stage for any radix `r` (4, 2, 3, 5 or 7 here): the `r` inputs of a butterfly are `N/r` apart in
-//! the stride-`s` layout, an `r`-point DFT with the `r`-th roots of unity gives the outputs, and
-//! output `t` is multiplied by `exp(-+2 pi i p t / n)` from the plan's twiddle table. Scalar code;
-//! the radix-specific butterflies and SIMD stages are not done (see D44).
+//! The same decimation-in-frequency autosort scheme as the power-of-two stages, one stage per
+//! radix `r` (7, 5, 3, then 4 and a 2): the `r` inputs of a butterfly are `N/r` apart in the
+//! stride-`s` layout, a butterfly specific to the radix gives the `r` outputs, and output `t` is
+//! multiplied by `exp(-+2 pi i p t / n)` from the plan's twiddle table (read once per `p`, not per
+//! value). The butterflies of 3, 5 and 7 use the symmetry of the roots of unity: for `a_j` and
+//! `a_(r-j)` the sum and the difference, so a prime radix `r` needs `(r - 1)^2` real multiplications
+//! rather than `r^2` complex ones (`4 r^2` real). Scalar code; SIMD stages are not done.
 
+use crate::small::{dft4, dir, mj};
 use crate::{Complex, scale_if};
 
 /// The radices of a length `n` made only of the factors 2, 3, 5 and 7, largest first (pairs of
@@ -30,44 +33,127 @@ pub(crate) fn radices(n: usize) -> Option<Vec<usize>> {
     (n >= 1 && rest == 1).then_some(out)
 }
 
-/// The `r`-th roots of unity `exp(-2 pi i k / r)` for `k` in `0..r`.
-pub(crate) fn roots(r: usize) -> Vec<Complex> {
-    (0..r).map(|k| Complex::expj(-2.0 * std::f64::consts::PI * k as f64 / r as f64)).collect()
+/// `cos(2 pi k / r)` and `sin(2 pi k / r)` for `k` in `0..=(r - 1) / 2`, for r = 3, 5 and 7.
+const COS3: [f64; 2] = [1.0, -0.5];
+const SIN3: [f64; 2] = [0.0, 0.866_025_403_784_438_6];
+const COS5: [f64; 3] = [1.0, 0.309_016_994_374_947_45, -0.809_016_994_374_947_5];
+const SIN5: [f64; 3] = [0.0, 0.951_056_516_295_153_5, 0.587_785_252_292_473_1];
+const COS7: [f64; 4] = [1.0, 0.623_489_801_858_733_6, -0.222_520_933_956_314_4, -0.900_968_867_902_419_1];
+const SIN7: [f64; 4] = [0.0, 0.781_831_482_468_029_8, 0.974_927_912_181_823_6, 0.433_883_739_117_558_1];
+
+/// The DFT of an odd prime number `R = 2 H + 1` of values: with `s_j = a_j + a_(R-j)` and
+/// `d_j = a_j - a_(R-j)`, `X[m] = a_0 + sum over j of cos(2 pi j m / R) s_j - i sin(2 pi j m / R) d_j`
+/// and `X[R-m]` has the sign of the sine term reversed.
+#[inline(always)]
+fn dft_odd<const R: usize, const H: usize, const INV: bool>(a: [Complex; R], cos: [f64; H], sin: [f64; H]) -> [Complex; R] {
+    // `cos[k - 1]` and `sin[k - 1]` are `cos` and `sin` of `2 pi k / R` for `k` in `1..=H`
+    let mut out = [Complex::default(); R];
+    let mut sum = [Complex::default(); H];
+    let mut dif = [Complex::default(); H];
+    let mut x0 = a[0];
+    for j in 0..H {
+        sum[j] = a[j + 1] + a[R - 1 - j];
+        dif[j] = a[j + 1] - a[R - 1 - j];
+        x0 = x0 + sum[j];
+    }
+    out[0] = x0;
+    for m in 1..=H {
+        let (mut t, mut u) = (a[0], Complex::default());
+        for j in 1..=H {
+            let idx = (j * m) % R;
+            let (c, sg) = if idx <= H { (cos[idx - 1], sin[idx - 1]) } else { (cos[R - idx - 1], -sin[R - idx - 1]) };
+            t = t + sum[j - 1].scale(c);
+            u = u + dif[j - 1].scale(sg);
+        }
+        let u = mj::<INV>(u);
+        out[m] = t + u;
+        out[R - m] = t - u;
+    }
+    out
 }
 
-/// One stage with the radix `r`: `src` to `dst`, current length `n` (a multiple of `r`), stride `s`,
-/// `total = n * s` the length of the plan, `twiddle` its table (`exp(-2 pi i k / total)`), `roots`
-/// the `r`-th roots of unity. The scale `k` is applied if `SCALE`.
+#[inline(always)]
+fn dft<const R: usize, const INV: bool>(a: [Complex; R]) -> [Complex; R] {
+    // one arm per radix; the others are not reached for this `R`
+    let mut out = [Complex::default(); R];
+    match R {
+        2 => {
+            out[0] = a[0] + a[1];
+            out[1] = a[0] - a[1];
+        }
+        4 => out.copy_from_slice(&dft4::<INV>([a[0], a[1], a[2], a[3]])),
+        3 => out.copy_from_slice(&dft_odd::<3, 1, INV>([a[0], a[1], a[2]], [COS3[1]], [SIN3[1]])),
+        5 => out.copy_from_slice(&dft_odd::<5, 2, INV>(
+            [a[0], a[1], a[2], a[3], a[4]],
+            [COS5[1], COS5[2]],
+            [SIN5[1], SIN5[2]],
+        )),
+        7 => out.copy_from_slice(&dft_odd::<7, 3, INV>(
+            [a[0], a[1], a[2], a[3], a[4], a[5], a[6]],
+            [COS7[1], COS7[2], COS7[3]],
+            [SIN7[1], SIN7[2], SIN7[3]],
+        )),
+        _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_r<const R: usize, const SCALE: bool, const INV: bool>(
+    src: &[Complex],
+    dst: &mut [Complex],
+    twiddle: &[Complex],
+    n: usize,
+    s: usize,
+    k: f64,
+) {
+    let m = n / R;
+    let step = twiddle.len() / n; // twiddle index of `exp(-2 pi i / n)`
+    for p in 0..m {
+        let mut w = [Complex::new(1.0, 0.0); R];
+        for (t, v) in w.iter_mut().enumerate().skip(1) {
+            *v = dir::<INV>(twiddle[t * p * step]);
+        }
+        for q in 0..s {
+            let a: [Complex; R] = std::array::from_fn(|j| src[q + s * (p + j * m)]);
+            let y = dft::<R, INV>(a);
+            for (t, v) in y.iter().enumerate() {
+                let out = if p == 0 || t == 0 { *v } else { *v * w[t] };
+                dst[q + s * (R * p + t)] = scale_if::<SCALE>(out, k);
+            }
+        }
+    }
+}
+
+/// One stage with the radix `r` (2, 3, 4, 5 or 7): `src` to `dst`, current length `n` (a multiple
+/// of `r`), stride `s`, `twiddle` the plan's table (`exp(-2 pi i k / total)`, `total = n * s`). The
+/// scale `k` is applied if `SCALE`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stage<const SCALE: bool>(
     src: &[Complex],
     dst: &mut [Complex],
     twiddle: &[Complex],
-    roots: &[Complex],
     n: usize,
     s: usize,
     r: usize,
     inverse: bool,
     k: f64,
 ) {
-    let m = n / r;
-    let step = twiddle.len() / n; // twiddle index of `exp(-2 pi i / n)`
-    let conj = |w: Complex| if inverse { w.conj() } else { w };
-    let mut a = [Complex::default(); 7];
-    for p in 0..m {
-        for q in 0..s {
-            for (j, v) in a.iter_mut().enumerate().take(r) {
-                *v = src[q + s * (p + j * m)];
+    macro_rules! go {
+        ($r:literal) => {
+            if inverse {
+                stage_r::<$r, SCALE, true>(src, dst, twiddle, n, s, k)
+            } else {
+                stage_r::<$r, SCALE, false>(src, dst, twiddle, n, s, k)
             }
-            for t in 0..r {
-                // `sum over j of a[j] * root^(j t)`, then the twiddle factor `w_n^(p t)`
-                let mut sum = a[0];
-                for (j, v) in a.iter().enumerate().take(r).skip(1) {
-                    sum = sum + *v * conj(roots[(j * t) % r]);
-                }
-                let out = if t == 0 { sum } else { sum * conj(twiddle[t * p * step]) };
-                dst[q + s * (r * p + t)] = scale_if::<SCALE>(out, k);
-            }
-        }
+        };
+    }
+    match r {
+        2 => go!(2),
+        3 => go!(3),
+        4 => go!(4),
+        5 => go!(5),
+        7 => go!(7),
+        _ => unreachable!("the radices are 2, 3, 4, 5 and 7"),
     }
 }

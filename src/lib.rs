@@ -354,8 +354,6 @@ pub struct ComplexFft {
     /// The radices of a mixed-radix plan (D44), largest first; empty for a power of two, where
     /// `kernel` and `isa` choose the stages.
     radices: Vec<usize>,
-    /// For each radix of `radices`, its roots of unity `exp(-2 pi i k / r)`.
-    roots: Vec<Vec<Complex>>,
     /// The data of a Bluestein plan (D45), for a length with a prime factor above 7.
     bluestein: Option<Box<bluestein::Bluestein>>,
     /// The two-phase plan on several threads (D46); `None` for one thread.
@@ -394,15 +392,13 @@ impl ComplexFft {
                 isa,
                 twiddle: Vec::new(),
                 radices: Vec::new(),
-                roots: Vec::new(),
                 bluestein: Some(Box::new(bluestein)),
                 threaded: None,
                 straight: false,
             });
         };
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        let roots = radices.iter().map(|&r| mixed::roots(r)).collect();
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots, bluestein: None, threaded: None, straight: false })
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, bluestein: None, threaded: None, straight: false })
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -421,7 +417,7 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new(), bluestein: None, threaded: None, straight: false })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, straight: false })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
@@ -605,10 +601,9 @@ impl ComplexFft {
         for (i, &r) in self.radices.iter().enumerate() {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
-            let roots = &self.roots[i];
             match factor.filter(|_| i == last) {
-                Some(k) => mixed::stage::<true>(src, dst, &self.twiddle, roots, n, s, r, inverse, k),
-                None => mixed::stage::<false>(src, dst, &self.twiddle, roots, n, s, r, inverse, 1.0),
+                Some(k) => mixed::stage::<true>(src, dst, &self.twiddle, n, s, r, inverse, k),
+                None => mixed::stage::<false>(src, dst, &self.twiddle, n, s, r, inverse, 1.0),
             }
             n /= r;
             s *= r;
