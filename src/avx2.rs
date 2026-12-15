@@ -1,399 +1,434 @@
 //! AVX2 stages (README step 4, D17). One `__m256d` holds two `Complex` values.
 //!
-//! Every function here is `unsafe` for one reason: it has the `avx2` target feature, so the caller
-//! must have checked `is_x86_feature_detected!("avx2")`. `ComplexFft` does that once, in
-//! `Isa::is_available`, and only a plan with `Isa::Avx2` calls into this module. The memory
+//! The stages are written once and compiled twice (D24): `plain` has the target feature `avx2`,
+//! `fused` has `avx2` and `fma` and differs only in the complex multiplication, which is one
+//! fused multiply-add and subtract there (`Isa::Avx2Fma`).
+//!
+//! Every function here is `unsafe` for one reason: it has target features, so the caller must
+//! have checked `is_x86_feature_detected!` for them. `ComplexFft` does that once, in
+//! `Isa::is_available`, and only a plan with the matching `Isa` calls into a module. The memory
 //! accesses are inside the slices: each function asserts the length of its buffers on entry, and
 //! the index arithmetic below stays under that length (comment at each access).
 //!
-//! The arithmetic is the same additions and multiplications as the scalar stages, in the same
-//! order and without fused multiply-add, so the result equals the scalar one bit for bit.
+//! `plain`: the arithmetic is the same additions and multiplications as the scalar stages, in the
+//! same order and without fused multiply-add, so the result equals the scalar one bit for bit.
+//! `fused`: the same, except that `a * w` and the final subtraction or addition of the complex
+//! multiplication are rounded once, so the result differs from the scalar one in the last bits.
 
 use crate::Complex;
 use std::arch::x86_64::*;
 
-/// `a * w` for two complex values in `a` and the factor `w` (real and imaginary part broadcast
-/// in `wr` and `wi`).
-#[inline]
-#[target_feature(enable = "avx2")]
-fn mul(a: __m256d, wr: __m256d, wi: __m256d) -> __m256d {
-    let swapped = _mm256_permute_pd::<0b0101>(a); // [im, re] of each value
-    // even lanes: re * wr - im * wi, odd lanes: im * wr + re * wi
-    _mm256_addsub_pd(_mm256_mul_pd(a, wr), _mm256_mul_pd(swapped, wi))
+/// `a * wr` and `swapped * wi` combined without fused multiply-add: two products, then the
+/// alternating subtraction and addition.
+macro_rules! cmul_plain {
+    ($a:expr, $wr:expr, $swapped:expr, $wi:expr) => {
+        _mm256_addsub_pd(_mm256_mul_pd($a, $wr), _mm256_mul_pd($swapped, $wi))
+    };
 }
 
-/// Multiplication by -i (forward) or +i (inverse): `(re, im)` to `(im, -re)` or `(-im, re)`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn mul_j(z: __m256d, inverse: bool) -> __m256d {
-    let swapped = _mm256_permute_pd::<0b0101>(z);
-    let sign = if inverse { _mm256_set_pd(0.0, -0.0, 0.0, -0.0) } else { _mm256_set_pd(-0.0, 0.0, -0.0, 0.0) };
-    _mm256_xor_pd(swapped, sign)
+/// The same with the first product fused into the alternating subtraction and addition.
+macro_rules! cmul_fused {
+    ($a:expr, $wr:expr, $swapped:expr, $wi:expr) => {
+        _mm256_fmaddsub_pd($a, $wr, _mm256_mul_pd($swapped, $wi))
+    };
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-fn load(p: *const Complex) -> __m256d {
-    // SAFETY: the callers pass a pointer to two `Complex` (32 bytes) inside a slice.
-    unsafe { _mm256_loadu_pd(p as *const f64) }
-}
+/// Defines the module `$name` with all the stages, compiled with the target features
+/// `$features` and the complex multiplication `$cmul`.
+macro_rules! stages {
+    ($name:ident, $features:literal, $cmul:ident) => {
+        pub(crate) mod $name {
+            use super::*;
 
-#[inline]
-#[target_feature(enable = "avx2")]
-fn store(p: *mut Complex, v: __m256d) {
-    // SAFETY: the callers pass a pointer to two `Complex` (32 bytes) inside a slice.
-    unsafe { _mm256_storeu_pd(p as *mut f64, v) }
-}
-
-/// The 4-point DFT of `a, b, c, d` without twiddles, in the order of the scalar `radix4_stage`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn dft4(a: __m256d, b: __m256d, c: __m256d, d: __m256d, inverse: bool) -> [__m256d; 4] {
-    let apc = _mm256_add_pd(a, c);
-    let amc = _mm256_sub_pd(a, c);
-    let bpd = _mm256_add_pd(b, d);
-    let jbmd = mul_j(_mm256_sub_pd(b, d), inverse);
-    [
-        _mm256_add_pd(apc, bpd),
-        _mm256_add_pd(amc, jbmd),
-        _mm256_sub_pd(apc, bpd),
-        _mm256_sub_pd(amc, jbmd),
-    ]
-}
-
-/// The AVX2 form of `ComplexFft::radix4_stage`: current length `n` (at least 8), stride `s`, with
-/// `s` a power of two and at least 2. `twiddle` is the table of the plan (`total` entries).
-///
-/// # Safety
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix4_stage(
-    src: &[Complex],
-    dst: &mut [Complex],
-    twiddle: &[Complex],
-    n: usize,
-    s: usize,
-    inverse: bool,
-) {
-    let total = n * s; // the length of the plan
-    assert!(s >= 2 && s.is_multiple_of(2) && n >= 8 && twiddle.len() == total);
-    assert!(src.len() >= total && dst.len() >= total);
-    let m = n / 4;
-    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-    let plan_step = total / n; // twiddle index of `exp(-2 pi i / n)`
-    for p in 0..m {
-        let tw = |k: usize| {
-            let w = twiddle[k * p * plan_step];
-            if inverse { w.conj() } else { w }
-        };
-        let (w1, w2, w3) = (tw(1), tw(2), tw(3));
-        let (w1r, w1i) = (_mm256_set1_pd(w1.re), _mm256_set1_pd(w1.im));
-        let (w2r, w2i) = (_mm256_set1_pd(w2.re), _mm256_set1_pd(w2.im));
-        let (w3r, w3i) = (_mm256_set1_pd(w3.re), _mm256_set1_pd(w3.im));
-        for q in (0..s).step_by(2) {
-            // Indices are below `s * n = total`: `q + 1 < s`, `p + 3 * m < n`.
-            // SAFETY: in bounds by the assertion on the lengths, see above.
-            unsafe {
-                let a = load(sp.add(q + s * p));
-                let b = load(sp.add(q + s * (p + m)));
-                let c = load(sp.add(q + s * (p + 2 * m)));
-                let d = load(sp.add(q + s * (p + 3 * m)));
-                let [o0, o1, o2, o3] = dft4(a, b, c, d, inverse);
-                store(dp.add(q + s * (4 * p)), o0);
-                store(dp.add(q + s * (4 * p + 1)), mul(o1, w1r, w1i));
-                store(dp.add(q + s * (4 * p + 2)), mul(o2, w2r, w2i));
-                store(dp.add(q + s * (4 * p + 3)), mul(o3, w3r, w3i));
-            }
+        /// `a * w` for two complex values in `a` and the factor `w` (real and imaginary part broadcast
+        /// in `wr` and `wi`).
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn mul(a: __m256d, wr: __m256d, wi: __m256d) -> __m256d {
+            let swapped = _mm256_permute_pd::<0b0101>(a); // [im, re] of each value
+            // even lanes: re * wr - im * wi, odd lanes: im * wr + re * wi
+            $cmul!(a, wr, swapped, wi)
         }
-    }
-}
 
-/// The AVX2 form of `ComplexFft::radix4_stage` for the first stage (`s = 1`), `n` a power of two
-/// and at least 8: the butterflies `p` and `p + 1` (`p` even) in one vector, as in
-/// `radix8_stage`. `twiddle` is the table of the plan (`n` entries, so the step is 1).
-///
-/// # Safety
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix4_first(
-    src: &[Complex],
-    dst: &mut [Complex],
-    twiddle: &[Complex],
-    inverse: bool,
-) {
-    let n = twiddle.len();
-    assert!(n >= 8 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
-    let m = n / 4; // even
-    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-    for p in (0..m).step_by(2) {
-        let tw = |k: usize| twiddle_pair(twiddle[k * p], twiddle[k * (p + 1)], inverse);
-        let ((w1r, w1i), (w2r, w2i), (w3r, w3i)) = (tw(1), tw(2), tw(3));
-        // SAFETY: `p + 1 < m`, so the loads are below `4 * m = n` and the stores below
-        // `4 * (p + 2) <= n`, the asserted lengths.
-        unsafe {
-            let [o0, o1, o2, o3] = dft4(
-                load(sp.add(p)),
-                load(sp.add(p + m)),
-                load(sp.add(p + 2 * m)),
-                load(sp.add(p + 3 * m)),
-                inverse,
-            );
-            let (o1, o2, o3) = (mul(o1, w1r, w1i), mul(o2, w2r, w2i), mul(o3, w3r, w3i));
-            // low lanes: the outputs of `p`; high lanes: of `p + 1`
-            store(dp.add(4 * p), _mm256_permute2f128_pd::<0x20>(o0, o1));
-            store(dp.add(4 * p + 2), _mm256_permute2f128_pd::<0x20>(o2, o3));
-            store(dp.add(4 * p + 4), _mm256_permute2f128_pd::<0x31>(o0, o1));
-            store(dp.add(4 * p + 6), _mm256_permute2f128_pd::<0x31>(o2, o3));
+        /// Multiplication by -i (forward) or +i (inverse): `(re, im)` to `(im, -re)` or `(-im, re)`.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn mul_j(z: __m256d, inverse: bool) -> __m256d {
+            let swapped = _mm256_permute_pd::<0b0101>(z);
+            let sign = if inverse { _mm256_set_pd(0.0, -0.0, 0.0, -0.0) } else { _mm256_set_pd(-0.0, 0.0, -0.0, 0.0) };
+            _mm256_xor_pd(swapped, sign)
         }
-    }
-}
 
-/// The AVX2 form of `ComplexFft::radix4_last`: `s` a power of two and at least 2.
-///
-/// # Safety
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix4_last<const SCALE: bool>(
-    src: &[Complex],
-    dst: &mut [Complex],
-    s: usize,
-    inverse: bool,
-    k: f64,
-) {
-    let kv = _mm256_set1_pd(k);
-    assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 4 * s && dst.len() >= 4 * s);
-    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-    for q in (0..s).step_by(2) {
-        // SAFETY: `q + 1 < s`, so every index is below `4 * s`, the asserted length.
-        unsafe {
-            let o = dft4(
-                load(sp.add(q)),
-                load(sp.add(q + s)),
-                load(sp.add(q + 2 * s)),
-                load(sp.add(q + 3 * s)),
-                inverse,
-            );
-            for (j, v) in o.into_iter().enumerate() {
-                store(dp.add(q + j * s), scale_if::<SCALE>(v, kv));
-            }
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn load(p: *const Complex) -> __m256d {
+            // SAFETY: the callers pass a pointer to two `Complex` (32 bytes) inside a slice.
+            unsafe { _mm256_loadu_pd(p as *const f64) }
         }
-    }
-}
 
-/// Multiplication of both values of `z` by the real `k`, as `Complex::scale`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn scale(z: __m256d, k: __m256d) -> __m256d {
-    _mm256_mul_pd(z, k)
-}
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn store(p: *mut Complex, v: __m256d) {
+            // SAFETY: the callers pass a pointer to two `Complex` (32 bytes) inside a slice.
+            unsafe { _mm256_storeu_pd(p as *mut f64, v) }
+        }
 
-/// `scale` in a stage that scales its outputs, `z` itself otherwise.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn scale_if<const SCALE: bool>(z: __m256d, k: __m256d) -> __m256d {
-    if SCALE { scale(z, k) } else { z }
-}
+        /// The 4-point DFT of `a, b, c, d` without twiddles, in the order of the scalar `radix4_stage`.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn dft4(a: __m256d, b: __m256d, c: __m256d, d: __m256d, inverse: bool) -> [__m256d; 4] {
+            let apc = _mm256_add_pd(a, c);
+            let amc = _mm256_sub_pd(a, c);
+            let bpd = _mm256_add_pd(b, d);
+            let jbmd = mul_j(_mm256_sub_pd(b, d), inverse);
+            [
+                _mm256_add_pd(apc, bpd),
+                _mm256_add_pd(amc, jbmd),
+                _mm256_sub_pd(apc, bpd),
+                _mm256_sub_pd(amc, jbmd),
+            ]
+        }
 
-/// The twiddle factors of two neighbouring butterflies, `w0` in the low lane and `w1` in the
-/// high lane, as the real and imaginary parts that `mul` takes; conjugated for the inverse.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn twiddle_pair(w0: Complex, w1: Complex, inverse: bool) -> (__m256d, __m256d) {
-    let (w0, w1) = if inverse { (w0.conj(), w1.conj()) } else { (w0, w1) };
-    (_mm256_set_pd(w1.re, w1.re, w0.re, w0.re), _mm256_set_pd(w1.im, w1.im, w0.im, w0.im))
-}
-
-/// The AVX2 form of `ComplexFft::radix8_stage`: current length `n` (at least 8), stride `s`, a
-/// power of two. Same tiles as the scalar stage, in pairs of butterflies `t` and `t + 1` (`t`
-/// even). With `s >= 2` the two share `p`, the twiddle factors and neighbouring outputs. With
-/// `s = 1` (the first stage, `n` at least 16) they are `p = t` and `p = t + 1`: each lane has its
-/// own twiddle factor, and the two lanes go to outputs that are 8 elements apart.
-///
-/// # Safety
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix8_stage<const SCALE: bool>(
-    src: &[Complex],
-    dst: &mut [Complex],
-    twiddle: &[Complex],
-    n: usize,
-    s: usize,
-    inverse: bool,
-    k: f64,
-) {
-    let kv = _mm256_set1_pd(k);
-    const TILE: usize = 8;
-    let total = twiddle.len(); // the length of the plan
-    assert!(s.is_power_of_two() && n >= 8 && n * s == total && total >= 16);
-    assert!(src.len() >= total && dst.len() >= total);
-    let step = total / n;
-    let span = total / 8; // distance of the input streams, and number of butterflies; even
-    let shift = s.trailing_zeros();
-    let len = TILE.min(span); // even, divides `span`
-    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-    let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
-    let zero = _mm256_setzero_pd();
-    let mut a = [[zero; TILE / 2]; 4];
-    let mut b = [[zero; TILE / 2]; 4];
-    for t0 in (0..span).step_by(len) {
-        for j in 0..4 {
-            for u in 0..len / 2 {
-                // Indices are below `8 * span = total`: `t0 + 2 * u + 1 < span`, `j + 4 < 8`.
-                // SAFETY: in bounds by the assertion on the lengths, see above.
-                let (x, y) = unsafe {
-                    (
-                        load(sp.add(j * span + t0 + 2 * u)),
-                        load(sp.add((j + 4) * span + t0 + 2 * u)),
-                    )
+        /// The AVX2 form of `ComplexFft::radix4_stage`: current length `n` (at least 8), stride `s`, with
+        /// `s` a power of two and at least 2. `twiddle` is the table of the plan (`total` entries).
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix4_stage(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+        ) {
+            let total = n * s; // the length of the plan
+            assert!(s >= 2 && s.is_multiple_of(2) && n >= 8 && twiddle.len() == total);
+            assert!(src.len() >= total && dst.len() >= total);
+            let m = n / 4;
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let plan_step = total / n; // twiddle index of `exp(-2 pi i / n)`
+            for p in 0..m {
+                let tw = |k: usize| {
+                    let w = twiddle[k * p * plan_step];
+                    if inverse { w.conj() } else { w }
                 };
-                let d = _mm256_sub_pd(x, y);
-                a[j][u] = _mm256_add_pd(x, y);
-                // times exp(-+2 pi i j / 8): 1, (1 -+ i)/sqrt 2, -+i, (-1 -+ i)/sqrt 2
-                b[j][u] = match j {
-                    0 => d,
-                    1 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
-                    2 => mul_j(d, inverse),
-                    _ => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
-                };
-            }
-        }
-        for u in 0..len / 2 {
-            let t = t0 + 2 * u;
-            let (p, q) = (t >> shift, t & (s - 1)); // `q` is even and `q + 1 < s`
-            let even = dft4(a[0][u], a[1][u], a[2][u], a[3][u], inverse);
-            let odd = dft4(b[0][u], b[1][u], b[2][u], b[3][u], inverse);
-            let out = q + s * 8 * p;
-            for i in 0..4 {
-                if s == 1 {
-                    // `p = t` and `q = 0`; `step` is 1. `span` is even, so `t + 1 < span`.
-                    let tw = |rr: usize| twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse);
-                    let ((ar, ai), (br, bi)) = (tw(2 * i), tw(2 * i + 1));
-                    let e = scale_if::<SCALE>(mul(even[i], ar, ai), kv);
-                    let o = scale_if::<SCALE>(mul(odd[i], br, bi), kv);
-                    // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span = total`.
+                let (w1, w2, w3) = (tw(1), tw(2), tw(3));
+                let (w1r, w1i) = (_mm256_set1_pd(w1.re), _mm256_set1_pd(w1.im));
+                let (w2r, w2i) = (_mm256_set1_pd(w2.re), _mm256_set1_pd(w2.im));
+                let (w3r, w3i) = (_mm256_set1_pd(w3.re), _mm256_set1_pd(w3.im));
+                for q in (0..s).step_by(2) {
+                    // Indices are below `s * n = total`: `q + 1 < s`, `p + 3 * m < n`.
+                    // SAFETY: in bounds by the assertion on the lengths, see above.
                     unsafe {
-                        // low lanes: outputs `2i` and `2i + 1` of `t`; high lanes: of `t + 1`
-                        store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(e, o));
-                        store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(e, o));
+                        let a = load(sp.add(q + s * p));
+                        let b = load(sp.add(q + s * (p + m)));
+                        let c = load(sp.add(q + s * (p + 2 * m)));
+                        let d = load(sp.add(q + s * (p + 3 * m)));
+                        let [o0, o1, o2, o3] = dft4(a, b, c, d, inverse);
+                        store(dp.add(q + s * (4 * p)), o0);
+                        store(dp.add(q + s * (4 * p + 1)), mul(o1, w1r, w1i));
+                        store(dp.add(q + s * (4 * p + 2)), mul(o2, w2r, w2i));
+                        store(dp.add(q + s * (4 * p + 3)), mul(o3, w3r, w3i));
                     }
-                    continue;
-                }
-                for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
-                    let w = twiddle[rr * p * step];
-                    let w = if inverse { w.conj() } else { w };
-                    // SAFETY: `out + s * rr + 1 < s * 8 * (p + 1) <= s * n = total`.
-                    unsafe {
-                        store(
-                            dp.add(out + s * rr),
-                            scale_if::<SCALE>(
-                                mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
-                                kv,
-                            ),
-                        )
-                    };
                 }
             }
         }
-    }
+
+        /// The AVX2 form of `ComplexFft::radix4_stage` for the first stage (`s = 1`), `n` a power of two
+        /// and at least 8: the butterflies `p` and `p + 1` (`p` even) in one vector, as in
+        /// `radix8_stage`. `twiddle` is the table of the plan (`n` entries, so the step is 1).
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix4_first(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            inverse: bool,
+        ) {
+            let n = twiddle.len();
+            assert!(n >= 8 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
+            let m = n / 4; // even
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            for p in (0..m).step_by(2) {
+                let tw = |k: usize| twiddle_pair(twiddle[k * p], twiddle[k * (p + 1)], inverse);
+                let ((w1r, w1i), (w2r, w2i), (w3r, w3i)) = (tw(1), tw(2), tw(3));
+                // SAFETY: `p + 1 < m`, so the loads are below `4 * m = n` and the stores below
+                // `4 * (p + 2) <= n`, the asserted lengths.
+                unsafe {
+                    let [o0, o1, o2, o3] = dft4(
+                        load(sp.add(p)),
+                        load(sp.add(p + m)),
+                        load(sp.add(p + 2 * m)),
+                        load(sp.add(p + 3 * m)),
+                        inverse,
+                    );
+                    let (o1, o2, o3) = (mul(o1, w1r, w1i), mul(o2, w2r, w2i), mul(o3, w3r, w3i));
+                    // low lanes: the outputs of `p`; high lanes: of `p + 1`
+                    store(dp.add(4 * p), _mm256_permute2f128_pd::<0x20>(o0, o1));
+                    store(dp.add(4 * p + 2), _mm256_permute2f128_pd::<0x20>(o2, o3));
+                    store(dp.add(4 * p + 4), _mm256_permute2f128_pd::<0x31>(o0, o1));
+                    store(dp.add(4 * p + 6), _mm256_permute2f128_pd::<0x31>(o2, o3));
+                }
+            }
+        }
+
+        /// The AVX2 form of `ComplexFft::radix4_last`: `s` a power of two and at least 2.
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix4_last<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let kv = _mm256_set1_pd(k);
+            assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 4 * s && dst.len() >= 4 * s);
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            for q in (0..s).step_by(2) {
+                // SAFETY: `q + 1 < s`, so every index is below `4 * s`, the asserted length.
+                unsafe {
+                    let o = dft4(
+                        load(sp.add(q)),
+                        load(sp.add(q + s)),
+                        load(sp.add(q + 2 * s)),
+                        load(sp.add(q + 3 * s)),
+                        inverse,
+                    );
+                    for (j, v) in o.into_iter().enumerate() {
+                        store(dp.add(q + j * s), scale_if::<SCALE>(v, kv));
+                    }
+                }
+            }
+        }
+
+        /// Multiplication of both values of `z` by the real `k`, as `Complex::scale`.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn scale(z: __m256d, k: __m256d) -> __m256d {
+            _mm256_mul_pd(z, k)
+        }
+
+        /// `scale` in a stage that scales its outputs, `z` itself otherwise.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn scale_if<const SCALE: bool>(z: __m256d, k: __m256d) -> __m256d {
+            if SCALE { scale(z, k) } else { z }
+        }
+
+        /// The twiddle factors of two neighbouring butterflies, `w0` in the low lane and `w1` in the
+        /// high lane, as the real and imaginary parts that `mul` takes; conjugated for the inverse.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn twiddle_pair(w0: Complex, w1: Complex, inverse: bool) -> (__m256d, __m256d) {
+            let (w0, w1) = if inverse { (w0.conj(), w1.conj()) } else { (w0, w1) };
+            (_mm256_set_pd(w1.re, w1.re, w0.re, w0.re), _mm256_set_pd(w1.im, w1.im, w0.im, w0.im))
+        }
+
+        /// The AVX2 form of `ComplexFft::radix8_stage`: current length `n` (at least 8), stride `s`, a
+        /// power of two. Same tiles as the scalar stage, in pairs of butterflies `t` and `t + 1` (`t`
+        /// even). With `s >= 2` the two share `p`, the twiddle factors and neighbouring outputs. With
+        /// `s = 1` (the first stage, `n` at least 16) they are `p = t` and `p = t + 1`: each lane has its
+        /// own twiddle factor, and the two lanes go to outputs that are 8 elements apart.
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix8_stage<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let kv = _mm256_set1_pd(k);
+            const TILE: usize = 8;
+            let total = twiddle.len(); // the length of the plan
+            assert!(s.is_power_of_two() && n >= 8 && n * s == total && total >= 16);
+            assert!(src.len() >= total && dst.len() >= total);
+            let step = total / n;
+            let span = total / 8; // distance of the input streams, and number of butterflies; even
+            let shift = s.trailing_zeros();
+            let len = TILE.min(span); // even, divides `span`
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            let zero = _mm256_setzero_pd();
+            let mut a = [[zero; TILE / 2]; 4];
+            let mut b = [[zero; TILE / 2]; 4];
+            for t0 in (0..span).step_by(len) {
+                for j in 0..4 {
+                    for u in 0..len / 2 {
+                        // Indices are below `8 * span = total`: `t0 + 2 * u + 1 < span`, `j + 4 < 8`.
+                        // SAFETY: in bounds by the assertion on the lengths, see above.
+                        let (x, y) = unsafe {
+                            (
+                                load(sp.add(j * span + t0 + 2 * u)),
+                                load(sp.add((j + 4) * span + t0 + 2 * u)),
+                            )
+                        };
+                        let d = _mm256_sub_pd(x, y);
+                        a[j][u] = _mm256_add_pd(x, y);
+                        // times exp(-+2 pi i j / 8): 1, (1 -+ i)/sqrt 2, -+i, (-1 -+ i)/sqrt 2
+                        b[j][u] = match j {
+                            0 => d,
+                            1 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                            2 => mul_j(d, inverse),
+                            _ => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                        };
+                    }
+                }
+                for u in 0..len / 2 {
+                    let t = t0 + 2 * u;
+                    let (p, q) = (t >> shift, t & (s - 1)); // `q` is even and `q + 1 < s`
+                    let even = dft4(a[0][u], a[1][u], a[2][u], a[3][u], inverse);
+                    let odd = dft4(b[0][u], b[1][u], b[2][u], b[3][u], inverse);
+                    let out = q + s * 8 * p;
+                    for i in 0..4 {
+                        if s == 1 {
+                            // `p = t` and `q = 0`; `step` is 1. `span` is even, so `t + 1 < span`.
+                            let tw = |rr: usize| twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse);
+                            let ((ar, ai), (br, bi)) = (tw(2 * i), tw(2 * i + 1));
+                            let e = scale_if::<SCALE>(mul(even[i], ar, ai), kv);
+                            let o = scale_if::<SCALE>(mul(odd[i], br, bi), kv);
+                            // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span = total`.
+                            unsafe {
+                                // low lanes: outputs `2i` and `2i + 1` of `t`; high lanes: of `t + 1`
+                                store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(e, o));
+                                store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(e, o));
+                            }
+                            continue;
+                        }
+                        for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
+                            let w = twiddle[rr * p * step];
+                            let w = if inverse { w.conj() } else { w };
+                            // SAFETY: `out + s * rr + 1 < s * 8 * (p + 1) <= s * n = total`.
+                            unsafe {
+                                store(
+                                    dp.add(out + s * rr),
+                                    scale_if::<SCALE>(
+                                        mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                                        kv,
+                                    ),
+                                )
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The 8-point DFT of `u`, in the order of the `dft8` closure of the scalar `radix16_stage`.
+        #[inline]
+        #[target_feature(enable = $features)]
+        fn dft8(u: [__m256d; 8], inverse: bool) -> [__m256d; 8] {
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            let a: [__m256d; 4] = std::array::from_fn(|j| _mm256_add_pd(u[j], u[j + 4]));
+            let d: [__m256d; 4] = std::array::from_fn(|j| _mm256_sub_pd(u[j], u[j + 4]));
+            let b1 = scale(_mm256_add_pd(d[1], mul_j(d[1], inverse)), r);
+            let b3 = scale(_mm256_sub_pd(mul_j(d[3], inverse), d[3]), r);
+            let even = dft4(a[0], a[1], a[2], a[3], inverse);
+            let odd = dft4(d[0], b1, mul_j(d[2], inverse), b3, inverse);
+            [even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3]]
+        }
+
+        /// The AVX2 form of `ComplexFft::radix16_stage`: current length `n` (at least 16), stride `s`,
+        /// with `s` a power of two and at least 2, so that the butterflies `t` and `t + 1` (`t` even)
+        /// share `p` and the twiddle factors. Same tiles as the scalar stage, in pairs.
+        ///
+        /// # Safety
+        /// The CPU must support AVX2.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix16_stage<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let kv = _mm256_set1_pd(k);
+            const TILE: usize = 8;
+            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+            let total = twiddle.len(); // the length of the plan
+            assert!(s >= 2 && s.is_power_of_two() && n >= 16 && n * s == total);
+            assert!(src.len() >= total && dst.len() >= total);
+            let step = total / n;
+            let span = total / 16; // distance of the input streams, and number of butterflies; even
+            let shift = s.trailing_zeros();
+            let len = TILE.min(span); // even, divides `span`
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+            // multiplication by `cr + i * sg * ci`
+            let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
+            let zero = _mm256_setzero_pd();
+            let mut a = [[zero; TILE / 2]; 8];
+            let mut b = [[zero; TILE / 2]; 8];
+            for t0 in (0..span).step_by(len) {
+                for j in 0..8 {
+                    for u in 0..len / 2 {
+                        // Indices are below `16 * span = total`: `t0 + 2 * u + 1 < span`, `j + 8 < 16`.
+                        // SAFETY: in bounds by the assertion on the lengths, see above.
+                        let (x, y) = unsafe {
+                            (
+                                load(sp.add(j * span + t0 + 2 * u)),
+                                load(sp.add((j + 8) * span + t0 + 2 * u)),
+                            )
+                        };
+                        let d = _mm256_sub_pd(x, y);
+                        a[j][u] = _mm256_add_pd(x, y);
+                        // times exp(-+2 pi i j / 16)
+                        b[j][u] = match j {
+                            0 => d,
+                            1 => mc(d, C1, S1),
+                            2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                            3 => mc(d, S1, C1),
+                            4 => mul_j(d, inverse),
+                            5 => mc(d, -S1, C1),
+                            6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                            _ => mc(d, -C1, S1),
+                        };
+                    }
+                }
+                for u in 0..len / 2 {
+                    let t = t0 + 2 * u;
+                    let (p, q) = (t >> shift, t & (s - 1)); // `q` is even and `q + 1 < s`
+                    let even = dft8(std::array::from_fn(|j| a[j][u]), inverse);
+                    let odd = dft8(std::array::from_fn(|j| b[j][u]), inverse);
+                    let out = q + s * 16 * p;
+                    for i in 0..8 {
+                        for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
+                            let w = twiddle[rr * p * step];
+                            let w = if inverse { w.conj() } else { w };
+                            // SAFETY: `out + s * rr + 1 < s * 16 * (p + 1) <= s * n = total`.
+                            unsafe {
+                                store(
+                                    dp.add(out + s * rr),
+                                    scale_if::<SCALE>(
+                                        mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
+                                        kv,
+                                    ),
+                                )
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        }
+    };
 }
 
-/// The 8-point DFT of `u`, in the order of the `dft8` closure of the scalar `radix16_stage`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn dft8(u: [__m256d; 8], inverse: bool) -> [__m256d; 8] {
-    let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
-    let a: [__m256d; 4] = std::array::from_fn(|j| _mm256_add_pd(u[j], u[j + 4]));
-    let d: [__m256d; 4] = std::array::from_fn(|j| _mm256_sub_pd(u[j], u[j + 4]));
-    let b1 = scale(_mm256_add_pd(d[1], mul_j(d[1], inverse)), r);
-    let b3 = scale(_mm256_sub_pd(mul_j(d[3], inverse), d[3]), r);
-    let even = dft4(a[0], a[1], a[2], a[3], inverse);
-    let odd = dft4(d[0], b1, mul_j(d[2], inverse), b3, inverse);
-    [even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3]]
-}
-
-/// The AVX2 form of `ComplexFft::radix16_stage`: current length `n` (at least 16), stride `s`,
-/// with `s` a power of two and at least 2, so that the butterflies `t` and `t + 1` (`t` even)
-/// share `p` and the twiddle factors. Same tiles as the scalar stage, in pairs.
-///
-/// # Safety
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn radix16_stage<const SCALE: bool>(
-    src: &[Complex],
-    dst: &mut [Complex],
-    twiddle: &[Complex],
-    n: usize,
-    s: usize,
-    inverse: bool,
-    k: f64,
-) {
-    let kv = _mm256_set1_pd(k);
-    const TILE: usize = 8;
-    const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
-    const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
-    let total = twiddle.len(); // the length of the plan
-    assert!(s >= 2 && s.is_power_of_two() && n >= 16 && n * s == total);
-    assert!(src.len() >= total && dst.len() >= total);
-    let step = total / n;
-    let span = total / 16; // distance of the input streams, and number of butterflies; even
-    let shift = s.trailing_zeros();
-    let len = TILE.min(span); // even, divides `span`
-    let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-    let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
-    let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
-    // multiplication by `cr + i * sg * ci`
-    let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
-    let zero = _mm256_setzero_pd();
-    let mut a = [[zero; TILE / 2]; 8];
-    let mut b = [[zero; TILE / 2]; 8];
-    for t0 in (0..span).step_by(len) {
-        for j in 0..8 {
-            for u in 0..len / 2 {
-                // Indices are below `16 * span = total`: `t0 + 2 * u + 1 < span`, `j + 8 < 16`.
-                // SAFETY: in bounds by the assertion on the lengths, see above.
-                let (x, y) = unsafe {
-                    (
-                        load(sp.add(j * span + t0 + 2 * u)),
-                        load(sp.add((j + 8) * span + t0 + 2 * u)),
-                    )
-                };
-                let d = _mm256_sub_pd(x, y);
-                a[j][u] = _mm256_add_pd(x, y);
-                // times exp(-+2 pi i j / 16)
-                b[j][u] = match j {
-                    0 => d,
-                    1 => mc(d, C1, S1),
-                    2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
-                    3 => mc(d, S1, C1),
-                    4 => mul_j(d, inverse),
-                    5 => mc(d, -S1, C1),
-                    6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
-                    _ => mc(d, -C1, S1),
-                };
-            }
-        }
-        for u in 0..len / 2 {
-            let t = t0 + 2 * u;
-            let (p, q) = (t >> shift, t & (s - 1)); // `q` is even and `q + 1 < s`
-            let even = dft8(std::array::from_fn(|j| a[j][u]), inverse);
-            let odd = dft8(std::array::from_fn(|j| b[j][u]), inverse);
-            let out = q + s * 16 * p;
-            for i in 0..8 {
-                for (rr, v) in [(2 * i, even[i]), (2 * i + 1, odd[i])] {
-                    let w = twiddle[rr * p * step];
-                    let w = if inverse { w.conj() } else { w };
-                    // SAFETY: `out + s * rr + 1 < s * 16 * (p + 1) <= s * n = total`.
-                    unsafe {
-                        store(
-                            dp.add(out + s * rr),
-                            scale_if::<SCALE>(
-                                mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)),
-                                kv,
-                            ),
-                        )
-                    };
-                }
-            }
-        }
-    }
-}
+stages!(plain, "avx2", cmul_plain);
+stages!(fused, "avx2,fma", cmul_fused);

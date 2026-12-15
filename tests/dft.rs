@@ -257,10 +257,10 @@ fn new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths() {
     }
 }
 
-/// Every instruction set that this CPU has gives the result of the direct sum in every bin, and
-/// the same bits as the scalar stages, for every class, both directions, lengths 1 to 2^11 (the
-/// AVX2 stages need a stride of 2 or more, so the short lengths cover the scalar fallback inside
-/// an AVX2 plan).
+/// Every instruction set that this CPU has gives the result of the direct sum in every bin, for
+/// every class, both directions, lengths 1 to 2^11 (the AVX2 stages need a stride of 2 or more,
+/// so the short lengths cover the scalar fallback inside an AVX2 plan). `Avx2` has the same bits
+/// as the scalar stages; `Avx2Fma` differs from them by rounding only (D24).
 #[test]
 fn every_isa_matches_the_direct_sum_and_the_scalar_bits() {
     for &kernel in Kernel::ALL {
@@ -278,7 +278,16 @@ fn every_isa_matches_the_direct_sum_and_the_scalar_bits() {
                         x
                     };
                     let (x, scalar) = (run(isa), run(Isa::Scalar));
-                    assert_eq!(x, scalar, "{kernel:?} {isa:?} n={n} {dir:?}: not the scalar bits");
+                    if isa == Isa::Avx2Fma {
+                        // a fused multiply-add rounds once where the scalar stages round twice
+                        let largest = scalar.iter().map(|v| v.abs()).fold(1.0, f64::max);
+                        assert!(
+                            max_diff(&x, &scalar) < 1e-13 * largest,
+                            "{kernel:?} {isa:?} n={n} {dir:?}: differs from the scalar stages"
+                        );
+                    } else {
+                        assert_eq!(x, scalar, "{kernel:?} {isa:?} n={n} {dir:?}: not the scalar bits");
+                    }
                     for (k, got) in x.iter().enumerate() {
                         let want = direct_bin(&input, k, sign);
                         assert!(
@@ -345,11 +354,37 @@ fn the_default_class_depends_on_the_instruction_set_and_the_length() {
         assert_eq!(Kernel::default_for_isa(n, Isa::Scalar), Kernel::Dif8, "scalar n={n}");
         let avx2 = if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 };
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), avx2, "avx2 n={n}");
+        assert_eq!(Kernel::default_for_isa(n, Isa::Avx2Fma), avx2, "avx2fma n={n}");
     }
     for log_n in 0..=12 {
         let n = 1usize << log_n;
         let plan = ComplexFft::new(n).unwrap();
         assert_eq!(plan.kernel(), Kernel::default_for_isa(n, plan.isa()));
         assert_eq!(plan.isa(), Isa::detect());
+    }
+}
+
+/// The fused build is fused (D24): it does not give the bits of the plain AVX2 build at every
+/// length, which it would if its complex multiplication were the same two products and sum. And
+/// `Isa::detect` never returns it, so `new` keeps the bits of the scalar stages.
+#[test]
+fn avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose() {
+    assert_ne!(Isa::detect(), Isa::Avx2Fma);
+    if !Isa::Avx2Fma.is_available() {
+        return;
+    }
+    for &kernel in &[Kernel::Dif4, Kernel::Dif8, Kernel::Dif16] {
+        let differs = (4..=10).any(|log_n| {
+            let n = 1usize << log_n;
+            let run = |isa| {
+                let fft = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();
+                let mut x = signal(n);
+                let mut scratch = vec![Complex::default(); n];
+                fft.process(&mut x, &mut scratch, Direction::Forward, Scale::None).unwrap();
+                x
+            };
+            run(Isa::Avx2) != run(Isa::Avx2Fma)
+        });
+        assert!(differs, "{kernel:?}: Avx2Fma gives the bits of Avx2 at every length");
     }
 }

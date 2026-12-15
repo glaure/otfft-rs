@@ -332,3 +332,27 @@ D23: the default class depends on the instruction set and the length
 *   **Limit:** one CPU (Ryzen 9 3900X), one run; lengths below 16 were not timed; `Dif16` and the
     `Dit` classes have no AVX2 stages that could change the choice, except `Dif16`, which B12
     puts behind `Dif8`. The per-machine choice is README step 8.
+
+
+D24: FMA as its own instruction set (`Isa::Avx2Fma`)
+-----------------------------------------------------
+*   **What:** `Isa::Avx2Fma`, which needs AVX2 and FMA (`is_x86_feature_detected!` for both).
+    `src/avx2.rs` writes the stages once and a macro compiles them twice, as `avx2::plain` (target
+    feature `avx2`) and `avx2::fused` (`avx2,fma`); the two differ only in the complex
+    multiplication, which is `_mm256_fmaddsub_pd` in the fused one (as the C++ `mulpz2`). A plan
+    picks the module by its `Isa`. `Isa::Avx2` is as before and gives the scalar result bit for
+    bit; `Isa::Avx2Fma` gives it up to rounding (the test checks 1e-13 of the largest value, and
+    that it is not the bits of `Avx2`). `Isa::detect()` does not return it, so `new` is
+    unchanged; `Kernel::default_for_isa` treats it like `Avx2` (D23).
+*   **Why:** D17 left FMA as a decision of its own, and C++ D21 builds its AVX2 backend with it.
+    As an instruction set of its own it costs nothing where it does not help, keeps the strict
+    test and a reference that does not depend on FMA, and lets README step 8 choose it per
+    machine. The benchmark `complex_fft` shows it next to `Avx2` for every class that has AVX2.
+*   **Measured (B16):** a small gain on the Ryzen 9 3900X: `Dif4` takes 0.91 to 1.00 and `Dif8`
+    0.93 to 1.01 of the time of `Avx2`, mostly within the noise of one run; accuracy the same
+    within 2%.
+*   **Rejected:** FMA in `Avx2` (loses the bit-for-bit equality for a gain of a few percent);
+    `Avx2Fma` as the choice of `detect()` (the same reason; a CPU or a length where it pays can ask for it, README step 8);
+    FMA in the butterflies' additions (there is no multiplication to fuse), or in the scale (it
+    is applied to the finished outputs, D21).
+*   **Limit:** one CPU measured. The two modules double the machine code of the AVX2 stages.

@@ -528,3 +528,39 @@ most lengths from 1024 to 2^19, about 2x at the shortest lengths and from 2^20. 
 `Dif8`, takes 1.5x to 4.0x the C++ time and 1.5x to 3.7x the RustFFT time. `Dif4` is faster than
 `Dif8` at every length up to 2^19, about equal at 2^20 and slower at 2^21 and 2^22. Resident
 input was not compared. One run per program, one CPU.
+
+
+B16: `Avx2Fma` next to `Avx2`
+-----------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). Load average 1.1 to 1.4
+    (a single pass, so noise of about 5% applies, B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot
+    'complex_fwd/otfft-rs-(Dif4|Dif8)-Avx2(Fma)?/'`, one run with both instruction sets, in place,
+    no scaling, no copy, median of criterion's estimate.
+*   **Also:** a second harness (best of 40 alternating runs, not in the repository) timed the same
+    two builds of the stages at N = 16 to 2^20 and found 0.94 to 1.03 of the time without FMA.
+    The error against a compensated direct sum, `Dif4`, is the same with and without FMA at
+    N = 64 and 1024 (2.4e-16, 1.3e-16) and 1.91e-15 against 1.94e-15 at N = 16384.
+
+| N         | Dif4 Avx2 | Dif4 Avx2Fma | Fma / plain | Dif8 Avx2 | Dif8 Avx2Fma | Fma / plain |
+|----------:|----------:|-------------:|------------:|----------:|-------------:|------------:|
+| 16        | 26 ns | 26 ns | 1.00 | 52 ns | 51 ns | 0.99 |
+| 32        | 69 ns | 68 ns | 0.99 | 70 ns | 70 ns | 0.99 |
+| 64        | 106 ns | 104 ns | 0.98 | 163 ns | 160 ns | 0.98 |
+| 256       | 411 ns | 391 ns | 0.95 | 639 ns | 596 ns | 0.93 |
+| 1024      | 2.21 µs | 2.20 µs | 1.00 | 3.15 µs | 3.16 µs | 1.01 |
+| 2048      | 5.64 µs | 5.38 µs | 0.95 | 6.57 µs | 6.65 µs | 1.01 |
+| 4096      | 10.14 µs | 9.48 µs | 0.93 | 16.64 µs | 16.47 µs | 0.99 |
+| 8192      | 25.44 µs | 24.48 µs | 0.96 | 38.97 µs | 37.90 µs | 0.97 |
+| 16384     | 55.09 µs | 51.04 µs | 0.93 | 80.02 µs | 79.38 µs | 0.99 |
+| 32768     | 121.17 µs | 109.97 µs | 0.91 | 196.62 µs | 194.04 µs | 0.99 |
+| 65536     | 230.69 µs | 222.70 µs | 0.97 | 416.32 µs | 406.06 µs | 0.98 |
+| 131072    | 593.00 µs | 577.10 µs | 0.97 | 819.72 µs | 800.95 µs | 0.98 |
+| 262144    | 1.24 ms | 1.18 ms | 0.95 | 1.98 ms | 1.90 ms | 0.96 |
+| 1048576   | 20.97 ms | 21.06 ms | 1.00 | 20.24 ms | 20.04 ms | 0.99 |
+
+**Reading:** time of `Avx2Fma` over time of `Avx2`: `Dif4`: 0.91 to 1.00 (10 of 14 lengths within the noise of 5%); `Dif8`: 0.93 to 1.01 (13 of 14). The medians are 0.97 and 0.99, and the ratio is
+0.99 or lower at 11 of 14 lengths for `Dif4` and 12 of 14 for `Dif8` (never above 1.01). So the fused
+multiply-add gives a small gain on this CPU, up to 9% for `Dif4` and about 1% to 2% for `Dif8`, each
+length near the noise of one run. The C++ library measured 5% to 7%
+over all sizes on an Intel CPU (its D21); not measured here. One CPU only.
