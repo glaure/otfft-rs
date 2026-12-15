@@ -1014,7 +1014,7 @@ D59: radix 8 and the power of two first in the mixed-radix plan
 
 D60: two-phase transform for a length that is not a power of two (C++ D40, D61)
 -------------------------------------------------------------------------------
-*   **Decision:** a mixed-radix plan (AVX2) of length `N` from 2^19 + 1 to 6,000,000 runs as a two-phase transform on one thread
+*   **Decision:** (the range and the choice of `M` are superseded by D62) a mixed-radix plan (AVX2) of length `N` from 2^19 + 1 to 6,000,000 runs as a two-phase transform on one thread
     (`src/two_mixed.rs`, `ComplexFft::MIXED_TWO_PHASE_LEN`). `N = R M` with `M` the largest divisor up to `sqrt(N)` (at least 32,
     `R <= 16 M`, `N >= 1024`: the rules of the C++ `TwoPhaseMixed`, read in `src/otfft_algo_twophasemixed.cpp` of the DEWETRON
     repository). Phase 1: strips of 4 neighbouring `r` are gathered into 4 rows of a tile, each row is transformed with the plain plan
@@ -1052,3 +1052,24 @@ D61: phase 2 of the mixed two-phase transform in AVX2, and the order of the phas
     with a stride) are memory bound and not vectorized; one thread.
 *   **Not done:** a blocked transpose for the stores (instead of the strided scatter); non-temporal stores for the phase-1 rows (C++ D62:
     with several threads only); a strip width by length (8 from about 2,000,000).
+
+
+D62: split of the mixed two-phase transform without a 4 KiB stride; range to 16,000,000
+---------------------------------------------------------------------------------------
+*   **Decision:** `two_mixed::split` takes the largest divisor `M` up to `sqrt(N)` (at least 32, `R <= 16 M`) such that neither `M` nor
+    `R` is a multiple of 256, and gives no split (the plain plan) where there is none (3 * 2^20). `MIXED_TWO_PHASE_LEN` is 2^19 + 1 to
+    16,000,000 (it was 6,000,000, D60). The lower edge stays.
+*   **Why:** the A/B of D60 had the two-phase plan slower at 6,400,000 and 8,000,000 and faster at 6, 7 and 9 million. Timing every split of
+    N (B48) shows the split decides: 6,400,000 takes 175 ms as 2500 x 2560, 107 ms as 1600 x 4000 and 116 ms as 2000 x 3200; 8,000,000
+    takes 225 ms as 2560 x 3125 and 134 ms as 2000 x 4000. The slow splits have a factor that is a multiple of 256 values: a row of 4096 bytes
+    or a multiple of it, so the strided reads and writes of a strip (phase 1 reads and phase 2 writes `x` with a stride of `M`, the stores into
+    `y` and the reads of `y` use a stride of `R`) fall on few sets of the L1 cache. This is a hypothesis that fits the data (2048 x 3125 has `M` = 8 x 256 and took 205 ms), not a measurement of cache misses; the
+    worst split at 6,400,000 (256 ms) was not looked at.
+*   **Result (B48):** with the rule 6,400,000 takes 117 ms (was 178) and 8,000,000 152 ms (was 221); the two-phase plan is faster than the plain
+    one at 12, 14.4, 16, 20 and 30 million (0.84x to 0.95x), equal at 25 million.
+*   **Not kept:** a lower edge: with the vector phase 2 (D61) the two-phase plan is still slower from 100,000 to 480,000 (1.2x to 1.8x) and equal at
+    504,000, so the real FFT of 10^6 (half transform of 500,000) stays on the plain plan.
+*   **Limit:** one CPU (L1 of 32 KB, 8 ways); the rule is a guess about the cause and keeps the largest divisor next to the root, which is not always
+    the fastest split (800 x 2500 took 27.7 ms at 2,000,000 against 30.4 ms for 1250 x 1600); not measured for the split of every length.
+*   **Not done:** padding the rows of `y` instead of avoiding the factor (needs a larger work buffer); a choice of the split by the time of the
+    sub-plans.

@@ -472,7 +472,7 @@ impl ComplexFft {
 
     /// Lengths that are not a power of two and run as a two-phase transform on one thread (D60,
     /// B46); `with_threads` makes that of a mixed-radix plan with any `threads >= 1`.
-    pub const MIXED_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = ((1 << 19) + 1)..=6_000_000;
+    pub const MIXED_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = ((1 << 19) + 1)..=16_000_000;
 
     /// The same plan as a two-phase transform on `threads` threads (`threads = 1` is one thread), where that
     /// is faster: from `THREADS_MIN_LEN` for two or more threads, inside `SERIAL_TWO_PHASE_LEN` for one.

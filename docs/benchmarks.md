@@ -1588,3 +1588,19 @@ B47: AVX2 phase 2 for the mixed two-phase transform
 *   **Profile at 10^6 (perf, cycles by function):** `run` 37%, radix-5 stages 27%, first radix-8 stage 19%, `twiddle_row` 14%; was 56%, 24%, 17%
     before (B46 code).
 *   **Not claimed:** the same gain on another CPU; the C++ library was not re-run for this entry.
+
+
+B48: the split of the mixed two-phase transform, and the range
+--------------------------------------------------------------
+*   **Machine, compiler:** as B46 (one thread). A/B program as B47 (best of 6 to 8 rounds of 5 to 10 calls), and for the splits a program that
+    forces `M` (a temporary environment variable in `split`, not kept) and times `with_threads_from(1, 0)`.
+*   **Lower edge (plain / two-phase, ms, with `twiddle_row`):** 100000: 0.47 / 0.92; 150000: 0.71 / 1.35; 200000: 1.03 / 1.83; 250000: 1.26 / 2.36;
+    300000: 1.73 / 2.83; 360000: 2.32 / 3.39; 400000: 2.93 / 5.29; 450000: 3.86 / 4.55; 480000: 4.81 / 6.53; 504000: 5.11 / 5.17; 518400: 6.14 / 5.33.
+*   **Every split (ms, `M x R`):** 540000 default 720 x 750 6.05, best 500 x 1080 5.5; 720000 default 800 x 900 8.4 (best 8.4); 10^6 1000 x 1000 11.7
+    (best, 800 x 1250 13.2); 2000000 default 1250 x 1600 30.4, best 800 x 2500 27.7; 5000000 default 2000 x 2500 83.7, best 800 x 6250 74.2;
+    6400000 default 2500 x 2560 180, best 4000 x 1600 105.7, worst 255.9; 8000000 default 2560 x 3125 225, best 4000 x 2000 133.9, worst 242.
+*   **Before the rule (D60 split) / with it, two-phase ms:** 6400000: 178 / 117 (plain 150); 8000000: 221 / 152 (plain 187); 6000000 99.5, 7000000 120,
+    9000000 164, 10^7 209 with it (plain 139, 158, 206, 234); 3145728: no split, plain plan (the forced split took 83 against 69 ms).
+*   **Larger (plain / two-phase, with the rule):** 12000000: 281.5 / 237.6; 14400000: 343 / 292.6; 16000000: 379 / 336; 20000000: 468 / 445; 25000000:
+    575 / 584; 30000000: 781 / 693.
+*   **Not claimed:** the cause of the slow splits (a cache-set hypothesis, D62); results on another CPU; lengths with a split not measured.
