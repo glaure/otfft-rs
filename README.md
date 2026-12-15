@@ -64,7 +64,9 @@ inputs.
    6. SSE2: `Isa::Sse2` with stages for every class, one per commit, is done (D28 to D33, B20 to B25; the time of the
       SSE2 stages is 0.26 to 0.72 of the scalar one for `Dif4`, 0.63 to 0.91 `Dif8`, 0.61 to 0.72 `Dif16`, 0.25 to 0.75
       `Dit4`, 0.48 to 0.95 `Dit8` and 0.49 to 1.22 `Dit16`, on the Ryzen 3900X). Next: `detect()` and the default class
-      with SSE2 (D28). Later NEON.
+      with SSE2 (D28).
+   7. NEON: `Isa::Neon` and the stages of `Dif4` are written (D34), checked by CI only (no ARM machine here, no
+      measurement). Next: the other classes, one per commit.
 
    Also in the C++ library and not ordered yet: the distance between input and work buffer (D31),
    and for large N the classes `TwoPhase` and `FourStep` (D43, D63).

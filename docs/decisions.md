@@ -502,3 +502,22 @@ D33: the SSE2 stage of Dit16
 *   **Limit:** slower than the scalar `Dit16` at N=4096 and from 2^16 (1.06 to 1.22), and far behind `Dit4` from N=2048
     (B25); `Dit4` is the better class with SSE2 for `Dit`. Untested guesses: no tiling, register spills (D27). NEON is
     open. One CPU measured.
+
+
+D34: NEON as an instruction set, `Dif4` first
+---------------------------------------------
+*   **What:** `Isa::Neon` and the module `neon` (AArch64 only), one `Complex` in a `float64x2_t`, as
+    `sse2` (D28): no special case for the stride. `Dif4` has `radix4_stage` and `radix4_last`
+    in NEON (`Kernel::has_neon`); the other classes and stages run their scalar stages under
+    `Isa::Neon`. The complex multiplication takes the factor as `[w.re, w.re]` and
+    `[-w.im, w.im]` and uses `vmulq_f64` and `vaddq_f64`, never `vfmaq_f64`, so the same
+    operations in the same order give the scalar bits. `Isa::Neon` is checked at run time
+    (`is_aarch64_feature_detected!`), although NEON is part of the AArch64 baseline. On other
+    architectures it is not available. `detect()` does not choose it.
+*   **Why:** README step 6 ("later NEON"), one kernel per commit (AGENTS.md 2), `Dif4` first as for SSE2.
+*   **Not measured, not run here:** the development machine is x86-64 and has no emulator. The
+    library is checked with `cargo clippy --lib` (with `-D warnings`) for `aarch64-apple-darwin` and
+    `aarch64-linux-android`, but the NEON code ran only on the CI job `macos-latest` (Apple Silicon),
+    which runs `every_isa_matches_the_direct_sum_and_the_scalar_bits` with `Isa::Neon`. No speed is
+    claimed (AGENTS.md 9); `detect()` stays on `Scalar` for AArch64 until someone measures.
+*   **Limit:** the other classes are open. No measurement.
