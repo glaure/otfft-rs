@@ -846,3 +846,14 @@ D50: `ComplexFft::new` uses the one-thread two-phase transform from 2^20 to 2^22
     `with_tuning`, not whether it is two-phase.
 *   **Not done:** a measurement on another CPU or with SSE2; a tuning-file entry for it; the real FFT at 2^20 (inner
     2^19, outside the range; the plain complex transform is slower there than two-phase at one thread, B32).
+
+
+D51: measured: mixed radix and Bluestein against RustFFT (no code change)
+-------------------------------------------------------------------------
+*   **What:** `benches/other_lengths.rs` and B35. The two claims "not benchmarked" of D44 and D45 are replaced by the
+    numbers: mixed radix 8x to 16x the time of RustFFT; Bluestein 1.2x to 1.8x from N = 101 and 8x to 15x for N = 11,
+    13 and 22.
+*   **Consequence for the open items:** the largest gap of the other lengths is the mixed-radix stage (generic scalar,
+    `r^2` per butterfly), so radix-specific butterflies and SIMD (README step 6, next) come before any change to
+    Bluestein; for a prime factor below about 100 a direct radix (11, 13, ...) or a smooth padded length
+    (C++ D13, D42) would be the candidate for the short primes. Neither was tried; the break-even is not measured.

@@ -15,7 +15,7 @@ Rules
     the direct sum in every bin (error below `1e-9 * N`) for every such length up to 400, and `fwd` then
     `inv`, `fwd0` then `invn` give back the input up to 3^9, 5^6, 7^5 and 13440. Such a plan has no
     algorithm class (`kernel()` is `None`, CFFT-12) and runs scalar stages (`isa()` is `Scalar`);
-    `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`, not measured; the
+    `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`: 8x to 16x the time of RustFFT at the lengths of B35; the
     stages are generic (`r^2` operations per butterfly), with no radix-specific butterfly and no SIMD.
     (`every_smooth_length_matches_the_direct_sum`, `forward_then_inverse_returns_the_signal` and
     `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`)
@@ -27,7 +27,8 @@ Rules
     300 and in sample bins for 46349, 65537 and 11*13*17*19*23; `fwd` then `inv` and `fwd0` then `invn`
     give back the input for 11, 13, 22, 101, 1009, 10007 and 100003; the prime 1000003 runs in under
     10 s in a debug build. `scratch_len()` is `2 L` for such a plan (ERR-2); it has no class
-    (`kernel()` is `None`) and `isa()` is that of the inner transform. Speed: a `[gap]`, not measured.
+    (`kernel()` is `None`) and `isa()` is that of the inner transform. Speed: a `[gap]`: 1.2x to 1.8x the time of RustFFT
+    from N = 101, 8x to 15x at N = 11, 13 and 22 (B35).
     (`every_length_with_a_large_prime_factor_matches_the_direct_sum`,
     `large_lengths_with_big_index_products`, `forward_then_inverse_returns_the_signal`,
     `a_prime_of_a_million_is_fast`, `zero_is_refused_and_wrong_buffers_change_nothing` in
