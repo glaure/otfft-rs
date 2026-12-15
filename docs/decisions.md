@@ -588,3 +588,23 @@ D39: the NEON stage of Dit16
     vector registers against 16 for SSE2, so the guess about register spills (D33) may not hold.
 *   **Limit:** `detect()` does not choose `Neon`; that needs measurements on an ARM machine. No
     measurement.
+
+
+D40: `detect()` chooses SSE2 when AVX2 is missing
+-------------------------------------------------
+*   **What:** `Isa::detect()` returns `Avx2` if the CPU has it, else `Sse2`, else `Scalar` (it was
+    `Avx2` or `Scalar`, D17). `Avx2Fma` is still chosen only by asking for it (D24), and `Neon` is
+    not chosen (D34). `Kernel::default_for_isa(n, Isa::Sse2)` follows the rule of AVX2 (D23): `Dif4`
+    up to 2^19, `Dif8` above. The choice is a function of two flags (`Isa::choose`), so a unit test can
+    cover the CPU without AVX2 on a machine that has AVX2.
+*   **Why:** the SSE2 stages give the scalar bits (D28 to D33) and are faster than the scalar ones
+    in the default class (B20 to B25): the SSE2 `Dif4` takes 0.43 to 0.95 of the time of the scalar
+    `Dif8` (B26). A CPU without AVX2 got the scalar stages until now. On x86-64 `Scalar` is now chosen
+    only if SSE2 is missing, which no x86-64 CPU does.
+*   **Measured (B26):** `Dif4` is the fastest SSE2 class or within 6% of it at all lengths but N=32
+    (`Dit8`, 0.82) and 2^20 (`Dif8`, 0.91); `Dit4` is as fast as `Dif4`. The `Dif8` rule for 2^20
+    and above is that of AVX2. N=32 is not special-cased: one pass, a single short length.
+*   **Limit:** the choice is measured on a CPU that also has AVX2, with `Isa::Sse2` asked for; no
+    CPU without AVX2 was measured. Whether a CPU without AVX2 would choose another class is
+    unknown. `detect()` for NEON is open (needs an ARM machine). The result is unchanged on a CPU
+    with AVX2, and on AArch64 (`Scalar`).

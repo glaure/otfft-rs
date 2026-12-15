@@ -346,13 +346,14 @@ fn a_scaled_transform_has_the_bits_of_the_unscaled_one_times_the_factor() {
     }
 }
 
-/// The default class (D23): `Dif4` with AVX2 up to 2^19, `Dif8` otherwise, and `new` plans with it.
+/// The default class (D23, D40): `Dif4` with AVX2 or SSE2 up to 2^19, `Dif8` otherwise, and `new` plans with it.
 #[test]
 fn the_default_class_depends_on_the_instruction_set_and_the_length() {
     for log_n in 0..=24 {
         let n = 1usize << log_n;
         assert_eq!(Kernel::default_for_isa(n, Isa::Scalar), Kernel::Dif8, "scalar n={n}");
         let avx2 = if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 };
+        assert_eq!(Kernel::default_for_isa(n, Isa::Sse2), if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 }, "sse2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), avx2, "avx2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2Fma), avx2, "avx2fma n={n}");
     }
@@ -389,12 +390,14 @@ fn avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose() {
     }
 }
 
-/// `Sse2` is part of the x86-64 baseline, so a plan with it exists there; `detect` does not choose
-/// it (D28), and `Kernel::has_sse2` says which classes have SSE2 stages.
+/// `Sse2` is part of the x86-64 baseline, so a plan with it exists there; `detect` chooses it only
+/// when AVX2 is missing (D40; the choice itself is tested in the library), and `Kernel::has_sse2`
+/// says which classes have SSE2 stages.
 #[test]
-fn sse2_is_available_on_x86_64_and_detect_does_not_choose_it() {
+fn sse2_is_available_on_x86_64_and_detect_chooses_it_only_without_avx2() {
     assert_eq!(Isa::Sse2.is_available(), cfg!(target_arch = "x86_64"));
-    assert_ne!(Isa::detect(), Isa::Sse2);
+    assert_eq!(Isa::detect() == Isa::Sse2, Isa::Sse2.is_available() && !Isa::Avx2.is_available());
+    assert_eq!(Isa::detect() == Isa::Scalar, !Isa::Sse2.is_available() && !Isa::Avx2.is_available());
     assert!(Kernel::Dif4.has_sse2());
     assert!(Kernel::Dif8.has_sse2());
     assert!(Kernel::Dif16.has_sse2());

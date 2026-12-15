@@ -135,10 +135,22 @@ impl Isa {
     /// Every instruction set, scalar first.
     pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Sse2, Isa::Neon, Isa::Avx2, Isa::Avx2Fma];
 
-    /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit, so
-    /// `Avx2` or `Scalar`. `Avx2Fma` is chosen only by asking for it (D24).
+    /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit: `Avx2`,
+    /// else `Sse2` (D40), else `Scalar`. `Avx2Fma` is chosen only by asking for it (D24), and
+    /// `Neon` is not chosen yet (D34).
     pub fn detect() -> Isa {
-        if Isa::Avx2.is_available() { Isa::Avx2 } else { Isa::Scalar }
+        Isa::choose(Isa::Avx2.is_available(), Isa::Sse2.is_available())
+    }
+
+    /// The choice of `detect` for a CPU that has AVX2 or not, SSE2 or not.
+    fn choose(avx2: bool, sse2: bool) -> Isa {
+        if avx2 {
+            Isa::Avx2
+        } else if sse2 {
+            Isa::Sse2
+        } else {
+            Isa::Scalar
+        }
     }
 
     /// Whether this CPU can run the stages of this instruction set.
@@ -219,9 +231,9 @@ impl Kernel {
 
     /// The class that `ComplexFft::new` picks for length `n` with the instruction set `isa`
     /// (D23): `Dif4` with AVX2 up to 2^19, where it was the faster one (B15), and `Dif8` for
-    /// scalar stages (B6) and for the longer lengths.
+    /// scalar stages (B6) and for the longer lengths. SSE2 follows the same rule (D40, B26).
     pub fn default_for_isa(n: usize, isa: Isa) -> Kernel {
-        if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
+        if matches!(isa, Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma) && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
     }
 
     /// Whether the class has stages in AVX2 form: every class has (D17 to D27). Some stages stay
@@ -1005,5 +1017,20 @@ impl ComplexFft {
     /// Inverse, scaled by 1/N.
     pub fn invn_alloc(&self, x: &mut [Complex]) {
         self.run_alloc(x, Direction::Inverse, Scale::Length);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `detect` takes the best set that the CPU has (D40): the choice for the four combinations of
+    /// AVX2 and SSE2, so that the CPU without AVX2 is tested on a machine that has it.
+    #[test]
+    fn detect_chooses_avx2_then_sse2_then_scalar() {
+        assert_eq!(Isa::choose(true, true), Isa::Avx2);
+        assert_eq!(Isa::choose(true, false), Isa::Avx2);
+        assert_eq!(Isa::choose(false, true), Isa::Sse2);
+        assert_eq!(Isa::choose(false, false), Isa::Scalar);
     }
 }
