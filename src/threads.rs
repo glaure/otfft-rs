@@ -99,8 +99,9 @@ impl TwoPhase {
     }
 
     /// Transform of `x` with `y` as work space; `twiddle` is the table of the whole plan
-    /// (`exp(-2 pi i k / n)`; only its first `m` entries are read) and `factor` the scale.
-    pub(crate) fn run(&self, twiddle: &[Complex], x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
+    /// (`exp(-2 pi i k / n)`; only its first `m` entries are read) and `factor` the scale. With
+    /// `src` the input is read from it and `x` is only written.
+    pub(crate) fn run(&self, twiddle: &[Complex], src: Option<&[Complex]>, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
         let (m, r, c) = (self.m, self.r, self.c);
         let tile_len = m.max(r) * c;
         // strips per thread, in whole strips
@@ -113,7 +114,7 @@ impl TwoPhase {
 
         // Phase 1: strips of `c` values `r`; `y[k r_total + r]` gets the transform of length `m`.
         {
-            let input = &*x;
+            let input = src.unwrap_or(&*x); // phase 1 only reads it; `x` is written in phase 2
             let cols = per(r / c);
             run_blocks(cols, column_blocks(y, r, cols), |r_first, mut rows| {
                 let mut t1 = vec![Complex::default(); m * c];
@@ -123,7 +124,7 @@ impl TwoPhase {
                     for (mi, tile_row) in t1.chunks_exact_mut(c).enumerate() {
                         tile_row.copy_from_slice(&input[r * mi + r0..r * mi + r0 + c]);
                     }
-                    self.plan_m.stockham_pow2(&mut t1, &mut t2, inverse, None, m);
+                    self.plan_m.stockham_pow2(&mut t1, &mut t2, inverse, None, m, None);
                     for (row, tile_row) in rows.iter_mut().zip(t1.chunks_exact(c)) {
                         row[j..j + c].copy_from_slice(tile_row);
                     }
@@ -151,7 +152,7 @@ impl TwoPhase {
                             t1[b + c * ri] = *v * w;
                         }
                     }
-                    self.plan_r.stockham_pow2(t1, t2, inverse, None, r);
+                    self.plan_r.stockham_pow2(t1, t2, inverse, None, r, None);
                     for (row, tile_row) in rows.iter_mut().zip(t1.chunks_exact(c)) {
                         row[j..j + c].copy_from_slice(tile_row);
                     }

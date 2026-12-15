@@ -50,6 +50,22 @@ impl RealFft {
         Ok(RealFft { n, half, twiddle })
     }
 
+    /// The forward complex transform of length `n / 2` of the pairs of `x` (`re`, `im`), to `lo`,
+    /// with `hi` as scratch buffer (or an allocated one, as in `half_transform`).
+    fn half_transform_from(&self, x: &[f64], lo: &mut [Complex], hi: &mut [Complex]) -> Result<(), Error> {
+        debug_assert_eq!(x.len(), 2 * lo.len());
+        // SAFETY: `Complex` is `repr(C)` with two `f64` fields, so it has the size of two `f64` and
+        // the alignment of one; `x` has `2 * lo.len()` values, which are `lo.len()` complex values,
+        // and the shared view lives only for this call while `x` is borrowed.
+        let pairs = unsafe { std::slice::from_raw_parts(x.as_ptr().cast::<Complex>(), x.len() / 2) };
+        if self.half.scratch_len() == hi.len() {
+            self.half.process_from(pairs, lo, hi, Direction::Forward, Scale::None)
+        } else {
+            let mut scratch = vec![Complex::default(); self.half.scratch_len()];
+            self.half.process_from(pairs, lo, &mut scratch, Direction::Forward, Scale::None)
+        }
+    }
+
     /// The complex transform of length `n / 2` on `lo`, with `hi` (`n / 2` values) as its scratch
     /// buffer; a Bluestein plan (D45) needs more, and gets a buffer allocated for the call (D53).
     fn half_transform(&self, lo: &mut [Complex], hi: &mut [Complex], dir: Direction) -> Result<(), Error> {
@@ -94,12 +110,10 @@ impl RealFft {
         }
         let m = self.n / 2;
         let f = self.factor(scale);
-        for (z, pair) in y.iter_mut().zip(x.as_chunks::<2>().0) {
-            *z = Complex::new(pair[0], pair[1]);
-        }
-        // the upper half of `y` is the scratch buffer of the complex transform
+        // The pairs of `x` are the values of the complex transform of length `m`: the first stage
+        // reads them from `x`, no copy pass (D56). The upper half of `y` is the scratch buffer.
         let (lo, hi) = y.split_at_mut(m);
-        self.half_transform(lo, hi, Direction::Forward)?;
+        self.half_transform_from(x, lo, hi)?;
         // pairs of bins at once with AVX2, the scalar loop for the rest
         if self.n <= SPLIT_SCALAR_MAX {
             self.split_fwd_scalar(y, 0..m / 2 + 1, f);

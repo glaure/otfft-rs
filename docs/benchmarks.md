@@ -1285,3 +1285,30 @@ B39: mixed radix with the first stage in AVX2
 
 *   **Reading:** 0.68 to 0.83 of the earlier time up to 10^5, none at 10^6 (memory bound); 1.1x to 3.0x the time of
     RustFFT (RustFFT's times from B38, not re-run). One CPU; forward only.
+
+
+B40: the real FFT without the copy pass
+---------------------------------------
+*   **Machine, compiler, crates:** as B35 (Ryzen 9 3900X, rustc 1.100.0; `realfft` 3.5.1). One pass.
+*   **Command:** `cargo bench --bench real_fft -- --noplot real_fwd` (otfft-rs against `realfft`, criterion), and for
+    before/after a harness outside the repository (best of 7 batches, `fwd0`, with and without the change of D56, same
+    session, same inputs).
+
+| N | before | after | after / before | realfft | otfft-rs / realfft (criterion) |
+|--:|-------:|------:|---------------:|--------:|-------------------------------:|
+| 2^6 | 0.17 µs | 0.15 µs | 0.88 | 64 ns | 2.5 |
+| 2^8 | 0.48 µs | 0.44 µs | 0.92 | 268 ns | 1.6 |
+| 2^10 | 1.89 µs | 1.74 µs | 0.92 | 1.29 µs | 1.4 |
+| 2^12 | 7.92 µs | 7.32 µs | 0.92 | 6.4 µs | 1.15 |
+| 2^14 | 36.9 µs | 34.5 µs | 0.93 | 31.1 µs | 1.14 |
+| 2^16 | 157 µs | 147 µs | 0.94 | 142 µs | 1.08 |
+| 2^18 | 742 µs | 685 µs | 0.92 | 640 µs | 1.12 |
+| 2^20 | 8.11 ms | 7.32 ms | 0.90 | 4.27 ms | 1.68 |
+| 2^21 | 20.2 ms | 18.4 ms | 0.91 | 10.3 ms | 1.93 |
+| 2^22 | 41.9 ms | 37.8 ms | 0.90 | 23.0 ms | 1.73 |
+
+*   **Reading:** 0.88 to 0.94 of the earlier time. Up to 2^18 the forward real FFT is 1.1x to 1.2x `realfft` (it was 1.2x to
+    1.3x); from 2^20 it is 1.7x to 1.9x, and there the half transform (2^19 and above) is most of the time: the plain
+    complex plan takes 5.7 ms at 2^19 against 1.1 ms at 2^18 (B31: 4.9x for twice the length) and the one-thread two-phase plan
+    7.1 ms at 2^19 (0.81x of plain), so the next step is the cache behaviour of the complex transform, not the real split.
+    The ratio column is a different pass from the before/after columns (criterion, not best-of). Inverse not measured.

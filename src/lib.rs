@@ -523,6 +523,34 @@ impl ComplexFft {
         Ok(())
     }
 
+    /// Out-of-place transform: `src` (length `len()`, not changed) to `x`, with `y` as work space
+    /// (`scratch_len()` values). The first stage reads `src`, so no copy pass is needed (D56); the
+    /// plans without such a stage (Bluestein, the straight-line lengths) copy first.
+    pub(crate) fn process_from(&self, src: &[Complex], x: &mut [Complex], y: &mut [Complex], dir: Direction, scale: Scale) -> Result<(), Error> {
+        for (buf, expected) in [(src, self.n), (&*x, self.n), (&*y, self.scratch_len())] {
+            if buf.len() != expected {
+                return Err(Error::WrongBufferLength { expected, got: buf.len() });
+            }
+        }
+        let factor = match scale {
+            Scale::None => None,
+            Scale::Length => Some(1.0 / self.n as f64),
+            Scale::Unitary => Some(1.0 / (self.n as f64).sqrt()),
+        };
+        let inverse = dir == Direction::Inverse;
+        if self.bluestein.is_some() || self.straight || self.n < 4 {
+            x.copy_from_slice(src);
+            self.stockham(x, y, dir, factor);
+        } else if let Some(t) = &self.threaded {
+            t.run(&self.twiddle, Some(src), x, y, inverse, factor);
+        } else if !self.radices.is_empty() {
+            self.stockham_mixed(x, y, inverse, factor, Some(src));
+        } else {
+            self.stockham_pow2(x, y, inverse, factor, self.n, Some(src));
+        }
+        Ok(())
+    }
+
     /// Stockham autosort, decimation in frequency. Each stage of radix `r` splits the transform of
     /// length `n` with stride `s` into `r` of length `n/r` with stride `r*s`; the class (`Kernel`)
     /// sets the largest radix, and one smaller stage ends the run when `log2(N)` does not fit. The
@@ -536,15 +564,15 @@ impl ComplexFft {
             return b.run(x, y, inverse, factor);
         }
         if let Some(t) = &self.threaded {
-            return t.run(&self.twiddle, x, y, inverse, factor);
+            return t.run(&self.twiddle, None, x, y, inverse, factor);
         }
         if self.straight {
             return small::run(x, inverse, factor);
         }
         if !self.radices.is_empty() {
-            return self.stockham_mixed(x, y, inverse, factor);
+            return self.stockham_mixed(x, y, inverse, factor, None);
         }
-        self.stockham_pow2(x, y, inverse, factor, self.n);
+        self.stockham_pow2(x, y, inverse, factor, self.n, None);
     }
 
     /// The power-of-two stages of the plan's class on the transform of length `top` with stride
@@ -552,15 +580,15 @@ impl ComplexFft {
     /// is `n / top` interleaved transforms of length `top` on `x` and `y` of `n` values (a tile of
     /// the two-phase transform, D48). The stage functions only need `n * s` to be the plan's length,
     /// which holds from `top` down.
-    pub(crate) fn stockham_pow2(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+    pub(crate) fn stockham_pow2(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize, mut ext: Option<&[Complex]>) {
         if self.kernel == Kernel::Dit4 {
-            return self.stockham_dit4(x, y, inverse, factor, top);
+            return self.stockham_dit4(x, y, inverse, factor, top, ext);
         }
         if self.kernel == Kernel::Dit8 {
-            return self.stockham_dit8(x, y, inverse, factor, top);
+            return self.stockham_dit8(x, y, inverse, factor, top, ext);
         }
         if self.kernel == Kernel::Dit16 {
-            return self.stockham_dit16(x, y, inverse, factor, top);
+            return self.stockham_dit16(x, y, inverse, factor, top, ext);
         }
         let radix = self.kernel.radix();
         let mut n = top;
@@ -568,7 +596,11 @@ impl ComplexFft {
         let mut in_x = true; // where the current data is
         while n > 1 {
             let (src, dst): (&[Complex], &mut [Complex]) =
-                if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+                match (in_x, ext.take()) {
+                    (true, Some(e)) => (e, &mut *y),
+                    (true, None) => (&*x, &mut *y),
+                    (false, _) => (&*y, &mut *x),
+                };
             if n >= 16 && radix >= 16 {
                 scaled!(factor.filter(|_| n == 16), self.radix16_stage_isa(src, dst, n, s, inverse));
                 n /= 16;
@@ -596,13 +628,17 @@ impl ComplexFft {
     }
 
     /// Stockham autosort, decimation in frequency, with the mixed radices of the plan (D44).
-    fn stockham_mixed(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
+    fn stockham_mixed(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, mut ext: Option<&[Complex]>) {
         let (mut n, mut s) = (self.n, 1);
         let mut in_x = true;
         let last = self.radices.len() - 1;
         for (i, &r) in self.radices.iter().enumerate() {
             let (src, dst): (&[Complex], &mut [Complex]) =
-                if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+                match (in_x, ext.take()) {
+                    (true, Some(e)) => (e, &mut *y),
+                    (true, None) => (&*x, &mut *y),
+                    (false, _) => (&*y, &mut *x),
+                };
             match factor.filter(|_| i == last) {
                 Some(k) => mixed::stage::<true>(src, dst, &self.twiddle, n, s, r, inverse, k, self.isa),
                 None => mixed::stage::<false>(src, dst, &self.twiddle, n, s, r, inverse, 1.0, self.isa),
@@ -620,7 +656,7 @@ impl ComplexFft {
     /// stage with the same `n` and `s` (the DFT matrix is symmetric): the inputs of a butterfly are
     /// multiplied by the twiddle factors, then a 4-point DFT follows. The stages run in the reverse
     /// order of the DIF ones: from `n = 4` (or 2) with `s = N/n` up to `n = N` with `s = 1`.
-    fn stockham_dit4(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+    fn stockham_dit4(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize, mut ext: Option<&[Complex]>) {
         if top == 1 {
             return;
         }
@@ -629,7 +665,11 @@ impl ComplexFft {
         let mut in_x = true;
         while n <= top {
             let (src, dst): (&[Complex], &mut [Complex]) =
-                if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+                match (in_x, ext.take()) {
+                    (true, Some(e)) => (e, &mut *y),
+                    (true, None) => (&*x, &mut *y),
+                    (false, _) => (&*y, &mut *x),
+                };
             let k = factor.filter(|_| n == top);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
@@ -682,7 +722,7 @@ impl ComplexFft {
 
     /// Stockham autosort, decimation in time, radix 8: the transpose of the `Dif8` stages, run
     /// from the shortest sub-transform (`n` = 2, 4 or 8, by `log2(N) % 3`) up to `n = N`.
-    fn stockham_dit8(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+    fn stockham_dit8(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize, mut ext: Option<&[Complex]>) {
         if top == 1 {
             return;
         }
@@ -695,7 +735,11 @@ impl ComplexFft {
         let mut in_x = true;
         while n <= top {
             let (src, dst): (&[Complex], &mut [Complex]) =
-                if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+                match (in_x, ext.take()) {
+                    (true, Some(e)) => (e, &mut *y),
+                    (true, None) => (&*x, &mut *y),
+                    (false, _) => (&*y, &mut *x),
+                };
             let k = factor.filter(|_| n == top);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
@@ -749,7 +793,7 @@ impl ComplexFft {
 
     /// Stockham autosort, decimation in time, radix 16: the transpose of the `Dif16` stages, run
     /// from the shortest sub-transform (`n` = 2, 4, 8 or 16, by `log2(N) % 4`) up to `n = N`.
-    fn stockham_dit16(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+    fn stockham_dit16(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize, mut ext: Option<&[Complex]>) {
         if top == 1 {
             return;
         }
@@ -763,7 +807,11 @@ impl ComplexFft {
         let mut in_x = true;
         while n <= top {
             let (src, dst): (&[Complex], &mut [Complex]) =
-                if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
+                match (in_x, ext.take()) {
+                    (true, Some(e)) => (e, &mut *y),
+                    (true, None) => (&*x, &mut *y),
+                    (false, _) => (&*y, &mut *x),
+                };
             let k = factor.filter(|_| n == top);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
@@ -1185,5 +1233,45 @@ mod tests {
         assert_eq!(Isa::choose(true, false), Isa::Avx2);
         assert_eq!(Isa::choose(false, true), Isa::Sse2);
         assert_eq!(Isa::choose(false, false), Isa::Scalar);
+    }
+
+    /// `process_from` gives the bits of `process` on a copy, leaves the source alone, and does not
+    /// read `x`, for every class and instruction set, a mixed-radix plan, Bluestein, the straight-line
+    /// lengths and the two-phase plan; forward with scale and inverse.
+    #[test]
+    fn process_from_equals_process_on_a_copy() {
+        let mut plans = Vec::new();
+        for &isa in Isa::ALL.iter().filter(|i| i.is_available()) {
+            for &kernel in Kernel::ALL {
+                for n in [1usize, 2, 4, 8, 16, 32, 64, 128, 512, 2048] {
+                    plans.push(ComplexFft::with_kernel_isa(n, kernel, isa).unwrap());
+                }
+            }
+        }
+        for n in [3usize, 12, 60, 105, 360, 17, 101, 4, 8, 16, 1 << 12] {
+            plans.push(ComplexFft::new(n).unwrap());
+        }
+        plans.push(ComplexFft::new(1 << 12).unwrap().with_threads_from(2, 0));
+        plans.push(ComplexFft::new(1 << 13).unwrap().with_threads_from(1, 0));
+        for plan in plans {
+            let n = plan.len();
+            let src: Vec<Complex> = (0..n).map(|i| Complex::new((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos() - 0.3)).collect();
+            for (dir, scale) in [(Direction::Forward, Scale::Length), (Direction::Inverse, Scale::None)] {
+                let mut expected = src.clone();
+                let mut work = vec![Complex::default(); plan.scratch_len()];
+                plan.process(&mut expected, &mut work, dir, scale).unwrap();
+                let mut got = vec![Complex::new(f64::NAN, f64::NAN); n]; // garbage: must not be read
+                plan.process_from(&src, &mut got, &mut work, dir, scale).unwrap();
+                assert!(
+                    got.iter().zip(&expected).all(|(a, b)| a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits()),
+                    "n = {n}, kernel {:?}, isa {:?}, threads {}",
+                    plan.kernel(),
+                    plan.isa(),
+                    plan.threads()
+                );
+                let again: Vec<Complex> = (0..n).map(|i| Complex::new((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos() - 0.3)).collect();
+                assert_eq!(src, again);
+            }
+        }
     }
 }
