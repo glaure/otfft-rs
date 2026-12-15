@@ -1327,3 +1327,67 @@ B41: the one-thread two-phase transform at 2^19
 *   **Reading:** a small gain at 2^19. The plain plan takes 5.1x for twice the length from 2^18 to 2^19 and RustFFT 3.1x; the
     two-phase plan does not remove the jump (D57). The real FFT of 2^20 gains little because the split and the 16 MB output
     stay (about 1.7 ms of the 7.2). One CPU.
+
+
+B42: against the C++ library, resident input, complex and real, 2^1 to 2^23, smooth and prime lengths
+-----------------------------------------------------------------------------------------------
+*   **Machine, compiler:** Ryzen 9 3900X, Linux, one thread, load average about 1.2, 2026-12-15; rustc 1.100.0, `otfft-rs` at
+    d299355 (after PR 57); DEWETRON/otfft `master` a5c21c2 built with g++ 15.2.0, Release, `OTFFT` in its output (its own
+    choice of backend and algorithm), built from a `git archive` of `origin/master` in a scratch directory.
+*   **Commands (C++):** `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOTFFT_BUILD_BENCHMARKS=ON`, then
+    `otfft_bench --lib OTFFT --threads 1 --input resident --kinds complex,real --sizes pow2all,smooth,prime --max-n 8388608
+    --samples 7`. **Rust:** a harness outside the repository that copies the method of `bench.cpp` (resident mode: the input
+    is refilled every 64 runs, never in between; median of 7 samples of at least 2 ms; forward, no scale): `ComplexFft::new(n)`
+    with `process(..., Scale::None)` in place, and `RealFft::new(n)` with `fwd0`. It agrees with criterion where both were run
+    (4096: 10.1 µs, 65536: 224 µs in criterion against 10.09 µs and 220 µs). Each program ran twice, one after the other, and the
+    table has the faster of the two runs; the runs differed by 1% to 5% at most lengths and more at a few (1024 complex: 17%, 16384
+    real: 3.6x in one program, 4096 real: 2x), so ratios within 10% mean little.
+*   **What differs:** `RealFft::fwd0` writes all N bins, the C++ library N/2 + 1 (so the Rust program writes about twice the
+    bytes); C++ buffers are aligned to 64 bytes, ours come from `Vec`; `RealFft` and the C++ real transform need an even N, so the
+    prime lengths have no real column; the C++ column for 2^24 and above was not run (`--max-n 8388608`), nor were the DCT, the
+    round trip, more than one thread and the fresh mode.
+
+| N | complex otfft-rs | complex C++ | ratio | real otfft-rs | real C++ | ratio |
+|--:|--:|--:|--:|--:|--:|--:|
+| 2^1 | 5.8 ns | 6.6 ns | 0.88 | 20.4 ns | 7.0 ns | 2.91 |
+| 2^2 | 6.4 ns | 7.3 ns | 0.88 | 23.4 ns | 14.0 ns | 1.67 |
+| 2^3 | 13.3 ns | 10.4 ns | 1.28 | 29.1 ns | 15.9 ns | 1.83 |
+| 2^4 | 33.1 ns | 13.7 ns | 2.42 | 45.0 ns | 20.9 ns | 2.15 |
+| 2^5 | 92.4 ns | 27.9 ns | 3.31 | 72.8 ns | 28.1 ns | 2.59 |
+| 2^6 | 131.2 ns | 54.0 ns | 2.43 | 148.7 ns | 61.4 ns | 2.42 |
+| 2^7 | 269.1 ns | 121.1 ns | 2.22 | 223.0 ns | 94.2 ns | 2.37 |
+| 2^8 | 430.5 ns | 299.6 ns | 1.44 | 431.4 ns | 197.3 ns | 2.19 |
+| 2^9 | 1.13 µs | 645.1 ns | 1.75 | 748.3 ns | 454.7 ns | 1.65 |
+| 2^10 | 2.35 µs | 1.59 µs | 1.48 | 1.74 µs | 946.2 ns | 1.84 |
+| 2^11 | 5.43 µs | 3.52 µs | 1.55 | 3.25 µs | 2.23 µs | 1.46 |
+| 2^12 | 10.09 µs | 8.59 µs | 1.17 | 7.23 µs | 4.88 µs | 1.48 |
+| 2^13 | 24.84 µs | 17.10 µs | 1.45 | 14.29 µs | 13.21 µs | 1.08 |
+| 2^14 | 50.02 µs | 37.87 µs | 1.32 | 34.52 µs | 25.19 µs | 1.37 |
+| 2^15 | 110.42 µs | 81.00 µs | 1.36 | 68.90 µs | 58.45 µs | 1.18 |
+| 2^16 | 220.58 µs | 188.41 µs | 1.17 | 147.20 µs | 118.64 µs | 1.24 |
+| 2^17 | 535.24 µs | 495.45 µs | 1.08 | 293.68 µs | 261.10 µs | 1.12 |
+| 2^18 | 1.12 ms | 1.54 ms | 0.73 | 689.29 µs | 641.53 µs | 1.07 |
+| 2^19 | 5.05 ms | 4.41 ms | 1.15 | 1.64 ms | 1.97 ms | 0.83 |
+| 2^20 | 14.82 ms | 9.80 ms | 1.51 | 6.87 ms | 5.15 ms | 1.33 |
+| 2^21 | 32.03 ms | 20.36 ms | 1.57 | 18.97 ms | 12.34 ms | 1.54 |
+| 2^22 | 72.24 ms | 63.57 ms | 1.14 | 43.24 ms | 25.95 ms | 1.67 |
+| 2^23 | 198.07 ms | 103.93 ms | 1.91 | 94.77 ms | 75.63 ms | 1.25 |
+| 480 | 1.38 µs | 722.3 ns | 1.91 | 881.9 ns | 530.0 ns | 1.66 |
+| 1000 | 3.38 µs | 1.82 µs | 1.85 | 2.01 µs | 1.14 µs | 1.77 |
+| 3000 | 11.29 µs | 6.49 µs | 1.74 | 6.97 µs | 4.00 µs | 1.74 |
+| 10080 | 41.70 µs | 25.00 µs | 1.67 | 23.62 µs | 14.71 µs | 1.61 |
+| 100000 | 524.67 µs | 306.62 µs | 1.71 | 298.59 µs | 205.51 µs | 1.45 |
+| 1000000 | 19.26 ms | 10.78 ms | 1.79 | 6.56 ms | 5.10 ms | 1.29 |
+| 1009 | 13.02 µs | 10.25 µs | 1.27 | - | - | - |
+| 10007 | 259.60 µs | 139.29 µs | 1.86 | - | - | - |
+| 100003 | 3.04 ms | 1.97 ms | 1.54 | - | - | - |
+
+*   **Reading (complex):** from 2^8 to 2^18 `otfft-rs` takes 0.73x to 1.75x the C++ time (1.1x to 1.5x for most of them; 0.73x at
+    2^18, where its plain plan is faster, 1.17x at 2^12 and 2^16). At 2^1 and 2^2 it is faster (0.88x), 1.3x at 8, and 2.2x to 3.3x
+    at 16 to 128 (3.3x at 32, 2.4x at 64: the open item "complex 32/64", the scalar radix-2 stage at odd exponents). From 2^19 it
+    takes 1.1x to 1.9x (1.15x at 2^19, 1.5x to 1.6x at 2^20 and 2^21, 1.14x at 2^22, 1.9x at 2^23, where `ComplexFft::new` has no
+    two-phase plan on one thread). Mixed radix 1.7x to 1.9x, primes (Bluestein) 1.3x to 1.9x.
+*   **Reading (real):** 0.83x to 2.9x. 1.1x to 1.5x from 2^11 to 2^19 (0.83x at 2^19), 1.3x to 1.7x from 2^20 to 2^23, 1.7x to 2.6x
+    for 2^3 to 2^8 (the fixed cost of a call, B33), 2.9x at N = 2. Smooth lengths 1.3x to 1.8x.
+*   **Not claimed:** why the C++ library is faster at a length: its code was not read for this, nor profiled; the numbers of B15
+    (fresh mode, an earlier state of this library) are not repeated here. One CPU; one machine; two runs.
