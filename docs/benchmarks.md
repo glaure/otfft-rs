@@ -746,3 +746,32 @@ B22: SSE2 `Dif16` next to scalar `Dif16`, AVX2 `Dif16`, SSE2 `Dif4` and SSE2 `Di
 
 **Reading:** the SSE2 `Dif16` takes 0.61 to 0.72 of the scalar `Dif16` time, 0.65 to 1.16 of the AVX2 `Dif16` time, 1.05 to 1.87
 of the SSE2 `Dif4` time and 0.85 to 1.34 of the SSE2 `Dif8` time. One CPU only.
+
+
+B23: SSE2 `Dit4` next to scalar `Dit4`, AVX2 `Dit4` and SSE2 `Dif4`
+------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B1 (Ryzen 9 3900X, rustc 1.100.0). A single pass, so noise of
+    about 5% applies (B3, B4).
+*   **Command:** `cargo bench --bench complex_fft -- --noplot 'complex_fwd/otfft-rs-(Dit4(-Sse2|-Avx2)?|Dif4-Sse2)/'`,
+    in place, no scaling, no copy, median of criterion's estimate. `-Sse2` is `Isa::Sse2`,
+    `-Avx2` is `Isa::Avx2`, the column without suffix is `Isa::Scalar`.
+
+| N         | Dit4 scalar | Dit4-Sse2 | Sse2 / scalar | Dit4-Avx2 | Sse2 / Avx2 | Dif4-Sse2 | Dit4 / Dif4 |
+|----------:|------------:|----------:|--------------:|----------:|------------:|----------:|------------:|
+| 16        | 144 ns | 39 ns | 0.27 | 31 ns | 1.26 | 41 ns | 0.96 |
+| 32        | 351 ns | 100 ns | 0.28 | 74 ns | 1.34 | 101 ns | 0.99 |
+| 64        | 677 ns | 190 ns | 0.28 | 110 ns | 1.73 | 180 ns | 1.06 |
+| 256       | 3.10 µs | 779 ns | 0.25 | 433 ns | 1.80 | 804 ns | 0.97 |
+| 1024      | 14.20 µs | 4.09 µs | 0.29 | 2.50 µs | 1.64 | 4.09 µs | 1.00 |
+| 2048      | 29.78 µs | 8.68 µs | 0.29 | 5.36 µs | 1.62 | 9.24 µs | 0.94 |
+| 4096      | 61.67 µs | 16.82 µs | 0.27 | 10.43 µs | 1.61 | 18.23 µs | 0.92 |
+| 8192      | 131.27 µs | 41.97 µs | 0.32 | 25.82 µs | 1.63 | 42.26 µs | 0.99 |
+| 16384     | 277.25 µs | 87.77 µs | 0.32 | 59.15 µs | 1.48 | 89.58 µs | 0.98 |
+| 32768     | 583.56 µs | 195.72 µs | 0.34 | 122.98 µs | 1.59 | 198.85 µs | 0.98 |
+| 65536     | 1.20 ms | 396.99 µs | 0.33 | 257.76 µs | 1.54 | 404.60 µs | 0.98 |
+| 131072    | 2.55 ms | 938.37 µs | 0.37 | 598.32 µs | 1.57 | 949.83 µs | 0.99 |
+| 262144    | 5.43 ms | 1.98 ms | 0.37 | 1.39 ms | 1.43 | 1.95 ms | 1.01 |
+| 1048576   | 30.67 ms | 23.02 ms | 0.75 | 21.86 ms | 1.05 | 22.08 ms | 1.04 |
+
+**Reading:** the SSE2 `Dit4` takes 0.25 to 0.75 of the scalar `Dit4` time, 1.05 to 1.80 of the AVX2 `Dit4` time and 0.92 to 1.06
+of the SSE2 `Dif4` time. One CPU only.

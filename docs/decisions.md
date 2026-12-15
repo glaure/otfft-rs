@@ -460,3 +460,16 @@ D30: the SSE2 stage of Dif16
 *   **Measured (B22):** 0.61 to 0.72 of the scalar `Dif16` time, 1.05 to 1.87 of the SSE2 `Dif4` time. `detect()` and
     the default class with SSE2 are still open (D28).
 *   **Limit:** the `Dit` classes and NEON are open. One CPU measured.
+
+
+D31: the SSE2 stage of Dit4
+---------------------------
+*   **What:** `sse2::dit4_stage`, the scalar stage with one `Complex` per vector: the inputs are
+    multiplied by the twiddle factors, then the 4-point DFT follows, the same operations in the same
+    order, so the result equals the scalar bits (tested, D17). It has no special case for `s = 1`
+    (D28). `Kernel::has_sse2` is true for `Dit4`; its other stages are `radix4_last` (D28) and the
+    scalar radix-2 stage.
+*   **Why:** README step 6, one kernel per commit.
+*   **Measured (B23):** 0.25 to 0.75 of the scalar `Dit4` time, 0.92 to 1.06 of the SSE2 `Dif4` time. `detect()` and
+    the default class with SSE2 are still open (D28).
+*   **Limit:** `Dit8`, `Dit16` and NEON are open. One CPU measured.
