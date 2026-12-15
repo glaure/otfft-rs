@@ -917,7 +917,7 @@ D54: AVX2 stages for the mixed radix
 *   **Limit:** B38: 0.15 to 0.92 of the time of B36; the stage with `s = 1` (and every stage of lengths like 7, where `s`
     is 1 for one stage only) stays scalar; the real FFT with a mixed half uses the AVX2 split since the half plan has
     `Isa::Avx2`; one CPU; forward only.
-*   **Not done:** SSE2 and NEON stages for mixed radix; the first stage in SIMD.
+*   **Not done:** SSE2 and NEON stages for mixed radix (D65); the first stage in SIMD.
 
 
 D55: the first mixed-radix stage in AVX2
@@ -930,7 +930,7 @@ D55: the first mixed-radix stage in AVX2
 *   **Why:** D54 left it scalar, and D54 had the idea of gathers or transposes; the lanes need neither. **Supersedes** the
     rejected item "vectorising the first stage over `p`" of D54.
 *   **Limit:** B39: 0.67 to 0.99 of the time of B38; one CPU; forward only.
-*   **Not done:** SSE2 and NEON stages for mixed radix.
+*   **Not done:** SSE2 and NEON stages for mixed radix (D65).
 
 
 D56: the forward real FFT reads its input in the first stage of the half transform
@@ -1116,3 +1116,23 @@ D64: smooth padded length for Bluestein
     `L / 1.15` numbers for a smooth one (at most about 10^6 steps for a length of 10^6: about a millisecond).
 *   **Not done:** choosing the candidate by the time of a trial transform in `new`; Rader's algorithm for the primes (a transform of length `p - 1`
     that is smooth, no padding); a better model of the stages (radices, strides); real FFT sizes through Bluestein were not measured.
+
+
+D65: SSE2 and NEON stages for the mixed radix, one butterfly source
+-------------------------------------------------------------------
+*   **Decision:** the butterflies of the mixed-radix stage (`dft4`, `dft8`, the odd radices 3, 5, 7, and `stage_r`) are written once in
+    `mixed.rs` over a trait `Cx` (add, subtract, multiply, scale by a real, multiplication by -i, load, store). `Complex` implements it (the
+    scalar stage, same operations as before), and so do `sse2::Cx2` (one `Complex` in a `__m128d`) and `neon::Cx2` (a `float64x2_t`).
+    `sse2::mixed_stage::<R, SCALE>` and `neon::mixed_stage::<R, SCALE>` are the entry points, with the target feature, and `mixed::stage`
+    calls them for `Isa::Sse2` and `Isa::Neon`. The multiplication is that of `sse2::mul` (D28): `re * w.re + im * (-w.im)`, which is
+    `re * w.re - im * w.im` exactly, and no fused multiply-add, so the bits are those of the scalar stage. A plan from `new` has `Isa::Avx2` on a CPU with
+    AVX2, else `Isa::Sse2` (it was `Scalar`), else `Scalar`; `Neon` is not chosen (D34). New: `ComplexFft::with_isa(n, isa)` makes a plan of a
+    power of two or a smooth length with the set asked for (tests and benchmarks need it, since `new` chooses); `Avx2Fma` is refused for a mixed length.
+*   **Why:** README step 6, the open item of D54 and D55. One source keeps the three forms equal by construction, and the test checks the bits.
+*   **Result (B51):** with `Isa::Sse2` the transform takes 0.83x to 0.9x of the time of `Scalar` from 48 to 10^5, 0.6x at 6, 1.00x at 10^6 (the memory-bound two-phase size, which is
+    AVX2 only). The gain is small; the reason was not profiled (a guess: the scalar code already uses `xmm` registers and SSE2 instructions). AVX2 is 0.34x to 0.44x of the scalar time.
+*   **Tried, not kept:** the twiddle factor of `p` kept as the pair `(wr, wi)` outside the loop over `q`, instead of split inside `mul`: no gain (0.84 to 0.96, within the noise of the other form).
+*   **Limit:** measured with `Isa::Sse2` asked for on a CPU that has AVX2 (as D40); no CPU without AVX2 was measured. The NEON form compiles for two AArch64 targets
+    (`cargo clippy --lib --target aarch64-apple-darwin`) and its bit-equality test runs only on AArch64 (CI); no speed is claimed for NEON, so `new` does not choose it. A mixed plan with
+    `Sse2` has no two-phase form (AVX2 only, D60).
+*   **Not done:** NEON on an ARM machine (measurement, then `detect()`); SSE2 for the two-phase transform; the first stage over two values (needs `p` and `p + 1` in one register, so AVX2 only).

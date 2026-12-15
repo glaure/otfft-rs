@@ -14,10 +14,10 @@ Rules
     has only the prime factors 2, 3, 5 and 7 (mixed radix, D44). Both directions and all three scales match
     the direct sum in every bin (error below `1e-9 * N`) for every such length up to 400, and `fwd` then
     `inv`, `fwd0` then `invn` give back the input up to 3^9, 5^6, 7^5 and 13440. Such a plan has no
-    algorithm class (`kernel()` is `None`, CFFT-12); `isa()` is `Avx2` on a CPU with AVX2 (stages with two values per register, D54) and `Scalar` otherwise, and both give the same bits;
+    algorithm class (`kernel()` is `None`, CFFT-12); `isa()` is `Avx2` on a CPU with AVX2 (stages with two values per register, D54), else `Sse2` (D65, one value per register), else `Scalar`; all give the same bits (CFFT-20);
     `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`: 1.5x to 1.7x the time of the best of the C++ library, RustFFT and FFTW at 480 to 10^6 (B45; it was 1.6x to 1.9x, B44); the stages have a butterfly for each radix (2, 3, 4, 5, 7, 8: the power of two as 8s then a 4 or 2, first, then the odd primes, D59), all in AVX2 (D54, D55).
     (`every_smooth_length_matches_the_direct_sum`, `forward_then_inverse_returns_the_signal` and
-    `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`; the AVX2 stage equals the scalar one bit for bit: `the_avx2_stage_equals_the_scalar_stage_bit_for_bit` in `src/mixed.rs`)
+    `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`; a vector stage equals the scalar one bit for bit: `a_vector_stage_equals_the_scalar_stage_bit_for_bit` in `src/mixed.rs`)
 *   **CFFT-15** `[done]` `ComplexFft::new(n)` makes a plan for every `n >= 1`. A length with a prime factor
     above 7 runs Bluestein's algorithm (D45): the chirp `exp(-i pi k^2 / N)` (`k^2 mod 2N` in `u64`, so no
     overflow), a circular convolution of the padded length `L >= 2N - 1`, with the plan of CFFT-1 (a power of two) or of
@@ -87,6 +87,14 @@ Rules
     `the_real_fft_of_two_million_reads_the_input_in_phase_1_and_matches_the_direct_sum` in `tests/two_mixed.rs`,
     `the_twiddle_row_equals_the_scalar_product_bit_for_bit` in `src/avx2.rs`,
     `the_split_is_the_largest_divisor_up_to_the_root_without_a_stride_of_4_kib` in `src/two_mixed.rs`)
+*   **CFFT-20** `[done]` `ComplexFft::with_isa(n, isa)` makes the plan of `new(n)` for a power of two or a length with only the prime factors
+    2, 3, 5 and 7, with the instruction set `isa`: `Scalar`, `Sse2`, `Neon` or `Avx2` (D65). Every set that the CPU has gives, for a mixed
+    length, the same bits as `Scalar`, in both directions, with and without a scale, and the DFT of CFFT-2 and CFFT-3. It returns
+    `IsaUnavailable(isa)` for a set that the CPU lacks and for `Avx2Fma` with a mixed length (D54), and `UnsupportedLength(n)` for 0 and for a length with a
+    prime factor above 7. A mixed plan from `with_isa` in the range of CFFT-19 is two-phase only with `Avx2`. The NEON stages are not
+    chosen by `new` (D34) and were not run on an ARM CPU for this entry: the test runs them on AArch64 only (CI).
+    Speed with `Sse2`: 0.83x to 0.9x of the time of `Scalar` from 48 to 10^5, 1.00x at 10^6 (B51). (`every_instruction_set_gives_the_scalar_bits_for_a_mixed_length` in
+    `tests/mixed.rs`, `a_vector_stage_equals_the_scalar_stage_bit_for_bit` in `src/mixed.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)

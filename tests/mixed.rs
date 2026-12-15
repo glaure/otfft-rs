@@ -106,3 +106,48 @@ fn a_wrong_buffer_is_refused_and_nothing_changes() {
     );
     assert_eq!(x, before);
 }
+
+/// CFFT-20: a mixed-radix plan with each instruction set that this CPU has (`with_isa`) matches
+/// the direct sum and gives the bits of the scalar plan, in both directions, with and without a
+/// scale; `with_isa` refuses an unavailable set, `Avx2Fma` for a mixed length, and a length with
+/// another prime factor.
+#[test]
+fn every_instruction_set_gives_the_scalar_bits_for_a_mixed_length() {
+    let bits = |v: &[Complex]| v.iter().flat_map(|c| [c.re.to_bits(), c.im.to_bits()]).collect::<Vec<_>>();
+    for n in [6usize, 12, 24, 30, 35, 49, 96, 210, 343, 480, 1000, 1008, 3375, 10080, 100_000] {
+        let input = signal(n);
+        for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+            for scale in [Scale::None, Scale::Length] {
+                let factor = if scale == Scale::Length { 1.0 / n as f64 } else { 1.0 };
+                let run = |isa: Isa| {
+                    let plan = ComplexFft::with_isa(n, isa).unwrap();
+                    assert_eq!(plan.isa(), isa);
+                    let mut x = input.clone();
+                    let mut scratch = vec![Complex::default(); plan.scratch_len()];
+                    plan.process(&mut x, &mut scratch, dir, scale).unwrap();
+                    x
+                };
+                let scalar = run(Isa::Scalar);
+                for k in [0, 1, n / 3, n - 1] {
+                    let want = direct_bin(&input, k, sign);
+                    let want = Complex::new(want.re * factor, want.im * factor);
+                    assert!((scalar[k] - want).abs() < 1e-9 * n as f64 * factor.max(1e-3), "n={n} k={k} {dir:?}");
+                }
+                for isa in [Isa::Sse2, Isa::Neon, Isa::Avx2] {
+                    if isa.is_available() {
+                        assert_eq!(bits(&run(isa)), bits(&scalar), "{isa:?} n={n} {dir:?} {scale:?}");
+                    }
+                }
+            }
+        }
+    }
+    for isa in Isa::ALL.iter().copied().filter(|i| !i.is_available()) {
+        assert_eq!(ComplexFft::with_isa(12, isa).unwrap_err(), Error::IsaUnavailable(isa));
+    }
+    if Isa::Avx2Fma.is_available() {
+        assert_eq!(ComplexFft::with_isa(12, Isa::Avx2Fma).unwrap_err(), Error::IsaUnavailable(Isa::Avx2Fma));
+    }
+    assert_eq!(ComplexFft::with_isa(11, Isa::Scalar).unwrap_err(), Error::UnsupportedLength(11));
+    assert_eq!(ComplexFft::with_isa(0, Isa::Scalar).unwrap_err(), Error::UnsupportedLength(0));
+    assert_eq!(ComplexFft::with_isa(64, Isa::Scalar).unwrap().isa(), Isa::Scalar);
+}

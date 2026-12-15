@@ -372,7 +372,7 @@ pub struct ComplexFft {
 impl ComplexFft {
     /// Plan for length `n` (at least 1): a power of two gets the default class for that length;
     /// another length made of the prime factors 2, 3, 5 and 7 gets the mixed-radix stages (D44,
-    /// scalar code, so its `isa()` is `Scalar`); any other length gets Bluestein's algorithm (D45),
+    /// AVX2, SSE2 or scalar stages by the CPU, D65); any other length gets Bluestein's algorithm (D45),
     /// with the instruction set of its power-of-two FFT. Only 0 is refused. A plan that is not for a
     /// power of two has no class: `kernel()` is `None`.
     pub fn new(n: usize) -> Result<Self, Error> {
@@ -405,12 +405,38 @@ impl ComplexFft {
                 small_simd: false,
             });
         };
+        // AVX2, else SSE2 (D65), else scalar stages; NEON is not chosen (D34, D65)
+        let isa = match Isa::detect() {
+            Isa::Avx2 => Isa::Avx2,
+            Isa::Sse2 => Isa::Sse2,
+            _ => Isa::Scalar,
+        };
+        Ok(Self::mixed_plan(n, radices, isa))
+    }
+
+    fn mixed_plan(n: usize, radices: Vec<usize>, isa: Isa) -> Self {
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        // only AVX2 has mixed-radix stages besides the scalar ones (D54)
-        let isa = if Isa::detect() == Isa::Avx2 { Isa::Avx2 } else { Isa::Scalar };
         let plan = ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false };
         // the lengths where the two-phase transform on one thread is faster (D60, B46)
-        Ok(plan.with_threads(1))
+        plan.with_threads(1)
+    }
+
+    /// Plan for length `n` of any kind that `new` accepts except Bluestein's (a power of two, or a
+    /// length of the prime factors 2, 3, 5 and 7), with the instruction set `isa`; `IsaUnavailable`
+    /// if this CPU lacks it, or for `Avx2Fma` with a mixed length (D54), `UnsupportedLength` for
+    /// a length with another prime factor. A power of two gets the default class for the set.
+    pub fn with_isa(n: usize, isa: Isa) -> Result<Self, Error> {
+        if !isa.is_available() {
+            return Err(Error::IsaUnavailable(isa));
+        }
+        if n == 0 || n.is_power_of_two() {
+            return Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa);
+        }
+        match mixed::radices(n) {
+            Some(r) if isa != Isa::Avx2Fma => Ok(Self::mixed_plan(n, r, isa)),
+            Some(_) => Err(Error::IsaUnavailable(isa)),
+            None => Err(Error::UnsupportedLength(n)),
+        }
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
