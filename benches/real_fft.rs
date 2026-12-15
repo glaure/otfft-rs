@@ -12,7 +12,7 @@ use otfft_rs::{Complex, RealFft};
 use realfft::RealFftPlanner;
 use std::hint::black_box;
 
-const LENGTHS: [usize; 14] = [4, 5, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20];
+const LENGTHS: [usize; 17] = [4, 5, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23];
 
 fn input(n: usize) -> Vec<f64> {
     (0..n).map(|i| (i as f64 * 0.37).sin()).collect()

@@ -378,7 +378,8 @@ impl ComplexFft {
         let isa = Isa::detect();
         let mut plan = Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)?;
         plan.straight = small::has(n);
-        Ok(plan)
+        // the lengths where the two-phase transform on one thread is faster (D50, B32)
+        Ok(plan.with_threads(1))
     }
 
     /// Plan for a length that is not a power of two: mixed-radix stages (D44), or Bluestein's

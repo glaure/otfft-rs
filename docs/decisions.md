@@ -828,3 +828,21 @@ D49: straight-line transforms for the lengths 2 to 16, and a scalar split up to 
 *   **Not done:** SIMD codelets (RustFFT's are, at 2 to 5 ns for 2 to 4 values); 32 and 64; the real FFT's
     fixed cost; reading the input directly in the real FFT's first stage (C++ D45, D67); the scalar radix-2
     stage of odd `log2 N`.
+
+
+D50: `ComplexFft::new` uses the one-thread two-phase transform from 2^20 to 2^22
+-------------------------------------------------------------------------------
+*   **What:** `ComplexFft::new(n)` returns `with_kernel_isa(...)` followed by `with_threads(1)`: a power of two from
+    2^20 to 2^22 gets the two-phase transform of D48 on one thread, every other length the plain plan. The real FFT
+    and the DCT plan their inner transform with `new`, so they get it from N = 2^21 (inner 2^20). Plans made with a
+    class (`with_kernel`, `with_kernel_isa`, `with_tuning`) stay plain, so a caller who wants one gets it.
+*   **Why:** B32 (1.17x, 1.33x, 1.27x at 2^20 to 2^22) and B34 (the real FFT 0.69 to 0.84 of its time). The C++ library
+    does the same in its default table (its D43). Supersedes the item "`ComplexFft::new` choosing two-phase" of the
+    Not done list of D48.
+*   **Limit:** one CPU (Ryzen 9 3900X, AVX2); B32 was one pass; the physical page layout (C++ D53) was not varied;
+    `Isa::Sse2` and the scalar plans were not measured with it (the tiles use the plan's own class and instruction set,
+    so they work, and the tests of D48 cover every class). The results differ from the plain plan by rounding only. A
+    caller who wants the plain plan uses `with_threads(0)`. A tuning file still decides the class of a plan made with
+    `with_tuning`, not whether it is two-phase.
+*   **Not done:** a measurement on another CPU or with SSE2; a tuning-file entry for it; the real FFT at 2^20 (inner
+    2^19, outside the range; the plain complex transform is slower there than two-phase at one thread, B32).
