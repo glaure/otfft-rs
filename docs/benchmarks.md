@@ -1312,3 +1312,18 @@ B40: the real FFT without the copy pass
     complex plan takes 5.7 ms at 2^19 against 1.1 ms at 2^18 (B31: 4.9x for twice the length) and the one-thread two-phase plan
     7.1 ms at 2^19 (0.81x of plain), so the next step is the cache behaviour of the complex transform, not the real split.
     The ratio column is a different pass from the before/after columns (criterion, not best-of). Inverse not measured.
+
+
+B41: the one-thread two-phase transform at 2^19
+-----------------------------------------------
+*   **Machine, compiler, crates:** as B35 (Ryzen 9 3900X, rustc 1.100.0; `rustfft` 6.4.1). Best of 5 to 7 batches in a harness
+    outside the repository (in place, forward, no scaling, `ComplexFft::new`), one pass: noise of 5%.
+*   **Shapes, 2^19 on one thread** (`M` = 2^a, `C`): (9, 8) 4.94 to 5.23 ms in three passes, (8, 8) 4.94 to 5.06, (10, 8) 5.0 to 5.1,
+    (9, 16) 5.05 to 5.2, (10, 4) 6.6 (the old shape), plain plan 5.8 to 5.9 ms. At 2^20 to 2^22 the grid gave (9, 8) 15.1,
+    (10, 8) 16.3, (10, 16) 16.0 ms at 2^20 and no clear winner over the table at the other two lengths.
+*   **Before / after:** the complex transform of 2^19 takes 5.85 ms plain and 5.00 ms two-phase (1.17x); the forward real FFT of
+    2^20 takes 7.4 ms before and 7.2 ms after (0.97). RustFFT, same harness: 2^18 1.19 ms, 2^19 3.65 ms, 2^20 9.85 ms (otfft-rs
+    1.15, 5.89, 15.3 ms before).
+*   **Reading:** a small gain at 2^19. The plain plan takes 5.1x for twice the length from 2^18 to 2^19 and RustFFT 3.1x; the
+    two-phase plan does not remove the jump (D57). The real FFT of 2^20 gains little because the split and the 16 MB output
+    stay (about 1.7 ms of the 7.2). One CPU.

@@ -86,7 +86,7 @@ inputs.
 7. [x] Threads, thresholds at the measured break-even (C++ D17). Done: `ComplexFft::with_threads`, a
    fused two-phase transform after the C++ `TwoPhase` on `std::thread::scope` (not rayon: the library has
    no dependencies; D46, D48, CFFT-16): from 2^19 with two or more threads, 1.15x to 5.26x the speed of
-   the plain plan from 2^19 to 2^22, and from 2^20 to 2^22 with one thread, 1.17x to 1.33x (B32). `ComplexFft::new` picks the one-thread two-phase transform at 2^20 to 2^22 (D50, B34). Open:
+   the plain plan from 2^19 to 2^22, and from 2^20 to 2^22 with one thread, 1.17x to 1.33x (B32). `ComplexFft::new` picks the one-thread two-phase transform at 2^20 to 2^22 (D50, B34), and from 2^19 (D57, B41: 1.17x). Open:
    non-temporal stores, a thread pool, 2^23 and above on one thread (C++ `FourStep`), the real FFT and
    DCT on threads.
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).

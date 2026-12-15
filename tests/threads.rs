@@ -97,8 +97,9 @@ fn with_threads_chooses_where_two_phase_pays() {
     assert!(plan(1 << 19, 2).is_two_phase());
     assert_eq!(plan(1 << 19, 2).threads(), 2);
     assert_eq!(plan(1 << 22, 12).threads(), 12);
-    // one thread: 2^20 to 2^22
-    assert!(!plan(1 << 19, 1).is_two_phase());
+    // one thread: 2^19 to 2^22
+    assert!(!plan(1 << 18, 1).is_two_phase());
+    assert!(plan(1 << 19, 1).is_two_phase());
     assert!(plan(1 << 20, 1).is_two_phase());
     assert!(plan(1 << 22, 1).is_two_phase());
     assert!(!plan(1 << 23, 1).is_two_phase());
@@ -107,7 +108,7 @@ fn with_threads_chooses_where_two_phase_pays() {
     assert!(!plan(1 << 20, 0).is_two_phase());
     assert_eq!(plan(1 << 20, 0).threads(), 1);
     assert_eq!(ComplexFft::THREADS_MIN_LEN, 1 << 19);
-    assert_eq!(ComplexFft::SERIAL_TWO_PHASE_LEN, (1 << 20)..=(1 << 22));
+    assert_eq!(ComplexFft::SERIAL_TWO_PHASE_LEN, (1 << 19)..=(1 << 22));
 }
 
 #[test]
@@ -163,13 +164,30 @@ fn a_threaded_plan_can_be_shared_between_threads() {
 #[test]
 fn new_runs_the_two_phase_transform_on_one_thread_where_it_pays() {
     let is = |n: usize| ComplexFft::new(n).unwrap().is_two_phase();
-    assert!(!is(1 << 19));
-    assert!(is(1 << 20) && is(1 << 21) && is(1 << 22));
+    assert!(!is(1 << 18));
+    assert!(is(1 << 19) && is(1 << 20) && is(1 << 21) && is(1 << 22));
     assert!(!is(1 << 23));
     assert_eq!(ComplexFft::new(1 << 21).unwrap().threads(), 1);
     // and the result is the DFT, forward and inverse, with the default scale of `new`
     let n = 1 << 21;
     let plan = ComplexFft::new(n).unwrap();
+    let x = signal(n);
+    let y = run(&plan, &x, Direction::Forward, Scale::None);
+    for k in [0, 1, 7, 4096, 99_999, n / 2, n - 1] {
+        assert_close(y[k], direct_bin(&x, k, -1.0), n, &format!("bin {k}"));
+    }
+    let z = run(&plan, &y, Direction::Inverse, Scale::Length);
+    for (a, b) in z.iter().zip(&x) {
+        assert!((*a - *b).abs() < 1e-9);
+    }
+}
+
+/// The shape of 2^19 on one thread (a tile of 512 by 8) gives the DFT, forward and inverse.
+#[test]
+fn two_to_the_19_on_one_thread_matches_the_direct_sum() {
+    let n = 1 << 19;
+    let plan = ComplexFft::new(n).unwrap();
+    assert!(plan.is_two_phase() && plan.threads() == 1);
     let x = signal(n);
     let y = run(&plan, &x, Direction::Forward, Scale::None);
     for k in [0, 1, 7, 4096, 99_999, n / 2, n - 1] {

@@ -948,3 +948,20 @@ D56: the forward real FFT reads its input in the first stage of the half transfo
     to 1.9x from 2^20: the complex transform of length 2^19 and above is the cost); one CPU; forward only.
 *   **Not done:** the same for the inverse (the last stage writing to `y`: the destination changes with the parity of the
     stage count); the split step into the last stage; the cache cliff of the complex transform at 2^19 (B31, B40).
+
+
+D57: the one-thread two-phase transform from 2^19, with the tile 512 by 8
+-------------------------------------------------------------------------
+*   **Decision:** `ComplexFft::SERIAL_TWO_PHASE_LEN` is `2^19..=2^22` (it was `2^20..=2^22`), and the shape of 2^19 on one
+    thread is `M = 2^9`, `C = 8` (the shape of 2^19 with two or more threads stays `M = 2^10`, `C = 4`, D48). `ComplexFft::new`
+    therefore plans 2^19 as two-phase on one thread, and so does the real FFT of 2^20 (inner 2^19).
+*   **Why:** B41. A grid of shapes at 2^19 (one thread, best of 7, `M` from 2^8 to 2^11, `C` from 4 to 32) put `M = 2^8` or `2^9`
+    with `C = 8` at 4.9 to 5.0 ms, `M = 2^10` with `C = 4` (the old shape) at 6.6 ms and the plain plan at 5.8 ms. The same grid
+    at 2^20 to 2^22 found nothing clearly better than the table of D48/D50 (differences within the noise of 5%, one batch each).
+    Supersedes the item "the real FFT at 2^20" of the Not done list of D50.
+*   **Why not more:** the plain plan takes 5.1x as long at 2^19 as at 2^18 (the two buffers of 16 MB no longer fit the 16 MB of
+    L3 of a core complex), and the two-phase plan is 1.9x the plain plan at 2^18 (about 2.2 ms against 1.1 ms); even at its best it does not remove the
+    jump. RustFFT takes 3.6 ms at 2^19 on this machine (B41).
+*   **Limit:** one CPU; one pass of the grid; `Isa::Sse2` and the scalar plans were not measured here.
+*   **Not done:** a cheaper two-phase transform (the copies and the twiddle product of phase 2 are the extra cost); radix-8 or
+    radix-16 stages that are as fast as radix 4 in the cache (`Dif8` is 1.7x `Dif4` at 2^18, so fewer passes do not pay).
