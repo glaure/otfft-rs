@@ -374,3 +374,24 @@ D25: the AVX2 stages of Dit4
     the AVX2 `Dif4`.
 *   **Limit:** `Dit8` and `Dit16` are scalar so far, and so are their `n = 4` stages, which still
     call the scalar `radix4_last`. One CPU measured.
+
+
+D26: the AVX2 stages of Dit8
+----------------------------
+*   **What:** `avx2::dit8_stage`, in both forms of the instruction set (D24), as `dit4_stage`
+    (D25): the inputs are multiplied by the twiddle factors (all eight, as the scalar stage does,
+    including the first, whose factor is 1), then the 8-point DFT of `Dif16` (`dft8`). With
+    `s >= 2`, two neighbouring `q` share `p` and the twiddle factors. With `s = 1`, the last
+    stage, one vector holds the butterflies `p` and `p + 1`, each lane with its own twiddle
+    factors. A plan of 8 values is scalar (there is only one butterfly). The `n = 4` stage uses
+    the AVX2 `radix4_last`. Same operations and order as the scalar stage, no FMA in `Avx2`: the
+    result equals the scalar one bit for bit (tested, D17). The radix-2 stage stays scalar.
+*   **Why:** README step 4, and D12: every class stays.
+*   **Measured (B18):** 0.33 to 0.78 of the scalar `Dit8` time, 0.83 to 1.70 of the time of the AVX2
+    `Dif8` and 0.91 to 2.74 of the time of the AVX2 `Dit4`.
+*   **Not faster than `Dif8` or `Dit4`:** from N = 2048 the AVX2 `Dit8` is slower than both
+    (B18). The stage is not tiled (D15); tiling it is a guess for the cause, not tested.
+*   **Limit:** the multiplication by the first twiddle factor (1) could be dropped in the scalar
+    and the AVX2 stage together, at the price of other signs of zero and of non-finite values;
+    not done. `Dit16` is scalar so far, and so is its `n = 8` stage, which still calls the scalar
+    `dit8_stage`. One CPU measured.
