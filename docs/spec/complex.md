@@ -61,6 +61,14 @@ Rules
     (`lengths_2_to_16_match_the_direct_sum_in_both_directions_and_all_scales`,
     `they_agree_with_the_stages_of_every_class`, `the_round_trip_and_the_scratch_buffer_are_unchanged` in
     `tests/small.rs`)
+*   **CFFT-18** `[done]` `ComplexFft::new(n)` makes the plan of `with_threads(1)` (CFFT-16): for a power of two from
+    2^20 to 2^22 it is the two-phase transform on one thread (`is_two_phase()` is true, `threads()` is 1),
+    for every other length the plain plan. The result is the DFT as before (CFFT-2, CFFT-3), and `RealFft` and `RealDct`,
+    which plan their inner transform with `new`, get it for N/2 in that range. Plans from `with_kernel`,
+    `with_kernel_isa` and `with_tuning` stay plain. Speed: 1.17x to 1.33x for the complex transform (B32); the real FFT of
+    2^21 to 2^23 takes 0.69 to 0.84 of its earlier time (B34).
+    (`new_runs_the_two_phase_transform_on_one_thread_where_it_pays`,
+    `the_real_fft_of_two_to_the_21_uses_it_and_matches_the_direct_sum` in `tests/threads.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)

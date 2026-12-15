@@ -1119,3 +1119,24 @@ B33: the shortest lengths: straight-line transforms against the stages and RustF
     call) was removed. The real FFT is still 1.6x to 3.1x the time of `realfft` at these lengths: the fixed cost of
     `process_fwd` (checks, the copy into pairs, three function calls) is about 15 ns, and the stage
     code of N = 32 and 64 is slow (odd log2 N has a scalar radix-2 stage). Not investigated further.
+
+
+B34: the real FFT at 2^21 to 2^23 with the one-thread two-phase transform inside
+--------------------------------------------------------------------------------
+*   **Machine, compiler, crates:** as B27 (Ryzen 9 3900X, rustc 1.100.0; `realfft` 3.5.1); load average 0.2
+    when it started. One pass per column pair, noise of 5% (B3, B4).
+*   **Command:** `cargo bench --bench real_fft -- --noplot "/(2097152|4194304|8388608)$"` on `main` (before)
+    and on the branch where `ComplexFft::new` calls `with_threads(1)` (after, D50); out of place, no scaling,
+    as B27. The inner complex transform has N/2 = 2^20 to 2^22 values, inside the range of `SERIAL_TWO_PHASE_LEN`.
+    "after / before" divides the time of `otfft-rs` after by before; "/ realfft" divides it by the time of `realfft` of that run.
+
+| N | fwd before | fwd after | after / before | fwd realfft | after / realfft | inv before | inv after | after / before | inv realfft | after / realfft |
+|--:|-----------:|----------:|---------------:|------------:|----------------:|-----------:|----------:|---------------:|------------:|----------------:|
+| 2^21 | 26.1 ms | 20.8 ms | 0.80 | 10.1 ms | 2.06 | 25.0 ms | 20.0 ms | 0.80 | 10.0 ms | 2.00 |
+| 2^22 | 56.5 ms | 43.5 ms | 0.77 | 23.5 ms | 1.85 | 54.0 ms | 45.3 ms | 0.84 | 23.2 ms | 1.95 |
+| 2^23 | 118.2 ms | 99.7 ms | 0.84 | 57.2 ms | 1.74 | 146.1 ms | 101.2 ms | 0.69 | 57.8 ms | 1.75 |
+
+*   **Reading:** the real FFT takes 0.77 to 0.84 of its time forward and 0.69 to 0.84 inverse, in line with the
+    complex transform (B32: 0.75 to 0.85). It is still 1.7x to 2.1x the time of `realfft` at these lengths, so the
+    gap of B28 at 2^20 (1.9x, 2.1x) is not a cache effect of the complex transform alone: the split (two passes over the
+    whole spectrum, one thread) and the copy of the input are the candidates, as in B28.

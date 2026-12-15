@@ -26,7 +26,8 @@ Rules
     generic stages.
 *   **PLN-5** `[planned]` Threads with thresholds at the measured break-even (C++ CFFT-11, D17). README
     step 7. Done: `ComplexFft::with_threads` for power-of-two lengths with `std::thread`, a fused
-    two-phase transform from 2^19 (CFFT-16, D48, B32; D46 and B29 are the first version). Open: the real FFT, the DCT, mixed radix and Bluestein on threads, a
+    two-phase transform from 2^19 (CFFT-16, D48, B32; D46 and B29 are the first version). `ComplexFft::new` uses the one-thread two-phase transform from 2^20 to 2^22 (CFFT-18, D50).
+    Open: the real FFT, the DCT, mixed radix and Bluestein on threads, a
     thread pool (the cost of a call is mostly thread starts), thresholds per class and thread count.
 *   **PLN-6** `[planned]` Benchmarks against `realfft` (with the real FFT) and a table that compares
     with the C++ numbers in `docs/benchmarks.md` of the fork, run on the same machine. The complex

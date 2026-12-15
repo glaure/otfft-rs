@@ -159,3 +159,46 @@ fn a_threaded_plan_can_be_shared_between_threads() {
     });
     assert_eq!(run(&plan.clone(), &x, Direction::Forward, Scale::None), want);
 }
+
+#[test]
+fn new_runs_the_two_phase_transform_on_one_thread_where_it_pays() {
+    let is = |n: usize| ComplexFft::new(n).unwrap().is_two_phase();
+    assert!(!is(1 << 19));
+    assert!(is(1 << 20) && is(1 << 21) && is(1 << 22));
+    assert!(!is(1 << 23));
+    assert_eq!(ComplexFft::new(1 << 21).unwrap().threads(), 1);
+    // and the result is the DFT, forward and inverse, with the default scale of `new`
+    let n = 1 << 21;
+    let plan = ComplexFft::new(n).unwrap();
+    let x = signal(n);
+    let y = run(&plan, &x, Direction::Forward, Scale::None);
+    for k in [0, 1, 7, 4096, 99_999, n / 2, n - 1] {
+        assert_close(y[k], direct_bin(&x, k, -1.0), n, &format!("bin {k}"));
+    }
+    let z = run(&plan, &y, Direction::Inverse, Scale::Length);
+    for (a, b) in z.iter().zip(&x) {
+        assert!((*a - *b).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn the_real_fft_of_two_to_the_21_uses_it_and_matches_the_direct_sum() {
+    let n = 1usize << 21;
+    let x: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin() + 0.1 * (i % 5) as f64).collect();
+    let plan = otfft_rs::RealFft::new(n).unwrap();
+    let mut y = vec![Complex::default(); n];
+    plan.fwd0(&x, &mut y);
+    for k in [0, 1, 5, 1000, n / 4, n / 2, n / 2 + 3, n - 1] {
+        let mut want = Complex::default();
+        for (j, v) in x.iter().enumerate() {
+            let t = (j as u64 * k as u64) % n as u64;
+            want = want + Complex::expj(-2.0 * std::f64::consts::PI * t as f64 / n as f64) * Complex::new(*v, 0.0);
+        }
+        assert_close(y[k], want, n, &format!("real bin {k}"));
+    }
+    let mut back = vec![0.0; n];
+    plan.invn(&mut y, &mut back);
+    for (a, b) in back.iter().zip(&x) {
+        assert!((a - b).abs() < 1e-9);
+    }
+}
