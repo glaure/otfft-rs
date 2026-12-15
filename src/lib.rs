@@ -446,33 +446,47 @@ impl ComplexFft {
         Self::with_kernel_isa(n, kernel, isa)
     }
 
-    /// Shortest length that `with_threads` runs on several threads (D46).
-    pub const THREADS_MIN_LEN: usize = 1 << 20;
+    /// Shortest length that `with_threads` runs on two or more threads (D46, D48, B32).
+    pub const THREADS_MIN_LEN: usize = 1 << 19;
 
-    /// The same plan, run on `threads` threads from the length `THREADS_MIN_LEN` (D46); shorter
-    /// plans, and `threads <= 1`, stay on one thread. See `with_threads_from`.
+    /// Shortest and longest length that `with_threads(1)` runs as a two-phase transform on one
+    /// thread (D48, B32): inside it the tiles stay in the cache and the transform is faster than the
+    /// plain plan; above it the plain plan is faster (with the strips of this code).
+    pub const SERIAL_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = (1 << 20)..=(1 << 22);
+
+    /// The same plan as a two-phase transform on `threads` threads (`threads = 1` is one thread), where that
+    /// is faster: from `THREADS_MIN_LEN` for two or more threads, inside `SERIAL_TWO_PHASE_LEN` for one.
+    /// Other lengths, and `threads = 0`, stay on the plain plan. See `with_threads_from`.
     pub fn with_threads(self, threads: usize) -> Self {
-        self.with_threads_from(threads, Self::THREADS_MIN_LEN)
+        let range = if threads == 1 { Self::SERIAL_TWO_PHASE_LEN } else { Self::THREADS_MIN_LEN..=usize::MAX };
+        if range.contains(&self.n) { self.with_threads_from(threads, 0) } else { self.with_threads_from(0, 0) }
     }
 
-    /// The same plan, run on `threads` threads when `len() >= min_len`. Only a power-of-two length
-    /// of at least 4 can: the transform is split in two phases of shorter transforms of the class
-    /// and instruction set of this plan, and the rows of each phase go to the threads. The scratch
-    /// buffer and the results keep their meaning (the results differ from the one-thread plan by
-    /// rounding only). Otherwise the plan comes back unchanged, on one thread.
+    /// The same plan as a two-phase transform on `threads` threads (at least 1), whatever the
+    /// length (`with_threads` knows where it pays). Only a power-of-two length of at least 4 can:
+    /// `N = R M` is split into `R` transforms of length `M` and `M` of length `R`, done in tiles
+    /// that stay in the cache, with the class and instruction set of this plan, and the strips of
+    /// each phase go to the threads (D48). The scratch buffer and the results keep their meaning
+    /// (the results differ from the plain plan by rounding only). `min_len` is the shortest length
+    /// that gets it. Otherwise the plan comes back as the plain plan.
     pub fn with_threads_from(mut self, threads: usize, min_len: usize) -> Self {
         let possible = self.n >= 4
             && self.n.is_power_of_two()
             && self.radices.is_empty()
             && self.bluestein.is_none();
-        self.threaded = (possible && threads > 1 && self.n >= min_len)
+        self.threaded = (possible && threads >= 1 && self.n >= min_len)
             .then(|| Box::new(threads::TwoPhase::new(&self, threads)));
         self
     }
 
-    /// The number of threads a call uses: 1 unless `with_threads` made a threaded plan.
+    /// The number of threads a call uses: 1 unless `with_threads` made a two-phase plan.
     pub fn threads(&self) -> usize {
         self.threaded.as_ref().map_or(1, |t| t.threads())
+    }
+
+    /// Whether the plan is a two-phase transform (on one or more threads) and not the plain plan.
+    pub fn is_two_phase(&self) -> bool {
+        self.threaded.is_some()
     }
 
     /// Length of the scratch buffer that `process` needs: `len()`, or for a Bluestein plan (D45)
@@ -511,29 +525,37 @@ impl ComplexFft {
     /// `factor` is the scale: the last stage multiplies its outputs by it, so no separate pass
     /// over the data is needed. For `n = 1` there is no stage and the factor is 1.
     fn stockham(&self, x: &mut [Complex], y: &mut [Complex], dir: Direction, factor: Option<f64>) {
-        let total = self.n;
         let inverse = dir == Direction::Inverse;
         if let Some(b) = &self.bluestein {
             return b.run(x, y, inverse, factor);
         }
         if let Some(t) = &self.threaded {
-            return t.run(&self.twiddle, x, y, dir, factor);
+            return t.run(&self.twiddle, x, y, inverse, factor);
         }
         if !self.radices.is_empty() {
             return self.stockham_mixed(x, y, inverse, factor);
         }
+        self.stockham_pow2(x, y, inverse, factor, self.n);
+    }
+
+    /// The power-of-two stages of the plan's class on the transform of length `top` with stride
+    /// `n / top` inside the plan's length `n`: `top = n` is the plain transform, and a smaller `top`
+    /// is `n / top` interleaved transforms of length `top` on `x` and `y` of `n` values (a tile of
+    /// the two-phase transform, D48). The stage functions only need `n * s` to be the plan's length,
+    /// which holds from `top` down.
+    pub(crate) fn stockham_pow2(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
         if self.kernel == Kernel::Dit4 {
-            return self.stockham_dit4(x, y, inverse, factor);
+            return self.stockham_dit4(x, y, inverse, factor, top);
         }
         if self.kernel == Kernel::Dit8 {
-            return self.stockham_dit8(x, y, inverse, factor);
+            return self.stockham_dit8(x, y, inverse, factor, top);
         }
         if self.kernel == Kernel::Dit16 {
-            return self.stockham_dit16(x, y, inverse, factor);
+            return self.stockham_dit16(x, y, inverse, factor, top);
         }
         let radix = self.kernel.radix();
-        let mut n = total;
-        let mut s = 1;
+        let mut n = top;
+        let mut s = self.n / top;
         let mut in_x = true; // where the current data is
         while n > 1 {
             let (src, dst): (&[Complex], &mut [Complex]) =
@@ -590,17 +612,17 @@ impl ComplexFft {
     /// stage with the same `n` and `s` (the DFT matrix is symmetric): the inputs of a butterfly are
     /// multiplied by the twiddle factors, then a 4-point DFT follows. The stages run in the reverse
     /// order of the DIF ones: from `n = 4` (or 2) with `s = N/n` up to `n = N` with `s = 1`.
-    fn stockham_dit4(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
-        if self.n == 1 {
+    fn stockham_dit4(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+        if top == 1 {
             return;
         }
-        let mut n = if self.n.trailing_zeros() % 2 == 1 { 2 } else { 4 };
+        let mut n = if top.trailing_zeros() % 2 == 1 { 2 } else { 4 };
         let mut s = self.n / n;
         let mut in_x = true;
-        while n <= self.n {
+        while n <= top {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
-            let k = factor.filter(|_| n == self.n);
+            let k = factor.filter(|_| n == top);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
                 4 => scaled!(k, self.radix4_last_isa(src, dst, s, inverse)),
@@ -652,21 +674,21 @@ impl ComplexFft {
 
     /// Stockham autosort, decimation in time, radix 8: the transpose of the `Dif8` stages, run
     /// from the shortest sub-transform (`n` = 2, 4 or 8, by `log2(N) % 3`) up to `n = N`.
-    fn stockham_dit8(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
-        if self.n == 1 {
+    fn stockham_dit8(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+        if top == 1 {
             return;
         }
-        let mut n = match self.n.trailing_zeros() % 3 {
+        let mut n = match top.trailing_zeros() % 3 {
             0 => 8,
             1 => 2,
             _ => 4,
         };
         let mut s = self.n / n;
         let mut in_x = true;
-        while n <= self.n {
+        while n <= top {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
-            let k = factor.filter(|_| n == self.n);
+            let k = factor.filter(|_| n == top);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
                 4 => scaled!(k, self.radix4_last_isa(src, dst, s, inverse)),
@@ -719,11 +741,11 @@ impl ComplexFft {
 
     /// Stockham autosort, decimation in time, radix 16: the transpose of the `Dif16` stages, run
     /// from the shortest sub-transform (`n` = 2, 4, 8 or 16, by `log2(N) % 4`) up to `n = N`.
-    fn stockham_dit16(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
-        if self.n == 1 {
+    fn stockham_dit16(&self, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>, top: usize) {
+        if top == 1 {
             return;
         }
-        let mut n = match self.n.trailing_zeros() % 4 {
+        let mut n = match top.trailing_zeros() % 4 {
             0 => 16,
             1 => 2,
             2 => 4,
@@ -731,10 +753,10 @@ impl ComplexFft {
         };
         let mut s = self.n / n;
         let mut in_x = true;
-        while n <= self.n {
+        while n <= top {
             let (src, dst): (&[Complex], &mut [Complex]) =
                 if in_x { (&*x, &mut *y) } else { (&*y, &mut *x) };
-            let k = factor.filter(|_| n == self.n);
+            let k = factor.filter(|_| n == top);
             match n {
                 2 => scaled!(k, self.radix2(src, dst, s)),
                 4 => scaled!(k, self.radix4_last_isa(src, dst, s, inverse)),

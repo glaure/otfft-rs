@@ -720,6 +720,9 @@ D45: Bluestein for any prime factor above 7, padded to a power of two
 
 D46: threads with `std::thread::scope` and a two-phase transform
 -----------------------------------------------------------------
+*   **Status:** superseded in part by D48: the scheme (three transposes and a copy), the minimum length
+    and the rule for one thread. The choice of `std::thread` instead of rayon, the safe chunking and
+    the API stay.
 *   **What:** `ComplexFft::with_threads(t)` (and `with_threads_from(t, min_len)`) gives a power-of-two
     plan a threaded run. `N = A B` with `A = 2^ceil(log2 N / 2)`: transpose, `B` transforms of length
     `A`, a transpose that multiplies by `exp(-+2 pi i j k / N)` and by the scale, `A` transforms of length
@@ -769,3 +772,35 @@ D47: tuning table as a value, and `ffttune` as a binary of the crate
     record the CPU); a threaded table; tuning for the real FFT, DCT, mixed radix and Bluestein; a
     loader through an environment variable; a run-time calibration; a comparison of tuned against
     default plans (B30 gives the table, not that comparison).
+
+
+D48: the fused two-phase transform
+----------------------------------
+*   **What:** the threaded transform of D46 is replaced by the scheme of the C++ `TwoPhase` class (its D35,
+    D43), read in `otfft_algo_twophase.cpp` and `otfft_twophase.h`. `N = R M`. Phase 1 gathers a strip of
+    `C` neighbouring columns of `x` (`x[R m + r]`) into a tile of `M C` values, runs the stages of the
+    plan on it as `C` interleaved transforms of length `M`, and stores the rows into `y[k R + r]`.
+    Phase 2 gathers `C` rows of `y`, multiplies them by `W_N^(r k)` and the scale, runs `C` interleaved
+    transforms of length `R`, and stores `C`-value pieces into `x[k + q M]`. Each phase passes over the
+    data once (D46's scheme did five passes) and the tiles stay in the cache. The shape `(M, C)` is the
+    table of the C++ library for 2^16 to 2^24 (tiles of at most 2^13 values), with `C = 16` at 2^21 and 2^22
+    for one thread as in its D56, and `M` the larger half with `C` at most 4 for shorter lengths.
+*   **Code:** the stage drivers `stockham_dit4/8/16` and the DIF loop take a `top`: `top = N` is the
+    plain transform; a tile is a plan of length `M C` run with `top = M`, so the stage functions see
+    `n * s` equal to the plan's length, as always. Twiddle factors: `W_N^e = hi[e >> log2 M] * lo[e & (M - 1)]`
+    from two small tables (the plan's first `M` entries and `R` entries of the plan), as the C++ code;
+    a table of `N` entries read at `r k` was slow (a throwaway run of the first version, one thread, 2^22:
+    290 ms for a forward plus an inverse transform against 206 ms with the two small tables, one pass). The threads write disjoint column blocks of the rows of `y` and `x` (`chunks_mut` per row and
+    a block per thread), so no `unsafe`. Each thread allocates its two tiles per call.
+*   **Thresholds:** B32 (lengths up to 2^22; longer ones are untested for speed): two or more threads win from 2^19, one thread from 2^20 to 2^22
+    (`ComplexFft::THREADS_MIN_LEN`, `SERIAL_TWO_PHASE_LEN`); the one-thread two-phase transform loses at
+    2^19 and below and at 2^23 and above (with this code). One threshold for all classes and thread counts
+    (the C++ D17 compromise); `with_threads_from` takes another.
+*   **Differs from C++:** no non-temporal stores (they need `unsafe` and an alignment check; AGENTS.md 4),
+    no `FourStep` for one thread at 2^23 and 2^24, the shapes were not swept here (the C++ table was taken as
+    it is, apart from the strip width for shorter lengths), the tiles are allocated per call, the thread
+    starts are those of `std::thread::scope` (no pool), and `ComplexFft::new` does not choose it (the C++ table
+    does from 2^20 on one thread: D43); the caller asks with `with_threads`.
+*   **Not done:** non-temporal stores; a thread pool; `FourStep`; a sweep of `M` and `C`; a measurement of
+    the effect of the physical page layout (C++ D53); the real FFT, DCT, mixed radix and Bluestein on
+    threads; `ComplexFft::new` choosing two-phase at 2^20 to 2^22; other CPUs and thread counts than B32.

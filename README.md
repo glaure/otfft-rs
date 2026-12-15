@@ -84,8 +84,11 @@ inputs.
    two (D45, CFFT-15); not benchmarked. Next: radix-specific butterflies and SIMD, the real FFT and
    the DCT for these lengths.
 7. [x] Threads, thresholds at the measured break-even (C++ D17). Done: `ComplexFft::with_threads`, a
-   two-phase transform on `std::thread::scope` (not rayon: the library has no dependencies, D46,
-   CFFT-16), from 2^20 (B29). Open: a thread pool, the real FFT and DCT on threads.
+   fused two-phase transform after the C++ `TwoPhase` on `std::thread::scope` (not rayon: the library has
+   no dependencies; D46, D48, CFFT-16): from 2^19 with two or more threads, 1.15x to 5.26x the speed of
+   the plain plan from 2^19 to 2^22, and from 2^20 to 2^22 with one thread, 1.17x to 1.33x (B32). Open:
+   non-temporal stores, a thread pool, 2^23 and above on one thread (C++ `FourStep`), the real FFT and
+   DCT on threads.
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
 8. [x] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times
    every kernel of step 3 per power-of-two length, checks each result against the direct sum or

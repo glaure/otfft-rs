@@ -35,9 +35,10 @@ fn every_length_matches_the_direct_sum_in_both_directions_and_all_scales() {
     for log2n in 2..=11 {
         let n = 1usize << log2n;
         let x = signal(n);
-        for threads in [2, 3, 4, 7, 64] {
+        for threads in [1, 2, 3, 4, 7, 64] {
             let plan = ComplexFft::new(n).unwrap().with_threads_from(threads, 0);
             assert_eq!(plan.threads(), threads);
+            assert!(plan.is_two_phase());
             for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
                 for (scale, f) in [
                     (Scale::None, 1.0),
@@ -76,8 +77,9 @@ fn large_threaded_transform_matches_the_direct_sum_and_round_trips() {
     let x = signal(n);
     let plan = ComplexFft::new(n).unwrap().with_threads(4);
     assert_eq!(plan.threads(), 4);
+    assert!(plan.is_two_phase());
     let y = run(&plan, &x, Direction::Forward, Scale::Length);
-    for k in [0, 1, 2, 255, 256, 12345, 65536, 1 << 19, n / 2 + 1, n - 1] {
+    for k in [0, 1, 2, 255, 256, 12345, 65536, 1 << 18, n / 2 + 1, n - 1] {
         let want = direct_bin(&x, k, -1.0);
         assert_close(y[k], Complex::new(want.re / n as f64, want.im / n as f64), n, &format!("bin {k}"));
     }
@@ -88,16 +90,57 @@ fn large_threaded_transform_matches_the_direct_sum_and_round_trips() {
 }
 
 #[test]
-fn a_plan_that_cannot_use_threads_stays_on_one() {
-    assert_eq!(ComplexFft::new(1 << 10).unwrap().with_threads(4).threads(), 1, "below the minimum");
-    assert_eq!(ComplexFft::new(1 << 20).unwrap().with_threads(1).threads(), 1);
-    assert_eq!(ComplexFft::new(1 << 20).unwrap().with_threads(0).threads(), 1);
-    assert_eq!(ComplexFft::new(2).unwrap().with_threads_from(4, 0).threads(), 1);
-    assert_eq!(ComplexFft::new(1).unwrap().with_threads_from(4, 0).threads(), 1);
-    assert_eq!(ComplexFft::new(12).unwrap().with_threads_from(4, 0).threads(), 1);
-    assert_eq!(ComplexFft::new(13).unwrap().with_threads_from(4, 0).threads(), 1);
-    assert_eq!(ComplexFft::new(1 << 20).unwrap().with_threads(4).threads(), 4);
-    assert_eq!(ComplexFft::THREADS_MIN_LEN, 1 << 20);
+fn with_threads_chooses_where_two_phase_pays() {
+    let plan = |n: usize, t: usize| ComplexFft::new(n).unwrap().with_threads(t);
+    // two or more threads: from 2^19
+    assert!(!plan(1 << 18, 4).is_two_phase());
+    assert!(plan(1 << 19, 2).is_two_phase());
+    assert_eq!(plan(1 << 19, 2).threads(), 2);
+    assert_eq!(plan(1 << 22, 12).threads(), 12);
+    // one thread: 2^20 to 2^22
+    assert!(!plan(1 << 19, 1).is_two_phase());
+    assert!(plan(1 << 20, 1).is_two_phase());
+    assert!(plan(1 << 22, 1).is_two_phase());
+    assert!(!plan(1 << 23, 1).is_two_phase());
+    assert!(plan(1 << 23, 4).is_two_phase());
+    // no threads: the plain plan
+    assert!(!plan(1 << 20, 0).is_two_phase());
+    assert_eq!(plan(1 << 20, 0).threads(), 1);
+    assert_eq!(ComplexFft::THREADS_MIN_LEN, 1 << 19);
+    assert_eq!(ComplexFft::SERIAL_TWO_PHASE_LEN, (1 << 20)..=(1 << 22));
+}
+
+#[test]
+fn a_plan_that_cannot_be_two_phase_stays_plain() {
+    assert!(!ComplexFft::new(2).unwrap().with_threads_from(4, 0).is_two_phase());
+    assert!(!ComplexFft::new(1).unwrap().with_threads_from(4, 0).is_two_phase());
+    assert!(!ComplexFft::new(12).unwrap().with_threads_from(4, 0).is_two_phase());
+    assert!(!ComplexFft::new(13).unwrap().with_threads_from(4, 0).is_two_phase());
+    assert!(!ComplexFft::new(1 << 10).unwrap().with_threads_from(0, 0).is_two_phase());
+    assert!(ComplexFft::new(4).unwrap().with_threads_from(1, 0).is_two_phase());
+    assert!(!ComplexFft::new(1 << 10).unwrap().with_threads_from(4, 1 << 11).is_two_phase());
+    // asking again with 0 gives the plain plan back
+    assert!(!ComplexFft::new(1 << 10).unwrap().with_threads_from(4, 0).with_threads_from(0, 0).is_two_phase());
+}
+
+#[test]
+fn every_shape_of_the_table_matches_the_direct_sum() {
+    // 2^12 to 2^22 cover the shapes of the table (one thread uses wider strips at 2^21 and 2^22);
+    // 2^23 and 2^24 are the same code with another shape and are left to the benchmark
+    for log2n in 12..=22 {
+        let n = 1usize << log2n;
+        let x = signal(n);
+        let counts: &[usize] = if log2n >= 21 { &[1, 3] } else { &[1, 2, 5] };
+        for &threads in counts {
+            let plan = ComplexFft::new(n).unwrap().with_threads_from(threads, 0);
+            let y = run(&plan, &x, Direction::Forward, Scale::Unitary);
+            let f = 1.0 / (n as f64).sqrt();
+            for k in [0, 1, 3, 100, n / 3, n / 2, n - 1] {
+                let want = direct_bin(&x, k, -1.0);
+                assert_close(y[k], Complex::new(want.re * f, want.im * f), n, &format!("n {n} threads {threads} bin {k}"));
+            }
+        }
+    }
 }
 
 #[test]
