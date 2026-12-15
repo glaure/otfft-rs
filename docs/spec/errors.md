@@ -6,13 +6,12 @@ What the crate refuses, and what the caller then sees.
 Rules
 -----
 
-*   **ERR-1** `[done]` `ComplexFft::new(n)` returns `Error::UnsupportedLength(n)` for `n = 0` and for
-    a length with a prime factor above 7 (until the Bluestein step exists, see `planned.md`; mixed
-    radix is CFFT-14). `with_kernel`, `RealFft::new` and `RealDct::new` also refuse a length that is not a
+*   **ERR-1** `[done]` `ComplexFft::new(n)` returns `Error::UnsupportedLength(n)` for `n = 0` only
+    (every other length has a plan: CFFT-14, CFFT-15). `with_kernel`, `RealFft::new` and `RealDct::new` also refuse a length that is not a
     power of two. (`refuses_lengths_and_buffers_it_cannot_handle`,
-    `a_mixed_plan_has_no_class_and_other_prime_factors_are_refused`)
+    `zero_is_refused_and_wrong_buffers_change_nothing` in `tests/bluestein.rs`)
 *   **ERR-2** `[done]` `process` returns `Error::WrongBufferLength { expected, got }` if `x` or the
-    scratch buffer does not have exactly `len()` elements. (`refuses_lengths_and_buffers_it_cannot_handle`)
+    scratch buffer does not have exactly `len()` elements (`scratch_len()` for the scratch buffer: `len()`, or `2 L` for a Bluestein plan, CFFT-15). (`refuses_lengths_and_buffers_it_cannot_handle`)
 *   **ERR-6** `[done]` `ComplexFft::with_kernel_isa` returns `Error::IsaUnavailable(isa)` for an
     instruction set that the CPU (or the build target) does not have; it is never selected by
     `new`. (`an_unavailable_isa_is_refused_and_detect_is_available`)

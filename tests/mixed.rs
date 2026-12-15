@@ -80,16 +80,13 @@ fn forward_then_inverse_returns_the_signal() {
     }
 }
 
-/// A mixed-radix plan has no algorithm class and runs scalar stages; a length with another prime
-/// factor is refused, and so is a power-of-two-only function for a length that is not one.
+/// A mixed-radix plan has no algorithm class and runs scalar stages; the power-of-two-only
+/// functions refuse a length that is not a power of two.
 #[test]
-fn a_mixed_plan_has_no_class_and_other_prime_factors_are_refused() {
+fn a_mixed_plan_has_no_class_and_the_class_functions_refuse_it() {
     let plan = ComplexFft::new(12).unwrap();
     assert_eq!(plan.kernel(), None);
     assert_eq!(plan.isa(), Isa::Scalar);
-    for n in [11usize, 13, 22, 26, 77, 121, 143, 1009] {
-        assert_eq!(ComplexFft::new(n).unwrap_err(), Error::UnsupportedLength(n));
-    }
     assert_eq!(
         ComplexFft::with_kernel(12, otfft_rs::Kernel::Dif4).unwrap_err(),
         Error::UnsupportedLength(12)

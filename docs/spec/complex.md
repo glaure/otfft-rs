@@ -2,8 +2,8 @@ Complex FFT
 ===========
 
 `ComplexFft`: in-place discrete Fourier transform on `&mut [Complex]` (`Complex`: two `f64`, `re`
-and `im`). Power-of-two lengths, and lengths made of the prime factors 2, 3, 5 and 7 (CFFT-14); other
-lengths come with the Bluestein step (see `planned.md`).
+and `im`). Any length from 1 up: powers of two, lengths made of the prime factors 2, 3, 5 and 7 (CFFT-14), and
+the others through Bluestein (CFFT-15).
 
 Rules
 -----
@@ -18,7 +18,20 @@ Rules
     `with_kernel` and `with_kernel_isa` still need a power of two. Speed: a `[gap]`, not measured; the
     stages are generic (`r^2` operations per butterfly), with no radix-specific butterfly and no SIMD.
     (`every_smooth_length_matches_the_direct_sum`, `forward_then_inverse_returns_the_signal` and
-    `a_mixed_plan_has_no_class_and_other_prime_factors_are_refused` in `tests/mixed.rs`)
+    `a_mixed_plan_has_no_class_and_the_class_functions_refuse_it` in `tests/mixed.rs`)
+*   **CFFT-15** `[done]` `ComplexFft::new(n)` makes a plan for every `n >= 1`. A length with a prime factor
+    above 7 runs Bluestein's algorithm (D45): the chirp `exp(-i pi k^2 / N)` (`k^2 mod 2N` in `u64`, so no
+    overflow), a circular convolution of the padded length `L`, the next power of two of `2N - 1`, with
+    the plan of CFFT-1, and the spectrum of the kernel made once in `new`. Both directions and all three
+    scales match the direct sum in every bin (error below `1e-9 * N`) for every such length from 11 to
+    300 and in sample bins for 46349, 65537 and 11*13*17*19*23; `fwd` then `inv` and `fwd0` then `invn`
+    give back the input for 11, 13, 22, 101, 1009, 10007 and 100003; the prime 1000003 runs in under
+    10 s in a debug build. `scratch_len()` is `2 L` for such a plan (ERR-2); it has no class
+    (`kernel()` is `None`) and `isa()` is that of the inner transform. Speed: a `[gap]`, not measured.
+    (`every_length_with_a_large_prime_factor_matches_the_direct_sum`,
+    `large_lengths_with_big_index_products`, `forward_then_inverse_returns_the_signal`,
+    `a_prime_of_a_million_is_fast`, `zero_is_refused_and_wrong_buffers_change_nothing` in
+    `tests/bluestein.rs`)
 *   **CFFT-2** `[done]` A forward transform replaces `x` by its spectrum
     `X[k] = sum over j of x[j] * exp(-2 pi i j k / N)`, before scaling. It matches the direct sum
     with an error below `1e-9 * N`. (`forward_matches_the_direct_sum`)
@@ -62,7 +75,7 @@ Rules
     up to 2^19, `Dif8` otherwise (D40). Every
     class (`Kernel::ALL`: `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8`, `Dit16`) gives the result of CFFT-2 and CFFT-3 in every bin, for lengths 1 to
     2^11, and in a spread of bins up to 2^15; a length that is not a power of two is refused for
-    every class. (`every_kernel_matches_the_direct_sum`,
+    every class (`with_kernel`). (`every_kernel_matches_the_direct_sum`,
     `large_lengths_of_every_log2_remainder_match_the_direct_sum`,
     `new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths`,
     `the_default_class_depends_on_the_instruction_set_and_the_length`)

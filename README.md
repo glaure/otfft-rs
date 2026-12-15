@@ -75,13 +75,14 @@ inputs.
    with the scalar one). The gap at the shortest lengths and at 2^20 is not investigated. Also done: the DCT-II, `RealDct` (D43, `docs/spec/dct.md`): its own loops are scalar, the real FFT inside
    uses the instruction set that `Isa::detect` chooses; not benchmarked.
    The C++ library has since made it much faster; start from its D44, D45, D50, D66, D67 and D71.
-6. [ ] Other lengths: mixed radix 3, 5, 7 and Bluestein for large prime factors (C++ roadmap R1.4,
+6. [x] Other lengths: mixed radix 3, 5, 7 and Bluestein for large prime factors (C++ roadmap R1.4,
    R1.5; keep the prime-length bug of issue #16 out: use `usize`/`u64` for index products).
    Also from the C++ library: large prime factors go to Bluestein (D13), which pads to a smooth length
    and makes the spectrum of its kernel once (D41, D42); AVX passes for radix 3, 5 and 7 (D28, D64).
    Done: `ComplexFft::new` takes lengths with the prime factors 2, 3, 5 and 7, with generic scalar
-   mixed-radix stages (D44, CFFT-14); not benchmarked. Next: Bluestein for the other lengths, then the
-   radix-specific butterflies and SIMD, the real FFT and the DCT for these lengths.
+   mixed-radix stages (D44, CFFT-14); not benchmarked. Bluestein for the other lengths, padded to a power of
+   two (D45, CFFT-15); not benchmarked. Next: radix-specific butterflies and SIMD, the real FFT and
+   the DCT for these lengths.
 7. [ ] Threads (rayon, optional feature), thresholds at the measured break-even (C++ D17).
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
 8. [ ] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times

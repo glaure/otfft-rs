@@ -25,6 +25,7 @@
 //! assert!((x[3].re - 1.0).abs() < 1e-12);
 //! ```
 
+mod bluestein;
 mod dct;
 mod mixed;
 mod real;
@@ -98,8 +99,8 @@ impl Mul for Complex {
 /// Why a plan or a transform call was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The length is 0, or has a prime factor above 7 (those lengths come with the Bluestein step), or
-    /// is not a power of two where only powers of two work (`with_kernel`, the real FFT, the DCT).
+    /// The length is 0, or is not a power of two where only powers of two work (`with_kernel`, the
+    /// real FFT, the DCT).
     UnsupportedLength(usize),
     /// A buffer does not have the length of the plan.
     WrongBufferLength { expected: usize, got: usize },
@@ -351,26 +352,43 @@ pub struct ComplexFft {
     radices: Vec<usize>,
     /// For each radix of `radices`, its roots of unity `exp(-2 pi i k / r)`.
     roots: Vec<Vec<Complex>>,
+    /// The data of a Bluestein plan (D45), for a length with a prime factor above 7.
+    bluestein: Option<Box<bluestein::Bluestein>>,
 }
 
 impl ComplexFft {
-    /// Plan for length `n`: a power of two gets the default class for that length; another length
-    /// made of the prime factors 2, 3, 5 and 7 gets the mixed-radix stages (D44, scalar code, so its
-    /// `isa()` is `Scalar` and its `kernel()` is `None`); any other length is refused.
+    /// Plan for length `n` (at least 1): a power of two gets the default class for that length;
+    /// another length made of the prime factors 2, 3, 5 and 7 gets the mixed-radix stages (D44,
+    /// scalar code, so its `isa()` is `Scalar`); any other length gets Bluestein's algorithm (D45),
+    /// with the instruction set of its power-of-two FFT. Only 0 is refused. A plan that is not for a
+    /// power of two has no class: `kernel()` is `None`.
     pub fn new(n: usize) -> Result<Self, Error> {
         if n != 0 && !n.is_power_of_two() {
-            return Self::mixed(n);
+            return Self::other_length(n);
         }
         let isa = Isa::detect();
         Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)
     }
 
-    /// Plan with mixed-radix stages for a length that is not a power of two (D44).
-    fn mixed(n: usize) -> Result<Self, Error> {
-        let radices = mixed::radices(n).ok_or(Error::UnsupportedLength(n))?;
+    /// Plan for a length that is not a power of two: mixed-radix stages (D44), or Bluestein's
+    /// algorithm (D45) for a prime factor above 7.
+    fn other_length(n: usize) -> Result<Self, Error> {
+        let Some(radices) = mixed::radices(n) else {
+            let bluestein = bluestein::Bluestein::new(n)?;
+            let isa = bluestein.isa();
+            return Ok(ComplexFft {
+                n,
+                kernel: Kernel::Dif4,
+                isa,
+                twiddle: Vec::new(),
+                radices: Vec::new(),
+                roots: Vec::new(),
+                bluestein: Some(Box::new(bluestein)),
+            });
+        };
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
         let roots = radices.iter().map(|&r| mixed::roots(r)).collect();
-        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots })
+        Ok(ComplexFft { n, kernel: Kernel::Dif4, isa: Isa::Scalar, twiddle, radices, roots, bluestein: None })
     }
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
@@ -389,12 +407,12 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new() })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), roots: Vec::new(), bluestein: None })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
     pub fn kernel(&self) -> Option<Kernel> {
-        self.radices.is_empty().then_some(self.kernel)
+        (self.radices.is_empty() && self.bluestein.is_none()).then_some(self.kernel)
     }
 
     /// The instruction set of this plan.
@@ -410,9 +428,10 @@ impl ComplexFft {
         false
     }
 
-    /// Length of the scratch buffer that `process` needs.
+    /// Length of the scratch buffer that `process` needs: `len()`, or for a Bluestein plan (D45)
+    /// twice the padded length.
     pub fn scratch_len(&self) -> usize {
-        self.n
+        self.bluestein.as_ref().map_or(self.n, |b| b.scratch_len())
     }
 
     /// In-place transform of `x` with `scratch` as work space (both of length `len()`).
@@ -423,9 +442,9 @@ impl ComplexFft {
         dir: Direction,
         scale: Scale,
     ) -> Result<(), Error> {
-        for buf in [&*x, &*scratch] {
-            if buf.len() != self.n {
-                return Err(Error::WrongBufferLength { expected: self.n, got: buf.len() });
+        for (buf, expected) in [(&*x, self.n), (&*scratch, self.scratch_len())] {
+            if buf.len() != expected {
+                return Err(Error::WrongBufferLength { expected, got: buf.len() });
             }
         }
         let factor = match scale {
@@ -447,6 +466,9 @@ impl ComplexFft {
     fn stockham(&self, x: &mut [Complex], y: &mut [Complex], dir: Direction, factor: Option<f64>) {
         let total = self.n;
         let inverse = dir == Direction::Inverse;
+        if let Some(b) = &self.bluestein {
+            return b.run(x, y, inverse, factor);
+        }
         if !self.radices.is_empty() {
             return self.stockham_mixed(x, y, inverse, factor);
         }
@@ -1038,7 +1060,7 @@ impl ComplexFft {
     }
 
     fn run_alloc(&self, x: &mut [Complex], dir: Direction, scale: Scale) {
-        let mut scratch = vec![Complex::default(); self.n];
+        let mut scratch = vec![Complex::default(); self.scratch_len()];
         self.process(x, &mut scratch, dir, scale).expect("buffer length");
     }
 

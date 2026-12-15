@@ -693,3 +693,26 @@ D44: mixed radix with one generic scalar stage
     factors (and the choice at which prime factor it beats the direct stage, C++ D13), a smooth
     padded length for it (C++ D42), the real FFT and the DCT for these lengths, tuning of the
     order of the radices. No speed is claimed and none was measured.
+
+
+D45: Bluestein for any prime factor above 7, padded to a power of two
+---------------------------------------------------------------------
+*   **What:** `ComplexFft::new(n)` runs Bluestein's algorithm (`src/bluestein.rs`) when `n` has a prime
+    factor above 7. `X[k] = c[k] * sum over j of (x[j] c[j]) conj(c[k-j])`, with the chirp
+    `c[j] = exp(-i pi j^2 / N)`; `j^2 mod 2N` is computed in `u64`, so the overflow of C++ issue #16
+    cannot happen. The convolution is circular of length `L`, the next power of two of `2N - 1`, done
+    by the power-of-two plan (forward, multiply by the kernel spectrum, inverse). The kernel spectrum
+    (wrapped `conj(c)`, transformed with the scale `1/L`) is made once in `new`. The inverse is
+    `conj(forward(conj(x)))`, so one kernel serves both directions. The scale factor of the call goes
+    into the last multiplication by the chirp. The plan holds the data in a `Box`, `scratch_len()` is
+    `2 L` (one buffer of `L` and the scratch of the inner transform), `kernel()` is `None` and `isa()`
+    is that of the inner transform.
+*   **Differs from C++:** the C++ library pads to a smooth length (2^a 3^b 5^c, its D42) and goes to
+    Bluestein only above a prime factor of 100 (D13). Here the padding is a power of two, because the
+    inner transform is then the fast, tested path, and the rule is "any prime factor above 7 means
+    Bluestein for the whole length", because the generic stage costs `r^2` per butterfly and no
+    break-even was measured.
+*   **Why:** README step 6; every length has a plan.
+*   **Not done:** a smooth padded length, the break-even against the generic stage (so a length such
+    as 11 or 13 may be faster there), real FFT and DCT for these lengths, speed (no benchmark, no
+    speed is claimed).
