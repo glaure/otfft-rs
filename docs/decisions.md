@@ -1136,3 +1136,45 @@ D65: SSE2 and NEON stages for the mixed radix, one butterfly source
     (`cargo clippy --lib --target aarch64-apple-darwin`) and its bit-equality test runs only on AArch64 (CI); no speed is claimed for NEON, so `new` does not choose it. A mixed plan with
     `Sse2` has no two-phase form (AVX2 only, D60).
 *   **Not done:** NEON on an ARM machine (measurement, then `detect()`); SSE2 for the two-phase transform; the first stage over two values (needs `p` and `p + 1` in one register, so AVX2 only).
+
+
+D66: egui/eframe for the benchmark app
+--------------------------------------
+*   **Decision:** the benchmark app (`docs/spec/benchui.md`) is built with `egui`/`eframe`, with `egui_plot` for the charts. The dependency lives in the app crate only; the library stays free of dependencies (AGENTS.md rule 3).
+*   **Why:** one Rust binary for Windows, Linux and macOS, so one installer recipe per system and no second language; charts are available. Considered: `iced` (fewer chart widgets), `slint` (separate UI language, licence choice), Tauri (a JS toolchain and a WebView per OS), a native toolkit per system (three code bases).
+*   **Limit:** the look is not native. Not measured: start-up time or binary size.
+
+
+D67: FFTW is never shipped, only found or downloaded by the user's app
+----------------------------------------------------------------------
+*   **Decision:** no installer, release page or mirror of ours contains `libfftw3`. The app loads it at run time (UI-7) from the system, from a file the user chooses, or (Windows x86-64 only) from a copy that the app downloads from fftw.org on the user's request, checked against a pinned SHA-256 (UI-23). On other systems it shows the package-manager command and does not run it.
+*   **Why:** FFTW is GPL; shipping it would make the installed bundle GPL, while this crate is MIT and private (D4). The user fetching it themselves distributes nothing from us. Same run-time loading as D11, which avoids the link-time dependency.
+*   **Limit:** the fftw.org URL, version and hash were not checked; the official Windows build is old and may lack newer SIMD paths, so its speed may understate FFTW on that machine (the report must say the version). Not decided: whether a GPL notice in the window is enough.
+
+
+D68: profiles are sent by e-mail
+--------------------------------
+*   **Decision:** the app saves the profile file and opens a `mailto:` link with a prefilled subject (CPU, system, version); the user attaches the file. The app uploads nothing and the body carries no profile data (UI-12, UI-11).
+*   **Why:** no hosting, account or privacy duty for us; the repository is private now, so an issue page is not open to outside users. Considered: an issue in this repository (needs access), a server or form (hosting, privacy). When the repository becomes public an issue page can be added without changing the format.
+*   **Limit:** `mailto:` cannot attach files, so the user does one manual step; a system without a mail program uses the copy buttons. Mail size limits for large profiles were not checked (the Profile preset writes many samples: the file size is not measured yet).
+
+
+D69: the first release is unsigned
+----------------------------------
+*   **Decision:** the Windows and macOS builds of the benchmark app are not code-signed or notarised in version 1 (UI-17). The release notes explain how to start them; SHA-256 sums are published.
+*   **Why:** no certificates exist yet. Waiting for them would block the profiles we want.
+*   **Limit:** users see SmartScreen and Gatekeeper warnings, and some may stop there; macOS on recent versions makes this harder than Windows. Not measured: how many give up. Revisit when a certificate is bought.
+
+
+D70: platforms of the benchmark app, version 1
+----------------------------------------------
+*   **Decision:** Windows x86-64, Linux x86-64, Linux AArch64, and macOS universal (x86-64 and AArch64). Windows ARM64 is not built in version 1; the C++ artefact list (UI-20) and the FFTW help (UI-23) follow the same list.
+*   **Why:** Linux AArch64 and Apple Silicon give the NEON data that D65 lacks, on hosted runners at low cost; Windows ARM64 adds a runner and an installer for few users.
+*   **Limit:** an x64 build of the app under emulation on Windows ARM64 works but is marked as emulated in the profile (UI-9). Not checked: that the hosted ARM Linux runner is available to a private repository.
+
+
+D71: AVX-512 flags are recorded now, kernels come later
+-------------------------------------------------------
+*   **Decision:** the profile records the AVX-512 subsets the CPU reports (UI-9) although no kernel uses them. AVX-512 kernels are planned for the library later (`planned.md`, PLN-8); when `Isa` gets such a variant the app times it through `Isa::is_available` (UI-4) and the profile format stays version 1 (unknown keys are ignored, UI-10).
+*   **Why:** profiles collected now show which CPUs have AVX-512 and which subsets, before a kernel is designed; no measuring group for a kernel that does not exist.
+*   **Limit:** the flags say nothing about speed; AVX-512 can lower the clock on some CPUs, which only a measurement of a real kernel shows.

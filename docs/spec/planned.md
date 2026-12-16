@@ -38,6 +38,9 @@ Rules
     outside the library; the built-in table changes only after a measurement and a reviewed
     commit, as in the C++ library. README step 8. Done: `docs/spec/tuning.md` (TUN-1 to TUN-6, D47).
     Open: a threaded table, other lengths, a check of the file against the machine.
+*   **PLN-8** `[planned]` AVX-512 kernels with run-time selection (a new `Isa` variant and the feature check
+    beside the `unsafe` code, AGENTS.md rule 4), later; not in the README plan yet. The benchmark app
+    (`benchui.md`, UI-9, D71) records the CPU flags now, so profiles show which CPUs have them.
 
 Questions
 ---------
