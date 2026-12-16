@@ -37,4 +37,5 @@ Files
 | `errors.md`  | Refused lengths and buffers                                       |
 | `tuning.md`  | The tuning table and the `ffttune` tool                           |
 | `build.md`   | Crate, dependencies, tests, platforms                             |
+| `benchui.md` | Benchmark app, profile file and installers                         |
 | `planned.md` | Areas of the C++ library that are not ported yet                  |

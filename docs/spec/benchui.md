@@ -1,0 +1,198 @@
+Benchmark app
+=============
+
+`otfft-bench`: a desktop application that runs the `otfft-rs` benchmark on the user's machine, shows
+the result, optionally compares it with the C++ OTFFT, RustFFT and FFTW, and writes a **profile file**
+that the user can send to us. The profiles are how we learn what `otfft-rs` does on CPUs we do not own
+(README steps 4 and 8: the best class and instruction set differ between CPUs, D12). Installers are
+built for Windows, Linux and macOS.
+
+Nothing here is built yet: every rule is `[planned]`. The measuring method is that of
+`benches/four_way.rs` (B-series in `docs/benchmarks.md`), which is itself that of the C++ benchmark
+of the fork, so the numbers of the app and of `cargo bench` can be put next to each other.
+
+Rules
+-----
+
+### Running
+
+*   **UI-1** `[planned]` The app has a window with: the machine summary (UI-9), the choice of what to
+    run (UI-2, UI-3), a start and a cancel button, progress (the length and library being measured, a
+    bar, the time left as an estimate), and the results (UI-6). The window stays responsive while
+    the measurement runs on its own thread (UI-5); cancel stops within one sample (about 2 ms plus
+    one transform) and keeps the results so far.
+*   **UI-2** `[planned]` Three presets and a custom form. *Quick* (under 1 minute): complex forward,
+    powers of two 2^4 to 2^20 in steps of two, `ComplexFft::new` only. *Standard* (a few minutes):
+    complex and real, power-of-two lengths 2^4 to 2^22, a set of smooth lengths and a few primes, all
+    classes of the instruction set chosen by `Isa::detect()` (UI-4). *Profile* (up to about 15
+    minutes): Standard plus every instruction set the CPU can run, every class and one to all
+    threads (UI-4); this is what a profile file for us should come from. Custom: kinds, lengths,
+    libraries, threads, repeats.
+*   **UI-3** `[planned]` The measuring method is that of `four_way`: one forward unnormalised
+    transform, plan built beforehand, resident input (refilled every 64 runs where the transform is
+    in place), the median of 7 samples of at least 2 ms, every result first checked against the
+    reference (RustFFT, or FFTW for real input) and **dropped from the timing and marked wrong** if it
+    differs by more than `1e-9 * N` in a bin (as TUN-5). The app and `four_way` share the
+    measuring code (UI-18), so they cannot drift apart.
+*   **UI-4** `[planned]` The app times what the library offers, not only what `new` chooses: for each
+    length, every `Kernel` class (CFFT-12) on every `Isa` that `Isa::is_available` says the CPU
+    can run (`Scalar`, `Sse2`, `Avx2`, `Avx2Fma` on x86-64, and later an AVX-512 set when `Isa` has one, with no change to the app or to the profile format; `Scalar`, `Neon` on AArch64), `ComplexFft::new`
+    (what a caller gets), and `with_threads(t)` (CFFT-16) for the thread counts chosen. This is the
+    data `ffttune` produces (TUN-5) and more, so a profile can be turned into a tuning table (TUN-1)
+    for that CPU.
+*   **UI-5** `[planned]` Honest measurement conditions: the app runs benchmarks one at a time, in a
+    release build, with no other work in the process, and records (does not change) the things that
+    spoil a number: AC or battery power, the power plan or governor where the OS says it, whether the
+    process was throttled (large spread between samples), the number of logical CPUs the process may
+    use. A run with a large spread (the 7 samples differ by more than 10%) is marked noisy and
+    offered again at the end. The app does not change the system's power settings or priority.
+
+### Comparison
+
+*   **UI-6** `[planned]` Results are a table and a chart per kind (complex, real): time per transform
+    and the ratio to `otfft-rs`, by length, one line per library. A ratio above 1 means the other
+    library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
+    The wrong results of UI-3 are shown as such, not as a speed.
+*   **UI-7** `[planned]` Comparison libraries are optional, each off until it is found, each marked
+    in the window as *found (version)* or *not found (why)*:
+    *   **RustFFT** and `realfft`: compiled into the app. Always available.
+    *   **FFTW** (`libfftw3`): loaded at run time (a system copy, or one that the user points to),
+        never linked, never shipped (GPL, D67), so the installer does not contain it and the app starts
+        without it (D11 is the same choice for the benchmarks). Where to get one: UI-23. `FFTW_MEASURE`, no planning limit, as `four_way`.
+    *   **C++ OTFFT** (the DEWETRON fork): a prebuilt shared library **published by the C++ project** as a
+        release artefact (UI-20), loaded at run time. The app downloads it on the user's request (UI-21)
+        or uses a copy the user points to; this repository builds no C++.
+    A library that is not available costs nothing and does not stop the run.
+*   **UI-8** `[planned]` A comparison is only between numbers from one run on one machine, as in
+    AGENTS.md rule 9. The window and the exports never put in numbers from another machine, and the
+    profile (UI-10) has every library's version next to its numbers.
+
+### Profile file
+
+*   **UI-9** `[planned]` The machine summary: CPU vendor, brand string, family, model and stepping
+    (CPUID on x86-64; the model name or MIDR on AArch64), the instruction-set flags that matter to
+    `otfft-rs` (SSE2, AVX, AVX2, FMA, the AVX-512 subsets F, DQ, BW, VL, CD and VNNI as flags even though the library does not use them yet (PLN-8, D71), NEON), the
+    `Isa` that `Isa::detect()` returns, logical and physical core counts, cache sizes per level where
+    the OS gives them, total memory, operating system and version, CPU architecture, and whether
+    the process runs under emulation (Rosetta, x64 emulation on ARM; a profile from emulation is
+    marked, not refused).
+*   **UI-10** `[planned]` *Save profile* writes one file, `otfft-profile-<cpu>-<date>.json`, UTF-8,
+    with `"format": "otfft-profile"` and a `"version": 1`. It holds: the machine summary (UI-9), the
+    app and `otfft-rs` versions and git commit, the compiler and target triple, the preset and every
+    setting, the libraries with versions (UI-7), and every measurement: kind, length, library, `Isa`,
+    class, threads, the 7 samples in ns, the median, the checked/wrong flag. A reader ignores unknown
+    keys (so version 1 can grow); a file with another `version` is refused with the version
+    named.
+*   **UI-11** `[planned]` Privacy: the profile contains no user name, host name, IP or MAC address,
+    serial number, file path or environment variable. Before it is written, the window shows exactly
+    what will be in the file (the summary fields and the size) and the user chooses *Save* or
+    *Cancel*; nothing is written or sent without that. The profile is never sent by the app (UI-12); the only network use is the download of UI-21.
+*   **UI-12** `[planned]` Sending is by e-mail, by hand (D68). After saving, the app offers *Send by e-mail*:
+    it opens the user's mail program with a `mailto:` link to the project's profile address and the subject
+    `otfft-rs profile: <CPU brand>, <os> <arch>, otfft-rs <version>`, and shows the folder of the file
+    with a *Show file* button, because a `mailto:` link cannot attach a file; the user attaches it. The body
+    holds one line asking to attach the file and nothing from the profile. A *Copy address* and *Copy
+    subject* button cover a system with no mail program. The app does not upload, and has no account or
+    token (the downloads of UI-21 and UI-23 are the only network use). The profile address is a build
+    setting, not in the source of the library; it is a **Question** below. When `otfft-rs` becomes
+    public an issue page can be added next to the e-mail; the profile format does not change.
+*   **UI-13** `[planned]` From a profile the maintainers can rebuild a tuning table: `otfft-bench
+    profile-to-tuning FILE --out TABLE` (command line, same binary) writes the fastest class per
+    `Isa` and length in the format of TUN-1, with the CPU in the comments. It refuses a profile with
+    wrong or noisy entries at that length and says which.
+
+### Packaging
+
+*   **UI-14** `[planned]` The release workflow (GitHub Actions, on a version tag, after `cargo test`
+    and `cargo clippy --all-targets` pass on the three systems, BLD-6) builds, in release mode:
+    *   Windows x86-64 only (ARM64 is not in version 1, D70): an installer (`.msi` or `.exe`),
+        per-user install without administrator rights, a Start menu entry, an uninstaller.
+    *   Linux x86-64 and AArch64: an `AppImage` and a `.tar.gz`; a `.deb` as well if cheap.
+    *   macOS: one `.dmg` with a universal app (x86-64 and AArch64).
+    Each artifact carries the license texts of `LICENSE` and of every dependency of the app, and is
+    named `otfft-bench-<version>-<os>-<arch>`. The release also publishes SHA-256 sums.
+*   **UI-15** `[planned]` The installed app runs on a clean machine: no Rust, no compiler, no FFTW,
+    no C++ runtime beyond what the operating system has. Checked in CI by starting the installed app
+    headless (UI-16) on a clean runner of each system and reading back a profile.
+*   **UI-16** `[planned]` The same binary has a command line without a window: `otfft-bench run
+    --preset quick --out FILE`, for CI, for machines without a display and for support. It prints
+    progress to stderr and exits non-zero when the run fails or a result is wrong. The window needs
+    no special rights; on Linux it works under X11 and Wayland.
+*   **UI-17** `[planned]` Version 1 ships **unsigned** (D69): no Windows code signing, no Apple Developer ID,
+    no notarisation. The release notes and the download page say so and show, per system, how to start it:
+    Windows SmartScreen (*More info*, *Run anyway*), macOS Gatekeeper (right-click *Open*, or
+    `xattr -d com.apple.quarantine`), Linux `chmod +x` for the AppImage. Trust comes from the SHA-256
+    sums of UI-14 and from the source being buildable. Signing is added when certificates exist; no rule
+    here changes then except this one.
+
+### C++ OTFFT artefacts
+
+*   **UI-20** `[planned]` **Task for the C++ repository** (<https://github.com/DEWETRON/otfft>, not done
+    here): its release workflow publishes, per release, a shared library for each of Windows x86-64,
+    Linux x86-64, Linux AArch64, macOS universal, with a C interface that is
+    stable and versioned: create a plan for a length (complex, and real), run the forward unnormalised
+    transform in place or out of place, free the plan, return the library version and the instruction set
+    it chose, and the tuning it used. Plus a `manifest.json` listing each file with its version, system,
+    architecture and SHA-256, and a licence file. The exact function list is agreed once someone has read
+    the fork's sources (rule on the C++ library in `docs/spec/README.md`); until then this rule is the
+    request, not a description.
+*   **UI-21** `[planned]` *Get C++ OTFFT* in the window downloads the manifest and the file for this system
+    from the release page of the C++ repository, after the user has seen the URL, the version and the
+    size and agreed. The file is checked against the SHA-256 of the manifest and refused if it differs; it
+    goes in the app's own data folder, never run before the check. The request carries no data about the
+    machine or the user (no identifier, no query beyond the file names). Without network, or with a file
+    the user already has, *Choose file...* does the same offline. The app says which version it used, and
+    the profile records it (UI-10). The command line has `otfft-bench fetch-cpp` for the same.
+*   **UI-22** `[planned]` The C interface is called through a thin loader in the app (one `unsafe` module
+    with the invariant stated and tested, AGENTS.md rule 4). A library whose interface version the app does
+    not know is refused with both versions named, not called.
+
+*   **UI-23** `[planned]` *Get FFTW* helps the user obtain `libfftw3` without us distributing it. The
+    app never bundles, mirrors or re-hosts it, and the installer and our release pages never contain it.
+    *   **Windows x86-64:** after the user has seen the URL, size and licence (GPL) and agreed, the app
+        downloads the official 64-bit DLL archive from fftw.org into its data folder and unpacks the
+        one DLL it needs. The archive's SHA-256 is pinned in the app (the site publishes none that we
+        know of) and a different file is refused. The URL and the version offered by that site were not
+        checked yet: to verify before building; the official build may be old (3.3.5) and has no
+        AVX2-specific build, which the report says next to the numbers.
+    *   **Linux and macOS**: fftw.org has no binaries. The app shows the command for
+        the system's package manager (`apt install libfftw3-dev`, `dnf install fftw-devel`, `brew install
+        fftw`, `vcpkg install fftw3`) with a copy button and a *Look again* button. It does not run a
+        package manager and does not ask for administrator rights.
+    *   *Choose file...* works on every system, offline too. The FFTW version found is in the profile (UI-10).
+    *   The same pinned-hash and consent rules as UI-21 apply; the command line has `otfft-bench fetch-fftw`.
+
+### Layout and dependencies
+
+*   **UI-18** `[planned]` The app is a separate crate in a Cargo workspace (`bench-app/`), so the
+    library keeps no dependencies (AGENTS.md rule 3, BLD-2) and `cargo test` at the root stays as
+    fast. The measuring code the app and `benches/four_way.rs` share lives in a small crate of its
+    own that depends on `otfft-rs` and on the comparison libraries and is not published
+    (`publish = false`, BLD-4). The app uses `egui`/`eframe` (D66) and a JSON library.
+*   **UI-19** `[planned]` Tests: the measuring code against the direct sum (a wrong transform is
+    flagged, UI-3), the profile writer and reader round trip, a profile with unknown keys is read, one
+    with another version is refused, a profile has none of the fields of UI-11 (checked on the
+    text of a file made on the test machine), `profile-to-tuning` gives a file that `Tuning::parse`
+    reads and `with_tuning` uses (TUN-1, TUN-4). The window itself is tested by hand, plus the
+    headless start of UI-15.
+
+Decided
+-------
+
+*   D66: `egui`/`eframe` as the GUI toolkit.
+*   D67: FFTW is never shipped; it is loaded at run time and, on Windows, downloaded by the user's app from fftw.org (UI-23).
+*   D68: profiles are sent by e-mail with a prefilled subject (UI-12).
+*   D69: version 1 is shipped unsigned (UI-17).
+*   D70: version 1 targets Windows x86-64, Linux x86-64 and AArch64, macOS universal; Windows ARM64 is left out.
+*   D71: AVX-512 is planned for the library, later; the app records the CPU flags now and times a new `Isa` when it exists.
+*   Still to record as `Dn` once made: the C++ library loaded at run time and not linked (UI-7), the C++
+    artefacts downloaded (UI-20 to UI-22), the workspace layout (UI-18), the profile format (UI-10).
+
+Questions
+---------
+
+*   **C++ artefact interface.** Function list, data layout (interleaved `double` pairs?) and the real
+    transform's output form (N or N/2+1 bins) are for the C++ side to settle after reading its sources
+    (UI-20). Who does that task and when? Until it exists the app shows the C++ row as not found.
+*   **Profile address.** Which e-mail address (a shared mailbox is better than a person's) receives the
+    profiles? Needed before the first release build (UI-12).
