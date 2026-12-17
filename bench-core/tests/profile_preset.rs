@@ -62,13 +62,42 @@ fn an_instruction_set_that_cannot_plan_a_length_gives_no_row_and_the_others_stil
     assert!(rows.iter().any(|r| r.library == "rustfft"));
 }
 
+fn threaded(threads: &[usize]) -> Scope {
+    Scope { threads: threads.to_vec(), samples: 3, ..Scope::default() }
+}
+
 #[test]
 fn thread_rows_are_checked_and_carry_their_thread_count() {
-    let rows = thread_rows(1 << 19, &[2, 3], 0.0005);
+    let rows = thread_rows(1 << 19, &threaded(&[2, 3]), 0.0005, &Default::default());
     assert_eq!(rows.iter().map(|r| r.threads).collect::<Vec<_>>(), vec![2, 3]);
     assert!(rows.iter().all(|r| r.correct && r.library == "otfft-rs" && r.class.is_none() && r.length == 1 << 19));
-    assert!(thread_rows(1 << 18, &[2], 0.0005).is_empty(), "below THREADS_MIN_LEN there is no two-phase plan");
-    assert!(thread_rows(3 << 18, &[2], 0.0005).is_empty(), "not a power of two");
+    assert!(thread_rows(1 << 18, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "below THREADS_MIN_LEN there is no two-phase plan");
+    assert!(thread_rows(3 << 18, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "not a power of two");
+}
+
+#[test]
+fn with_classes_every_class_is_timed_on_the_threads() {
+    let scope = Scope { classes: true, ..threaded(&[2]) };
+    let rows = thread_rows(1 << 19, &scope, 0.0005, &Default::default());
+    let detected = isa_name(Isa::detect());
+    assert!(rows.iter().all(|r| r.correct && r.threads == 2 && r.isa.as_deref() == Some(detected)));
+    let mut classes: Vec<_> = rows.iter().filter_map(|r| r.class.clone()).collect();
+    classes.sort();
+    classes.dedup();
+    assert_eq!(classes.len(), 6);
+    assert_eq!(rows.len(), 7, "new and the six classes");
+}
+
+#[test]
+fn with_all_instruction_sets_each_gets_its_default_class_on_the_threads() {
+    let scope = Scope { all_isas: true, ..threaded(&[2]) };
+    let rows = thread_rows(1 << 19, &scope, 0.0005, &Default::default());
+    assert!(rows.iter().all(|r| r.correct && r.threads == 2 && r.class.is_none()));
+    let mut got: Vec<_> = rows.iter().map(|r| r.isa.clone().unwrap()).collect();
+    let mut want: Vec<_> = Isa::ALL.iter().filter(|i| i.is_available()).map(|&i| isa_name(i).to_string()).collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
 }
 
 #[test]

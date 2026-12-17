@@ -57,6 +57,9 @@ type RealFwd = unsafe extern "C" fn(*const c_void, *const f64, *mut f64) -> c_in
 /// A loaded library. The function pointers stay valid while `_lib` is alive, which is as long as this value.
 pub struct Cpp {
     version: String,
+    path: std::path::PathBuf,
+    /// Set once a plan on several threads was made: the library then stays loaded (see `keep_loaded`).
+    kept: std::sync::Once,
     status_name: unsafe extern "C" fn(c_int) -> *const c_char,
     backend_name: unsafe extern "C" fn(c_int) -> *const c_char,
     alloc: unsafe extern "C" fn(usize) -> *mut f64,
@@ -70,6 +73,16 @@ pub struct Cpp {
     real_isa: Isa,
     real_fwd0: RealFwd,
     _lib: Library,
+}
+
+/// Takes one more reference to the library at `path` and never gives it back. OpenMP keeps its worker
+/// threads waiting after a transform on several threads; unloading the library (and with it the OpenMP
+/// runtime) would pull the code from under them.
+fn keep_loaded(path: &Path) {
+    // SAFETY: the library is already loaded from this path, so this only raises its reference count.
+    if let Ok(lib) = unsafe { Library::new(path) } {
+        std::mem::forget(lib);
+    }
 }
 
 /// Looks a function up and copies its address out. The address is valid while the library stays loaded
@@ -113,6 +126,8 @@ impl Cpp {
         let version = unsafe { text(version()) };
         Ok(Cpp {
             version,
+            path: path.to_path_buf(),
+            kept: std::sync::Once::new(),
             status_name: sym!(lib, "otfft_c_status_name", unsafe extern "C" fn(c_int) -> *const c_char),
             backend_name: sym!(lib, "otfft_c_backend_name", unsafe extern "C" fn(c_int) -> *const c_char),
             alloc: sym!(lib, "otfft_c_alloc", unsafe extern "C" fn(usize) -> *mut f64),
@@ -158,7 +173,19 @@ impl Cpp {
 
     /// A complex plan of length `n` on one thread, backend chosen by the library (never AVX-512).
     pub fn complex_plan(&self, n: usize) -> Result<ComplexPlan<'_>, CppError> {
-        let (plan, status) = self.create(self.complex_create, n);
+        self.complex_plan_threads(n, 1)
+    }
+
+    /// A complex plan of length `n` on at most `threads` threads (CAPI-9); short lengths stay on one.
+    pub fn complex_plan_threads(&self, n: usize, threads: usize) -> Result<ComplexPlan<'_>, CppError> {
+        // 0 would mean "whatever OpenMP is set to"
+        if threads == 0 {
+            return Err(CppError::Status("zero threads".to_string()));
+        }
+        if threads > 1 {
+            self.kept.call_once(|| keep_loaded(&self.path));
+        }
+        let (plan, status) = self.create(self.complex_create, n, threads);
         if plan.is_null() {
             return Err(self.status(status));
         }
@@ -169,7 +196,7 @@ impl Cpp {
 
     /// A real plan of even length `n` on one thread.
     pub fn real_plan(&self, n: usize) -> Result<RealPlan<'_>, CppError> {
-        let (plan, status) = self.create(self.real_create, n);
+        let (plan, status) = self.create(self.real_create, n, 1);
         if plan.is_null() {
             return Err(self.status(status));
         }
@@ -178,11 +205,11 @@ impl Cpp {
         Ok(RealPlan { cpp: self, plan, isa, n })
     }
 
-    fn create(&self, f: Create, n: usize) -> (*mut c_void, c_int) {
+    fn create(&self, f: Create, n: usize, threads: usize) -> (*mut c_void, c_int) {
         let mut status: c_int = OK;
-        let Ok(n) = c_int::try_from(n) else { return (std::ptr::null_mut(), 1) };
+        let (Ok(n), Ok(threads)) = (c_int::try_from(n), c_int::try_from(threads)) else { return (std::ptr::null_mut(), 1) };
         // SAFETY: `status` is a valid out pointer; the library returns a plan or null and sets the status.
-        let plan = unsafe { f(n, AUTO, 1, &mut status) };
+        let plan = unsafe { f(n, AUTO, threads, &mut status) };
         (plan, status)
     }
 }

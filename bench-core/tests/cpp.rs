@@ -104,3 +104,37 @@ fn a_run_with_the_library_has_its_rows_and_its_version() {
         assert!(m.correct && m.median_ns.is_some() && m.isa.is_some(), "{kind}");
     }
 }
+
+/// UI-4: 2^16 is above the length from which the C++ library uses its threads (CAPI-9).
+#[test]
+fn a_plan_on_two_threads_gives_the_transform_of_one() {
+    let Some(cpp) = library() else { return };
+    let n = 1usize << 16;
+    let run = |threads| {
+        let plan = cpp.complex_plan_threads(n, threads).expect("plan");
+        let mut buf = cpp.buffer(2 * n).unwrap();
+        for (i, v) in buf.as_mut_slice().iter_mut().enumerate() {
+            *v = (i as f64 * 0.37).sin();
+        }
+        plan.fwd0(&mut buf).unwrap();
+        buf.as_slice().to_vec()
+    };
+    let (one, two) = (run(1), run(2));
+    let err: f64 = one.iter().zip(&two).map(|(a, b)| (a - b).powi(2)).sum();
+    let size: f64 = one.iter().map(|a| a * a).sum();
+    assert!(size > 0.0 && (err / size).sqrt() < 1e-12);
+    assert!(cpp.complex_plan_threads(n, 0).is_err());
+    // the app drops the library on *Don't use*; OpenMP's worker threads must survive that
+    drop(cpp);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_run_with_threads_has_a_row_of_the_library_for_the_count() {
+    let Some(cpp) = library() else { return };
+    let libs = otfft_bench_core::run::Libs { cpp: Some(&cpp), ..Default::default() };
+    let scope = otfft_bench_core::run::Scope { threads: vec![2], samples: 3, ..Default::default() };
+    let rows = otfft_bench_core::run::thread_rows(1 << 19, &scope, 0.0005, &libs);
+    let row = rows.iter().find(|m| m.library == otfft_bench_core::run::CPP).expect("a row");
+    assert!(row.correct && row.threads == 2 && row.median_ns.is_some());
+}
