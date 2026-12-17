@@ -102,7 +102,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # unpack (no FUSE on the runner) and start the AppRun of the image; the runtime itself would parse the app's options
-          (cd dist && ./*.AppImage --appimage-extract > /dev/null)
+          cd dist
+          ./*.AppImage --appimage-extract || true
+          ls -la . squashfs-root 2>&1 | head -30
+          cd ..
           dist/squashfs-root/AppRun run --preset quick --out profile.json
       - name: Smoke test, installed (macOS)
         if: runner.os == 'macOS'
