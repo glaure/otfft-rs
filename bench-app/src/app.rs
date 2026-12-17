@@ -2,11 +2,11 @@
 //! table (UI-6), and saving the profile after a review (UI-11, UI-12). The measuring runs on its own
 //! thread (`otfft-bench-core`); the window only draws and reads messages.
 
-use egui_plot::{Legend, Line, Plot, PlotPoints};
+use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::measure::SAMPLE_SECONDS;
-use otfft_bench_core::profile::Profile;
-use otfft_bench_core::run::{Preset, Progress, run};
+use otfft_bench_core::profile::{Measurement, Profile};
+use otfft_bench_core::run::{Job, Preset, Progress, run};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,7 @@ pub struct App {
     preset: Preset,
     running: Option<Running>,
     profile: Option<Profile>,
+    view: View,
     cancelled: bool,
     /// The text of the profile shown for review before it is written (UI-11).
     review: Option<String>,
@@ -44,6 +45,7 @@ impl App {
             preset: Preset::Quick,
             running: None,
             profile: None,
+            view: View::default(),
             cancelled: false,
             review: None,
             save_path: String::new(),
@@ -58,11 +60,11 @@ impl App {
 
     /// Starts a run on its own thread. `ctx` is woken when something arrives.
     pub fn start(&mut self, ctx: &egui::Context) {
-        let lengths = self.preset.lengths();
-        self.start_with(ctx, lengths, SAMPLE_SECONDS);
+        let jobs = self.preset.jobs();
+        self.start_with(ctx, jobs, SAMPLE_SECONDS);
     }
 
-    pub fn start_with(&mut self, ctx: &egui::Context, lengths: Vec<usize>, sample_seconds: f64) {
+    pub fn start_with(&mut self, ctx: &egui::Context, jobs: Vec<Job>, sample_seconds: f64) {
         if self.running.is_some() {
             return;
         }
@@ -72,7 +74,7 @@ impl App {
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
-            let profile = run(preset, &lengths, sample_seconds, &cancel2, &mut |p| {
+            let profile = run(preset, &jobs, sample_seconds, &cancel2, &mut |p| {
                 let _ = progress_tx.send(Msg::Progress(p));
                 ctx3.request_repaint();
             });
@@ -151,7 +153,7 @@ impl App {
             self.controls(ui);
             ui.separator();
             if let Some(p) = self.profile.clone() {
-                results(ui, &p);
+                results(ui, &p, &mut self.view);
             } else {
                 ui.label("No results yet. Press Start.");
             }
@@ -162,11 +164,11 @@ impl App {
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.is_running(), |ui| {
-                egui::ComboBox::from_label("Preset")
-                    .selected_text("Quick: complex, powers of two 2^4 to 2^20")
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.preset, Preset::Quick, "Quick: complex, powers of two 2^4 to 2^20");
-                    });
+                egui::ComboBox::from_label("Preset").selected_text(self.preset.description()).show_ui(ui, |ui| {
+                    for p in [Preset::Quick, Preset::Standard] {
+                        ui.selectable_value(&mut self.preset, p, p.description());
+                    }
+                });
             });
             if self.is_running() {
                 if ui.button("Cancel").clicked() {
@@ -178,7 +180,7 @@ impl App {
         });
         if let Some(r) = &self.running {
             let (frac, text) = match &r.progress {
-                Some(p) => (p.done as f32 / p.total as f32, format!("N = {} ({}), {} of {}", p.length, p.library, p.done + 1, p.total)),
+                Some(p) => (p.done as f32 / p.total as f32, format!("{} N = {}, {} of {}", p.kind, p.length, p.done + 1, p.total)),
                 None => (0.0, "starting".to_string()),
             };
             let text = if self.cancelled { format!("cancelling... {text}") } else { text };
@@ -279,54 +281,123 @@ impl eframe::App for App {
     }
 }
 
-/// Median time of a library at a length, in ns.
-fn median(p: &Profile, library: &str, n: usize) -> Option<f64> {
-    p.measurements.iter().find(|m| m.library == library && m.length == n && m.correct).and_then(|m| m.median_ns)
+/// What the results area shows: the kind and whether each class gets a line in the chart.
+pub struct View {
+    kind: String,
+    classes: bool,
 }
 
-fn results(ui: &mut egui::Ui, p: &Profile) {
-    let mut lengths: Vec<usize> = p.measurements.iter().map(|m| m.length).collect();
+impl Default for View {
+    fn default() -> Self {
+        View { kind: "complex".to_string(), classes: false }
+    }
+}
+
+fn find<'a>(p: &'a Profile, kind: &str, lib: &str, class: Option<&str>, n: usize) -> Option<&'a Measurement> {
+    p.measurements.iter().find(|m| m.kind == kind && m.library == lib && m.length == n && m.class.as_deref() == class)
+}
+
+/// Median time of a library (and class) at a length, in ns; `None` if not measured or wrong.
+fn median(p: &Profile, kind: &str, lib: &str, class: Option<&str>, n: usize) -> Option<f64> {
+    find(p, kind, lib, class, n).filter(|m| m.correct).and_then(|m| m.median_ns)
+}
+
+/// The fastest explicit class of otfft-rs at a length.
+fn fastest_class<'a>(p: &'a Profile, kind: &str, n: usize) -> Option<(&'a str, f64)> {
+    p.measurements
+        .iter()
+        .filter(|m| m.kind == kind && m.library == "otfft-rs" && m.length == n && m.correct)
+        .filter_map(|m| Some((m.class.as_deref()?, m.median_ns?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+fn cell(p: &Profile, kind: &str, lib: &str, n: usize, ui: &mut egui::Ui) {
+    match find(p, kind, lib, None, n) {
+        Some(m) if !m.correct => ui.colored_label(egui::Color32::RED, "wrong result"),
+        Some(m) => ui.label(format!("{:.0}{}", m.median_ns.unwrap_or(0.0), if m.noisy { " (noisy)" } else { "" })),
+        None => ui.label("-"),
+    };
+}
+
+fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
+    let mut kinds: Vec<&str> = p.measurements.iter().map(|m| m.kind.as_str()).collect();
+    kinds.dedup();
+    if !kinds.contains(&view.kind.as_str()) {
+        view.kind = kinds.first().map_or("complex", |k| *k).to_string();
+    }
+    let has_classes = p.measurements.iter().any(|m| m.class.is_some());
+    ui.horizontal(|ui| {
+        for k in &kinds {
+            ui.selectable_value(&mut view.kind, k.to_string(), *k);
+        }
+        if has_classes {
+            ui.checkbox(&mut view.classes, "a line for each class");
+        }
+    });
+    let kind = view.kind.clone();
+    let other = if kind == "real" { "realfft" } else { "rustfft" };
+    let mut lengths: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind).map(|m| m.length).collect();
     lengths.sort_unstable();
     lengths.dedup();
-    let libs: Vec<&str> = p.libraries.iter().map(|l| l.name.as_str()).collect();
-    ui.label("Time of one complex forward transform in place, one thread (lower is better). Ratio: the library's time divided by otfft-rs's; above 1, otfft-rs is faster.");
-    Plot::new("times")
-        .legend(Legend::default())
-        .height(260.0)
-        .x_axis_label("log2 N")
-        .y_axis_label("log10 ns")
-        .show(ui, |plot| {
-            for lib in &libs {
-                let pts: Vec<[f64; 2]> = lengths
-                    .iter()
-                    .filter_map(|&n| median(p, lib, n).map(|t| [(n as f64).log2(), t.log10()]))
-                    .collect();
-                plot.line(Line::new(*lib, PlotPoints::from(pts)));
+    ui.label(format!(
+        "One {kind} forward transform, one thread (lower is better). Ratio: {other}'s time divided by otfft-rs's; above 1, otfft-rs is faster. Dots: lengths that are not powers of two."
+    ));
+    let mut classes: Vec<String> =
+        p.measurements.iter().filter(|m| m.kind == kind).filter_map(|m| m.class.clone()).collect();
+    classes.sort();
+    classes.dedup();
+    Plot::new("times").legend(Legend::default()).height(260.0).x_axis_label("log2 N").y_axis_label("log10 ns").show(ui, |plot| {
+        let points = |lib: &str, class: Option<&str>, pow2: bool| -> Vec<[f64; 2]> {
+            lengths
+                .iter()
+                .filter(|n| n.is_power_of_two() == pow2)
+                .filter_map(|&n| median(p, &kind, lib, class, n).map(|t| [(n as f64).log2(), t.log10()]))
+                .collect()
+        };
+        for lib in ["otfft-rs", other] {
+            plot.line(Line::new(lib, PlotPoints::from(points(lib, None, true))));
+            let dots = points(lib, None, false);
+            if !dots.is_empty() {
+                plot.points(Points::new(format!("{lib} (other lengths)"), PlotPoints::from(dots)).radius(3.0));
             }
-        });
+        }
+        if view.classes {
+            for c in &classes {
+                plot.line(Line::new(format!("otfft-rs {c}"), PlotPoints::from(points("otfft-rs", Some(c), true))));
+            }
+        }
+    });
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("table").striped(true).show(ui, |ui| {
             ui.strong("N");
-            for lib in &libs {
-                ui.strong(format!("{lib} (ns)"));
+            ui.strong("otfft-rs (ns)");
+            ui.strong(format!("{other} (ns)"));
+            ui.strong(format!("{other} / otfft-rs"));
+            if has_classes {
+                ui.strong("fastest class");
+                ui.strong("(ns)");
             }
-            ui.strong("rustfft / otfft-rs");
             ui.end_row();
             for &n in &lengths {
                 ui.label(n.to_string());
-                for lib in &libs {
-                    let noisy = p.measurements.iter().any(|m| m.library == *lib && m.length == n && m.noisy);
-                    let wrong = p.measurements.iter().any(|m| m.library == *lib && m.length == n && !m.correct);
-                    match (median(p, lib, n), wrong) {
-                        (_, true) => ui.colored_label(egui::Color32::RED, "wrong result"),
-                        (Some(t), _) => ui.label(format!("{t:.0}{}", if noisy { " (noisy)" } else { "" })),
-                        (None, _) => ui.label("-"),
-                    };
-                }
-                match (median(p, "rustfft", n), median(p, "otfft-rs", n)) {
+                cell(p, &kind, "otfft-rs", n, ui);
+                cell(p, &kind, other, n, ui);
+                match (median(p, &kind, other, None, n), median(p, &kind, "otfft-rs", None, n)) {
                     (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
                     _ => ui.label("-"),
                 };
+                if has_classes {
+                    match fastest_class(p, &kind, n) {
+                        Some((c, t)) => {
+                            ui.label(c);
+                            ui.label(format!("{t:.0}"));
+                        }
+                        None => {
+                            ui.label("-");
+                            ui.label("-");
+                        }
+                    }
+                }
                 ui.end_row();
             }
         });
@@ -356,6 +427,7 @@ fn show_file(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otfft_bench_core::run::complex_jobs;
 
     /// One frame of the window without a window system (UI-19: the window is also tested by hand).
     fn frame(app: &mut App, ctx: &egui::Context) {
@@ -375,7 +447,7 @@ mod tests {
     fn a_run_reaches_results_and_the_review_then_a_saved_file() {
         let ctx = egui::Context::default();
         let mut app = App::new();
-        app.start_with(&ctx, vec![16, 64], 0.0005);
+        app.start_with(&ctx, complex_jobs(&[16, 64]), 0.0005);
         assert!(app.is_running());
         frame(&mut app, &ctx);
         let t0 = std::time::Instant::now();
@@ -403,10 +475,34 @@ mod tests {
     }
 
     #[test]
+    fn the_results_draw_for_a_standard_run_with_classes_and_real_kind() {
+        use otfft_bench_core::run::Kind;
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.preset = Preset::Standard;
+        let jobs = vec![
+            Job { kind: Kind::Complex, length: 64 },
+            Job { kind: Kind::Complex, length: 60 },
+            Job { kind: Kind::Real, length: 64 },
+            Job { kind: Kind::Real, length: 24 },
+        ];
+        app.start_with(&ctx, jobs, 0.0005);
+        while app.is_running() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        frame(&mut app, &ctx);
+        app.view.classes = true;
+        frame(&mut app, &ctx);
+        app.view.kind = "real".to_string();
+        frame(&mut app, &ctx);
+    }
+
+    #[test]
     fn cancel_keeps_the_results_so_far() {
         let ctx = egui::Context::default();
         let mut app = App::new();
-        app.start_with(&ctx, vec![16, 64, 256, 1024, 4096], 0.0005);
+        app.start_with(&ctx, complex_jobs(&[16, 64, 256, 1024, 4096]), 0.0005);
         app.cancel();
         while app.is_running() {
             std::thread::sleep(std::time::Duration::from_millis(5));

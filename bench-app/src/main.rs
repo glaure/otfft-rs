@@ -4,7 +4,7 @@
 //! ```text
 //! otfft-bench
 //! otfft-bench info
-//! otfft-bench run [--preset quick] [--out FILE]
+//! otfft-bench run [--preset quick|standard] [--out FILE]
 //! ```
 
 mod app;
@@ -14,7 +14,7 @@ use otfft_bench_core::measure::SAMPLE_SECONDS;
 use otfft_bench_core::run::{Preset, run};
 use std::sync::atomic::AtomicBool;
 
-const USAGE: &str = "usage: otfft-bench info | run [--preset quick] [--out FILE]";
+const USAGE: &str = "usage: otfft-bench info | run [--preset quick|standard] [--out FILE]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,7 +60,7 @@ fn run_command(args: &[String]) -> i32 {
             ("--preset", Some(v)) => match Preset::from_name(v) {
                 Some(p) => preset = p,
                 None => {
-                    eprintln!("unknown preset {v:?} (only quick exists so far)");
+                    eprintln!("unknown preset {v:?} (quick or standard)");
                     return 2;
                 }
             },
@@ -72,8 +72,8 @@ fn run_command(args: &[String]) -> i32 {
         }
     }
     let cancel = AtomicBool::new(false);
-    let profile = run(preset, &preset.lengths(), SAMPLE_SECONDS, &cancel, &mut |p| {
-        eprintln!("[{}/{}] N = {} ({})", p.done + 1, p.total, p.length, p.library);
+    let profile = run(preset, &preset.jobs(), SAMPLE_SECONDS, &cancel, &mut |p| {
+        eprintln!("[{}/{}] {} N = {}", p.done + 1, p.total, p.kind, p.length);
     });
     let wrong = profile.measurements.iter().filter(|m| !m.correct).count();
     let noisy = profile.measurements.iter().filter(|m| m.noisy).count();
