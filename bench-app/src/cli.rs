@@ -3,13 +3,14 @@
 
 use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::fetch;
+use otfft_bench_core::fftw::{self, Fftw};
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::run::{Options, Preset, run};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const USAGE: &str =
-    "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin] [--cpp-lib FILE] | fetch-cpp [--prerelease] [--yes]";
+    "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -21,6 +22,7 @@ pub fn main(args: &[String]) -> i32 {
         }
         Some("run") => run_command(&args[1..]),
         Some("fetch-cpp") => fetch_command(&args[1..]),
+        Some("fetch-fftw") => fetch_fftw_command(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -51,6 +53,16 @@ fn run_command(args: &[String]) -> i32 {
             options.pin_and_raise = false;
             continue;
         }
+        if a == "--fftw" {
+            match Fftw::find() {
+                Some(f) => {
+                    eprintln!("FFTW {} found", f.version());
+                    options.fftw = Some(Arc::new(f));
+                }
+                None => eprintln!("no FFTW found (fetch-fftw shows how to get one); running without it"),
+            }
+            continue;
+        }
         match (a.as_str(), it.next()) {
             ("--preset", Some(v)) => match Preset::from_name(v) {
                 Some(p) => preset = p,
@@ -60,6 +72,16 @@ fn run_command(args: &[String]) -> i32 {
                 }
             },
             ("--out", Some(v)) => out = Some(v.clone()),
+            ("--fftw-lib", Some(v)) => match Fftw::load(std::path::Path::new(v)) {
+                Ok(f) => {
+                    eprintln!("FFTW {} loaded from {v}", f.version());
+                    options.fftw = Some(Arc::new(f));
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            },
             ("--cpp-lib", Some(v)) => match Cpp::load(std::path::Path::new(v)) {
                 Ok(c) => {
                     eprintln!("C++ OTFFT {} loaded from {v}", c.version());
@@ -157,6 +179,59 @@ fn fetch_command(args: &[String]) -> i32 {
             eprintln!("[{}/{}] {name}", i + 1, plan.files.len());
         }
     }) {
+        Ok(path) => {
+            println!("{}", path.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `fetch-fftw`: on Windows x86-64 shows the archive of fftw.org (URL, size, licence) and, after a yes,
+/// downloads it, checks the pinned SHA-256 and unpacks the DLL (UI-23). Elsewhere prints the commands
+/// of the package managers; nothing is run.
+fn fetch_fftw_command(args: &[String]) -> i32 {
+    let yes = match args {
+        [] => false,
+        [a] if a == "--yes" => true,
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    let (os, arch) = fetch::this_system();
+    let Some(archive) = fftw::archive_for(os, arch) else {
+        eprintln!("fftw.org has no program files for {os} {arch}. Install FFTW with your package manager, for example:");
+        for c in fftw::install_commands(os) {
+            eprintln!("  {c}");
+        }
+        eprintln!("then `otfft-bench run --fftw`, or point to the file with `--fftw-lib FILE`.");
+        return 1;
+    };
+    let Some(dir) = fetch::data_dir() else {
+        eprintln!("no data folder found for this user");
+        return 1;
+    };
+    eprintln!(
+        "FFTW {} for Windows from fftw.org, {:.1} MB, licence GPL (FFTW is not part of this program and not shipped with it):\n  {}\ninto {}",
+        archive.version,
+        archive.size as f64 / 1e6,
+        archive.url,
+        dir.join("fftw").join(archive.version).display()
+    );
+    if !yes {
+        eprint!("Download? [y/N] ");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            eprintln!("not downloaded");
+            return 1;
+        }
+    }
+    match fftw::download(&fetch::Web, archive, &dir) {
         Ok(path) => {
             println!("{}", path.display());
             0

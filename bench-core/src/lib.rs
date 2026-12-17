@@ -3,6 +3,7 @@
 
 pub mod cpp;
 pub mod fetch;
+pub mod fftw;
 pub mod machine;
 pub mod measure;
 pub mod profile;

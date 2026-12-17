@@ -7,7 +7,8 @@ use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::fetch;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile};
-use otfft_bench_core::run::{CPP, Job, Options, Preset, Progress, run};
+use otfft_bench_core::fftw::{self, Fftw};
+use otfft_bench_core::run::{CPP, FFTW, Job, Options, Preset, Progress, run};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,14 @@ enum FetchMsg {
 }
 
 /// The *Get C++ OTFFT* window: what it is doing and what it found.
+/// The *Get FFTW* window (UI-23).
+#[derive(Default)]
+struct GetFftw {
+    open: bool,
+    rx: Option<Receiver<Result<PathBuf, String>>>,
+    status: String,
+}
+
 #[derive(Default)]
 struct Get {
     open: bool,
@@ -54,6 +63,11 @@ pub struct App {
     /// The file dialog, open on its own thread so the window keeps drawing.
     picking: Option<Receiver<Option<PathBuf>>>,
     get: Get,
+    /// FFTW, if one was found or chosen (UI-7, UI-23), whether it is used, and what to tell the user.
+    fftw: Option<Arc<Fftw>>,
+    use_fftw: bool,
+    fftw_message: String,
+    fftw_get: GetFftw,
     running: Option<Running>,
     profile: Option<Profile>,
     view: View,
@@ -76,6 +90,10 @@ impl App {
             cpp_message: String::new(),
             picking: None,
             get: Get::default(),
+            fftw: None,
+            use_fftw: true,
+            fftw_message: String::new(),
+            fftw_get: GetFftw::default(),
             running: None,
             profile: None,
             view: View::default(),
@@ -104,7 +122,7 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
-        let options = Options { sample_seconds, pin_and_raise: self.pin_and_raise, cpp: self.cpp.clone() };
+        let options = Options { sample_seconds, pin_and_raise: self.pin_and_raise, cpp: self.cpp.clone(), fftw: self.fftw.clone().filter(|_| self.use_fftw) };
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
@@ -194,6 +212,124 @@ impl App {
         });
         self.review_window(ui.ctx());
         self.get_window(ui.ctx());
+        self.fftw_window(ui.ctx());
+    }
+
+    /// Looks for an FFTW on this system (a copy this app downloaded, then the system's), as the window opens
+    /// and when the user presses *Look again*.
+    pub fn find_fftw(&mut self) {
+        match Fftw::find() {
+            Some(f) => {
+                self.fftw_message = format!("FFTW {} found: it is timed next to the others.", f.version());
+                self.fftw = Some(Arc::new(f));
+            }
+            None => {
+                self.fftw = None;
+                self.fftw_message = "FFTW not found.".to_string();
+            }
+        }
+    }
+
+    fn load_fftw_file(&mut self, path: &std::path::Path) {
+        match Fftw::load(path) {
+            Ok(f) => {
+                self.fftw_message = format!("FFTW {} loaded.", f.version());
+                self.fftw = Some(Arc::new(f));
+            }
+            Err(e) => self.fftw_message = e.to_string(),
+        }
+    }
+
+    fn download_fftw(&mut self, ctx: &egui::Context) {
+        let Some(archive) = fftw::archive_for(std::env::consts::OS, std::env::consts::ARCH) else { return };
+        let Some(dir) = fetch::data_dir() else {
+            self.fftw_get.status = "No data folder found for this user.".to_string();
+            return;
+        };
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fftw::download(&fetch::Web, archive, &dir).map_err(|e| e.to_string()));
+            ctx.request_repaint();
+        });
+        self.fftw_get.rx = Some(rx);
+        self.fftw_get.status = "Downloading and checking the archive...".to_string();
+    }
+
+    fn fftw_window(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.fftw_get.rx
+            && let Ok(r) = rx.try_recv() {
+                self.fftw_get.rx = None;
+                match r {
+                    Ok(path) => {
+                        self.load_fftw_file(&path);
+                        self.fftw_get.status = self.fftw_message.clone();
+                        if self.fftw.is_some() {
+                            self.fftw_get.open = false;
+                        }
+                    }
+                    Err(e) => self.fftw_get.status = e,
+                }
+            }
+        if !self.fftw_get.open {
+            return;
+        }
+        let busy = self.fftw_get.rx.is_some();
+        let (mut download, mut again, mut close) = (false, false, false);
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+        egui::Window::new("Get FFTW").collapsible(false).default_width(560.0).show(ctx, |ui| {
+            ui.label("FFTW is free software under the GPL. It is not part of this program and is never shipped with it; you get it yourself, and the program only loads it.");
+            match fftw::archive_for(os, arch) {
+                Some(a) => {
+                    ui.label(format!(
+                        "fftw.org publishes ready-made 64-bit DLLs for Windows: FFTW {}, {:.1} MB, built long ago (no AVX2 code), so FFTW may look slower here than a current build.",
+                        a.version,
+                        a.size as f64 / 1e6
+                    ));
+                    ui.label(a.url);
+                    ui.label(format!(
+                        "The archive is checked against a SHA-256 kept in this program and refused if it differs; {} and the licence text are unpacked into {}.",
+                        a.library,
+                        fetch::data_dir().map_or_else(|| "?".to_string(), |d| d.join("fftw").join(a.version).display().to_string())
+                    ));
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if ui.button("Download").clicked() {
+                            download = true;
+                        }
+                    });
+                }
+                None => {
+                    ui.label("fftw.org has no program files for this system. Install FFTW with your package manager, then press Look again (the program runs no installer and asks for no administrator rights):");
+                    for c in fftw::install_commands(os) {
+                        ui.horizontal(|ui| {
+                            ui.monospace(*c);
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(c.to_string());
+                            }
+                        });
+                    }
+                    if ui.button("Look again").clicked() {
+                        again = true;
+                    }
+                }
+            }
+            if !self.fftw_get.status.is_empty() {
+                ui.label(&self.fftw_get.status);
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        if download {
+            self.download_fftw(ctx);
+        }
+        if again {
+            self.find_fftw();
+            self.fftw_get.status = self.fftw_message.clone();
+        }
+        if close {
+            self.fftw_get.open = false;
+        }
     }
 
     /// Loads the library at `cpp_path`, or says why not (UI-22).
@@ -392,6 +528,26 @@ impl App {
         if !self.cpp_message.is_empty() {
             ui.label(&self.cpp_message);
         }
+        ui.add_enabled_ui(!self.is_running(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("FFTW (optional):");
+                if self.fftw.is_some() {
+                    ui.checkbox(&mut self.use_fftw, "Use it");
+                }
+                if ui.button("Get FFTW...").clicked() {
+                    self.fftw_get.open = true;
+                }
+                if ui.button("Choose file...").clicked()
+                    && let Some(f) = rfd::FileDialog::new()
+                        .set_title("FFTW 3 library (libfftw3)")
+                        .add_filter("shared library", &["dll", "so", "dylib"])
+                        .pick_file()
+                    {
+                        self.load_fftw_file(&f);
+                    }
+                ui.label(&self.fftw_message);
+            });
+        });
         if let Some(r) = &self.running {
             let (frac, text) = match &r.progress {
                 Some(p) => (p.done as f32 / p.total as f32, format!("{} N = {}, {} of {}", p.kind, p.length, p.done + 1, p.total)),
@@ -539,7 +695,10 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     if !kinds.contains(&view.kind.as_str()) {
         view.kind = kinds.first().map_or("complex", |k| *k).to_string();
     }
-    let has_cpp = p.measurements.iter().any(|m| m.library == CPP);
+    let extras: Vec<(&str, &str)> = [(CPP, "C++ OTFFT"), (FFTW, "FFTW")]
+        .into_iter()
+        .filter(|(lib, _)| p.measurements.iter().any(|m| m.library == *lib))
+        .collect();
     let has_classes = p.measurements.iter().any(|m| m.class.is_some());
     ui.horizontal(|ui| {
         for k in &kinds {
@@ -557,8 +716,7 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     ui.label(format!(
         "One {kind} forward transform, one thread (lower is better). Ratio: the other library's time divided by otfft-rs's; above 1, otfft-rs is faster. Dots: lengths that are not powers of two."
     ));
-    let libs: Vec<&str> =
-        ["otfft-rs", other, CPP].into_iter().filter(|l| *l != CPP || has_cpp).collect();
+    let libs: Vec<&str> = ["otfft-rs", other].into_iter().chain(extras.iter().map(|(l, _)| *l)).collect();
     let mut classes: Vec<String> =
         p.measurements.iter().filter(|m| m.kind == kind).filter_map(|m| m.class.clone()).collect();
     classes.sort();
@@ -590,9 +748,9 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
             ui.strong("otfft-rs (ns)");
             ui.strong(format!("{other} (ns)"));
             ui.strong(format!("{other} / otfft-rs"));
-            if has_cpp {
-                ui.strong("C++ OTFFT (ns)");
-                ui.strong("C++ OTFFT / otfft-rs");
+            for (_, label) in &extras {
+                ui.strong(format!("{label} (ns)"));
+                ui.strong(format!("{label} / otfft-rs"));
             }
             if has_classes {
                 ui.strong("fastest class");
@@ -607,9 +765,9 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
                     (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
                     _ => ui.label("-"),
                 };
-                if has_cpp {
-                    cell(p, &kind, CPP, n, ui);
-                    match (median(p, &kind, CPP, None, n), median(p, &kind, "otfft-rs", None, n)) {
+                for (lib, _) in &extras {
+                    cell(p, &kind, lib, n, ui);
+                    match (median(p, &kind, lib, None, n), median(p, &kind, "otfft-rs", None, n)) {
                         (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
                         _ => ui.label("-"),
                     };
@@ -768,6 +926,23 @@ mod tests {
         assert!(app.cpp.is_none());
         assert!(app.get.status.contains("not stored"));
         assert!(app.get.open, "the window stays open to show why");
+    }
+
+    #[test]
+    fn the_get_fftw_window_draws_and_a_refused_download_leaves_no_fftw() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.fftw_get.open = true;
+        frame(&mut app, &ctx);
+        let (tx, rx) = channel();
+        tx.send(Err("https://fftw.org/pub/fftw/x.zip: the SHA-256 differs from the manifest, not stored".to_string())).unwrap();
+        app.fftw_get.rx = Some(rx);
+        frame(&mut app, &ctx);
+        assert!(app.fftw.is_none());
+        assert!(app.fftw_get.status.contains("not stored") && app.fftw_get.open);
+        app.load_fftw_file(std::path::Path::new("no-such-fftw.dll"));
+        assert!(app.fftw.is_none() && app.fftw_message.contains("cannot load FFTW"), "{}", app.fftw_message);
+        frame(&mut app, &ctx);
     }
 
     #[test]

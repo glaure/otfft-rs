@@ -4,6 +4,7 @@
 //! Every otfft-rs result is checked against RustFFT / `realfft` first and not timed when it is wrong (UI-3).
 
 use crate::cpp::Cpp;
+use crate::fftw::Fftw;
 use crate::machine::MachineInfo;
 use crate::measure::{self, Samples};
 use crate::profile::{Library, Measurement, Profile, Settings};
@@ -13,6 +14,16 @@ use realfft::RealFftPlanner;
 use rustfft::{FftPlanner, num_complex::Complex64};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The optional comparison libraries of a run (UI-7).
+#[derive(Clone, Copy, Default)]
+pub struct Libs<'a> {
+    pub cpp: Option<&'a Cpp>,
+    pub fftw: Option<&'a Fftw>,
+}
+
+/// The name of FFTW in a profile.
+pub const FFTW: &str = "fftw";
 
 /// The name of the C++ library in a profile.
 pub const CPP: &str = "otfft-cpp";
@@ -136,7 +147,7 @@ fn class_plans(n: usize, isa: Isa) -> Vec<(Kernel, ComplexFft)> {
     Kernel::ALL.iter().filter_map(|&k| ComplexFft::with_kernel_isa(n, k, isa).ok().map(|f| (k, f))).collect()
 }
 
-fn complex_job(n: usize, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> Vec<Measurement> {
+fn complex_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
     let src64: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
@@ -185,10 +196,41 @@ fn complex_job(n: usize, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) 
         sample_seconds,
     );
     out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
-    if let Some(cpp) = cpp {
+    if let Some(cpp) = libs.cpp {
         out.extend(cpp_complex(cpp, n, &src, &want, sample_seconds));
     }
+    if let Some(fftw) = libs.fftw {
+        out.extend(fftw_complex(fftw, n, &r, &want, sample_seconds));
+    }
     out
+}
+
+/// FFTW, complex, out of place (it keeps its input), `FFTW_MEASURE`, one thread, no scale (UI-7).
+fn fftw_complex(fftw: &Fftw, n: usize, src: &[f64], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+    let mut plan = fftw.complex_plan(n).ok()?;
+    plan.copy_input(src);
+    plan.execute();
+    let err = measure::rel_error(
+        plan.output().as_chunks::<2>().0.iter().map(|p| (p[0], p[1])),
+        want.iter().map(|c| (c.re, c.im)),
+    );
+    let samples =
+        measure::is_correct(err).then(|| measure::measure_with(|refill| if !refill { plan.execute() }, sample_seconds));
+    Some(measurement(Kind::Complex, FFTW, n, None, None, samples))
+}
+
+/// FFTW, real to complex: `n` doubles in, `n / 2 + 1` bins out.
+fn fftw_real(fftw: &Fftw, n: usize, x: &[f64], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+    let mut plan = fftw.real_plan(n).ok()?;
+    plan.copy_input(x);
+    plan.execute();
+    let err = measure::rel_error(
+        plan.output().as_chunks::<2>().0.iter().map(|p| (p[0], p[1])),
+        want.iter().map(|c| (c.re, c.im)),
+    );
+    let samples =
+        measure::is_correct(err).then(|| measure::measure_with(|refill| if !refill { plan.execute() }, sample_seconds));
+    Some(measurement(Kind::Real, FFTW, n, None, None, samples))
 }
 
 /// C++ OTFFT, complex, in place, no scale, one thread (UI-7). `None` when the library has no plan for `n`.
@@ -239,7 +281,7 @@ fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], sample_seconds: 
     Some(measurement(Kind::Real, CPP, n, Some(plan.isa().to_string()), None, samples))
 }
 
-fn real_job(n: usize, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> Vec<Measurement> {
+fn real_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let x = measure::random(n);
     let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
     let mut sc = rplan.make_scratch_vec();
@@ -279,17 +321,20 @@ fn real_job(n: usize, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> 
         sample_seconds,
     );
     out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
-    if let Some(cpp) = cpp {
+    if let Some(cpp) = libs.cpp {
         out.extend(cpp_real(cpp, n, &x, &want, sample_seconds));
+    }
+    if let Some(fftw) = libs.fftw {
+        out.extend(fftw_real(fftw, n, &x, &want, sample_seconds));
     }
     out
 }
 
 /// Times one job.
-pub fn measure_job(job: Job, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> Vec<Measurement> {
+pub fn measure_job(job: Job, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     match job.kind {
-        Kind::Complex => complex_job(job.length, classes, sample_seconds, cpp),
-        Kind::Real => real_job(job.length, classes, sample_seconds, cpp),
+        Kind::Complex => complex_job(job.length, classes, sample_seconds, libs),
+        Kind::Real => real_job(job.length, classes, sample_seconds, libs),
     }
 }
 
@@ -302,11 +347,13 @@ pub struct Options {
     pub pin_and_raise: bool,
     /// The C++ OTFFT library to compare with, if the user chose one (UI-7).
     pub cpp: Option<Arc<Cpp>>,
+    /// The FFTW to compare with, if one was found or chosen (UI-7, UI-23).
+    pub fftw: Option<Arc<Fftw>>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { sample_seconds: measure::SAMPLE_SECONDS, pin_and_raise: true, cpp: None }
+        Options { sample_seconds: measure::SAMPLE_SECONDS, pin_and_raise: true, cpp: None, fftw: None }
     }
 }
 
@@ -327,13 +374,14 @@ pub fn run(
     } else {
         (None, sched::Conditions::default())
     };
+    let libs = Libs { cpp: options.cpp.as_deref(), fftw: options.fftw.as_deref() };
     let mut measurements = Vec::new();
     for (i, &job) in jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         progress(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length });
-        measurements.extend(measure_job(job, preset.classes(), sample_seconds, options.cpp.as_deref()));
+        measurements.extend(measure_job(job, preset.classes(), sample_seconds, &libs));
     }
     drop(guard);
     let mut kinds: Vec<String> = Vec::new();
@@ -356,6 +404,9 @@ pub fn run(
     }
     if let Some(cpp) = &options.cpp {
         libraries.push(Library { name: CPP.to_string(), version: cpp.version().to_string() });
+    }
+    if let Some(fftw) = &options.fftw {
+        libraries.push(Library { name: FFTW.to_string(), version: fftw.version().to_string() });
     }
     Profile::new(
         MachineInfo::detect(),

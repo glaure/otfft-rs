@@ -7,7 +7,7 @@ use otfft_bench_core::run::{Options, Job, Kind, Preset, complex_jobs, measure_jo
 use std::sync::atomic::AtomicBool;
 
 fn quick() -> Options {
-    Options { sample_seconds: 0.0005, pin_and_raise: true, cpp: None }
+    Options { sample_seconds: 0.0005, pin_and_raise: true, cpp: None, fftw: None }
 }
 
 fn small_profile() -> Profile {
@@ -109,7 +109,7 @@ fn a_cancelled_run_keeps_what_it_has() {
 }
 
 fn rows(jobs: &[Job], classes: bool) -> Vec<otfft_bench_core::profile::Measurement> {
-    jobs.iter().flat_map(|&j| measure_job(j, classes, 0.0005, None)).collect()
+    jobs.iter().flat_map(|&j| measure_job(j, classes, 0.0005, &Default::default())).collect()
 }
 
 #[test]
