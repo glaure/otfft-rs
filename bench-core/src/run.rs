@@ -22,6 +22,22 @@ pub struct Libs<'a> {
     pub fftw: Option<&'a Fftw>,
 }
 
+/// How long a sample is and when to give up (UI-1).
+#[derive(Clone, Copy)]
+struct Meter<'a> {
+    sample_seconds: f64,
+    cancel: &'a AtomicBool,
+}
+
+impl Meter<'_> {
+    /// `None` when the run was cancelled.
+    fn time(&self, f: impl FnMut(bool)) -> Option<Samples> {
+        measure::measure_cancellable(f, self.sample_seconds, self.cancel)
+    }
+}
+
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 /// The name of FFTW in a profile.
 pub const FFTW: &str = "fftw";
 
@@ -161,6 +177,33 @@ pub struct Progress {
     pub total: usize,
     pub kind: &'static str,
     pub length: usize,
+    /// The estimated share of the run's work that is done, 0 to 1 (see [`job_weight`]).
+    pub fraction: f64,
+}
+
+/// What a run tells while it goes (UI-1).
+pub enum Event<'a> {
+    /// A job begins.
+    Started(Progress),
+    /// A job ended (or was cancelled part way): the measurements it finished.
+    Measured(&'a [Measurement]),
+}
+
+/// A rough relative cost of a job, for progress and the time left. A measurement takes its samples or,
+/// at the long lengths, about a dozen transforms of `n log2 n`; only the ratios between jobs matter.
+pub fn job_weight(job: Job, scope: &Scope) -> f64 {
+    let n = job.length as f64;
+    let one = 0.018 + 12.0 * 2e-9 * n * n.max(2.0).log2();
+    let pow2 = job.length.is_power_of_two();
+    let isas = scope.isas().len();
+    let mut rows = 2 + if job.kind == Kind::Complex { isas - 1 } else { 0 };
+    if scope.classes && pow2 {
+        rows += Kernel::ALL.len() * isas;
+    }
+    if job.kind == Kind::Complex && pow2 && job.length >= ComplexFft::THREADS_MIN_LEN {
+        rows += scope.threads.len();
+    }
+    rows as f64 * one
 }
 
 fn measurement(
@@ -194,34 +237,37 @@ fn class_plans(n: usize, isa: Isa) -> Vec<(Kernel, ComplexFft)> {
 }
 
 /// Times one plan of otfft-rs, after checking it against `want` (UI-3).
-fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: &[Complex64], sample_seconds: f64) -> Measurement {
+fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: &[Complex64], meter: Meter) -> Option<Measurement> {
     let n = src.len();
     let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
     let mut x = src.to_vec();
     let mut w = vec![Complex::default(); fft.scratch_len()];
     fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths");
     let err = measure::rel_error(x.iter().map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
-    let samples = measure::is_correct(err).then(|| {
-        measure::measure_with(
-            |refill| {
-                if refill {
-                    x.copy_from_slice(src)
-                } else {
-                    fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths")
-                }
-            },
-            sample_seconds,
-        )
-    });
+    let samples = if measure::is_correct(err) {
+        Some(meter.time(|refill| {
+            if refill {
+                x.copy_from_slice(src)
+            } else {
+                fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths")
+            }
+        })?)
+    } else {
+        None
+    };
     let mut m = measurement(Kind::Complex, "otfft-rs", n, isa, class, samples);
     m.threads = fft.threads();
-    m
+    Some(m)
 }
 
 /// `ComplexFft::new(n).with_threads(t)` for each of `threads` at the power of two `n` from
 /// `ComplexFft::THREADS_MIN_LEN` (UI-4). The threads run on their own CPUs, so the caller must not have pinned
 /// itself; a count for which the library makes no two-phase plan gives no row.
 pub fn thread_rows(n: usize, threads: &[usize], sample_seconds: f64) -> Vec<Measurement> {
+    timed_thread_rows(n, threads, Meter { sample_seconds, cancel: &NEVER })
+}
+
+fn timed_thread_rows(n: usize, threads: &[usize], meter: Meter) -> Vec<Measurement> {
     if !n.is_power_of_two() || n < ComplexFft::THREADS_MIN_LEN {
         return Vec::new();
     }
@@ -233,12 +279,13 @@ pub fn thread_rows(n: usize, threads: &[usize], sample_seconds: f64) -> Vec<Meas
         .iter()
         .filter_map(|&t| {
             let fft = ComplexFft::new(n).ok()?.with_threads(t);
-            (fft.threads() == t).then(|| time_complex(&fft, None, &src, &want, sample_seconds))
+            (fft.threads() == t).then(|| time_complex(&fft, None, &src, &want, meter)).flatten()
         })
         .collect()
 }
 
-fn complex_job(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+/// Adds the rows of one length to `out`; `None` when the run was cancelled, with the finished rows in `out`.
+fn complex_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
     let src64: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
@@ -246,45 +293,41 @@ fn complex_job(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec
     let mut want = src64.clone();
     plan.process(&mut want);
 
-    let time_ours = |fft: &ComplexFft, class: Option<String>| time_complex(fft, class, &src, &want, sample_seconds);
+    let time_ours = |fft: &ComplexFft, class: Option<String>| time_complex(fft, class, &src, &want, meter);
 
-    let mut out = Vec::new();
-    out.push(time_ours(&ComplexFft::new(n).expect("length 1 or more"), None));
+    out.push(time_ours(&ComplexFft::new(n).expect("length 1 or more"), None)?);
     for isa in scope.isas() {
         if isa != Isa::detect()
             && let Ok(fft) = ComplexFft::with_isa(n, isa) {
-                out.push(time_ours(&fft, None));
+                out.push(time_ours(&fft, None)?);
             }
         if scope.classes {
             for (k, fft) in class_plans(n, isa) {
-                out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+                out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k)))?);
             }
         }
     }
     let mut sc = vec![Complex64::new(0.0, 0.0); plan.get_inplace_scratch_len()];
     let mut z = src64.clone();
-    let theirs = measure::measure_with(
-        |refill| {
-            if refill {
-                z.copy_from_slice(&src64)
-            } else {
-                plan.process_with_scratch(&mut z, &mut sc)
-            }
-        },
-        sample_seconds,
-    );
+    let theirs = meter.time(|refill| {
+        if refill {
+            z.copy_from_slice(&src64)
+        } else {
+            plan.process_with_scratch(&mut z, &mut sc)
+        }
+    })?;
     out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
     if let Some(cpp) = libs.cpp {
-        out.extend(cpp_complex(cpp, n, &src, &want, sample_seconds));
+        out.extend(cpp_complex(cpp, n, &src, &want, meter));
     }
     if let Some(fftw) = libs.fftw {
-        out.extend(fftw_complex(fftw, n, &r, &want, sample_seconds));
+        out.extend(fftw_complex(fftw, n, &r, &want, meter));
     }
-    out
+    (!meter.cancel.load(Ordering::Relaxed)).then_some(())
 }
 
 /// FFTW, complex, out of place (it keeps its input), `FFTW_MEASURE`, one thread, no scale (UI-7).
-fn fftw_complex(fftw: &Fftw, n: usize, src: &[f64], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+fn fftw_complex(fftw: &Fftw, n: usize, src: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
     let mut plan = fftw.complex_plan(n).ok()?;
     plan.copy_input(src);
     plan.execute();
@@ -292,13 +335,16 @@ fn fftw_complex(fftw: &Fftw, n: usize, src: &[f64], want: &[Complex64], sample_s
         plan.output().as_chunks::<2>().0.iter().map(|p| (p[0], p[1])),
         want.iter().map(|c| (c.re, c.im)),
     );
-    let samples =
-        measure::is_correct(err).then(|| measure::measure_with(|refill| if !refill { plan.execute() }, sample_seconds));
+    let samples = if measure::is_correct(err) {
+        Some(meter.time(|refill| if !refill { plan.execute() })?)
+    } else {
+        None
+    };
     Some(measurement(Kind::Complex, FFTW, n, None, None, samples))
 }
 
 /// FFTW, real to complex: `n` doubles in, `n / 2 + 1` bins out.
-fn fftw_real(fftw: &Fftw, n: usize, x: &[f64], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+fn fftw_real(fftw: &Fftw, n: usize, x: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
     let mut plan = fftw.real_plan(n).ok()?;
     plan.copy_input(x);
     plan.execute();
@@ -306,13 +352,16 @@ fn fftw_real(fftw: &Fftw, n: usize, x: &[f64], want: &[Complex64], sample_second
         plan.output().as_chunks::<2>().0.iter().map(|p| (p[0], p[1])),
         want.iter().map(|c| (c.re, c.im)),
     );
-    let samples =
-        measure::is_correct(err).then(|| measure::measure_with(|refill| if !refill { plan.execute() }, sample_seconds));
+    let samples = if measure::is_correct(err) {
+        Some(meter.time(|refill| if !refill { plan.execute() })?)
+    } else {
+        None
+    };
     Some(measurement(Kind::Real, FFTW, n, None, None, samples))
 }
 
 /// C++ OTFFT, complex, in place, no scale, one thread (UI-7). `None` when the library has no plan for `n`.
-fn cpp_complex(cpp: &Cpp, n: usize, src: &[Complex], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+fn cpp_complex(cpp: &Cpp, n: usize, src: &[Complex], want: &[Complex64], meter: Meter) -> Option<Measurement> {
     let plan = cpp.complex_plan(n).ok()?;
     let mut buf = cpp.buffer(2 * n).ok()?;
     let fill = |b: &mut [f64]| {
@@ -327,23 +376,22 @@ fn cpp_complex(cpp: &Cpp, n: usize, src: &[Complex], want: &[Complex64], sample_
         buf.as_slice().as_chunks::<2>().0.iter().map(|p| (p[0], p[1])),
         want.iter().map(|c| (c.re, c.im)),
     );
-    let samples = measure::is_correct(err).then(|| {
-        measure::measure_with(
-            |refill| {
-                if refill {
-                    fill(buf.as_mut_slice())
-                } else {
-                    plan.fwd0(&mut buf).expect("plan and buffer match")
-                }
-            },
-            sample_seconds,
-        )
-    });
+    let samples = if measure::is_correct(err) {
+        Some(meter.time(|refill| {
+            if refill {
+                fill(buf.as_mut_slice())
+            } else {
+                plan.fwd0(&mut buf).expect("plan and buffer match")
+            }
+        })?)
+    } else {
+        None
+    };
     Some(measurement(Kind::Complex, CPP, n, Some(plan.isa().to_string()), None, samples))
 }
 
 /// C++ OTFFT, real: `n` doubles in, all `n` bins out, as `fwd0` of otfft-rs.
-fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
     let plan = cpp.real_plan(n).ok()?;
     let mut input = cpp.buffer(n).ok()?;
     let mut out = cpp.buffer(2 * n).ok()?;
@@ -353,13 +401,15 @@ fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], sample_seconds: 
         out.as_slice().as_chunks::<2>().0.iter().take(n / 2 + 1).map(|p| (p[0], p[1])),
         want.iter().map(|c| (c.re, c.im)),
     );
-    let samples = measure::is_correct(err).then(|| {
-        measure::measure_with(|refill| if !refill { plan.fwd0(&input, &mut out).expect("plan and buffers match") }, sample_seconds)
-    });
+    let samples = if measure::is_correct(err) {
+        Some(meter.time(|refill| if !refill { plan.fwd0(&input, &mut out).expect("plan and buffers match") })?)
+    } else {
+        None
+    };
     Some(measurement(Kind::Real, CPP, n, Some(plan.isa().to_string()), None, samples))
 }
 
-fn real_job(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+fn real_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
     let x = measure::random(n);
     let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
     let mut sc = rplan.make_scratch_vec();
@@ -374,40 +424,39 @@ fn real_job(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Me
         fft.fwd0(&x, &mut y);
         // otfft-rs writes all N bins; the reference has N / 2 + 1 (the rest is the mirror)
         let err = measure::rel_error(y.iter().take(n / 2 + 1).map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
-        let samples = measure::is_correct(err)
-            .then(|| measure::measure_with(|refill| if !refill { fft.fwd0(&x, &mut y) }, sample_seconds));
-        measurement(Kind::Real, "otfft-rs", n, isa, class, samples)
+        let samples = if measure::is_correct(err) {
+            Some(meter.time(|refill| if !refill { fft.fwd0(&x, &mut y) })?)
+        } else {
+            None
+        };
+        Some(measurement(Kind::Real, "otfft-rs", n, isa, class, samples))
     };
 
-    let mut out = Vec::new();
-    out.push(time_ours(&RealFft::new(n).expect("even length"), None));
+    out.push(time_ours(&RealFft::new(n).expect("even length"), None)?);
     if scope.classes && n.is_power_of_two() {
         for isa in scope.isas() {
             for &k in Kernel::ALL {
                 if let Ok(fft) = RealFft::with_kernel_isa(n, k, isa) {
-                    out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+                    out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k)))?);
                 }
             }
         }
     }
-    let theirs = measure::measure_with(
-        |refill| {
-            if refill {
-                input.copy_from_slice(&x)
-            } else {
-                rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths")
-            }
-        },
-        sample_seconds,
-    );
+    let theirs = meter.time(|refill| {
+        if refill {
+            input.copy_from_slice(&x)
+        } else {
+            rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths")
+        }
+    })?;
     out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
     if let Some(cpp) = libs.cpp {
-        out.extend(cpp_real(cpp, n, &x, &want, sample_seconds));
+        out.extend(cpp_real(cpp, n, &x, &want, meter));
     }
     if let Some(fftw) = libs.fftw {
-        out.extend(fftw_real(fftw, n, &x, &want, sample_seconds));
+        out.extend(fftw_real(fftw, n, &x, &want, meter));
     }
-    out
+    (!meter.cancel.load(Ordering::Relaxed)).then_some(())
 }
 
 /// Times one job.
@@ -417,10 +466,16 @@ pub fn measure_job(job: Job, classes: bool, sample_seconds: f64, libs: &Libs) ->
 
 /// Times one job with a scope (instruction sets, classes). The thread rows are made by [`thread_rows`].
 pub fn measure_scoped(job: Job, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+    let mut out = Vec::new();
+    timed_job(job, scope, Meter { sample_seconds, cancel: &NEVER }, libs, &mut out);
+    out
+}
+
+fn timed_job(job: Job, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) {
     match job.kind {
-        Kind::Complex => complex_job(job.length, scope, sample_seconds, libs),
-        Kind::Real => real_job(job.length, scope, sample_seconds, libs),
-    }
+        Kind::Complex => complex_job(job.length, scope, meter, libs, out),
+        Kind::Real => real_job(job.length, scope, meter, libs, out),
+    };
 }
 
 /// How a run is made.
@@ -442,7 +497,19 @@ impl Default for Options {
     }
 }
 
-/// Runs `jobs`. `cancel` is looked at between jobs; the results so far are returned. `progress` is
+/// [`run`], with the measurements of each job handed out as it ends (UI-1).
+pub fn run_live(
+    preset: Preset,
+    jobs: &[Job],
+    options: &Options,
+    cancel: &AtomicBool,
+    events: &mut dyn FnMut(Event),
+) -> Profile {
+    let scope = preset.scope(MachineInfo::detect().logical_cpus);
+    run_events(preset, &scope, jobs, options, cancel, events)
+}
+
+/// Runs `jobs`. `cancel` is looked at before every sample; the results so far are returned. `progress` is
 /// called before each job. With `options.pin_and_raise` the calling thread is pinned and raised for
 /// the length of the call, and put back after.
 pub fn run(
@@ -465,7 +532,24 @@ pub fn run_scoped(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Profile {
-    let sample_seconds = options.sample_seconds;
+    run_events(preset, scope, jobs, options, cancel, &mut |e| {
+        if let Event::Started(p) = e {
+            progress(p)
+        }
+    })
+}
+
+fn run_events(
+    preset: Preset,
+    scope: &Scope,
+    jobs: &[Job],
+    options: &Options,
+    cancel: &AtomicBool,
+    events: &mut dyn FnMut(Event),
+) -> Profile {
+    let meter = Meter { sample_seconds: options.sample_seconds, cancel };
+    let weights: Vec<f64> = jobs.iter().map(|&j| job_weight(j, scope)).collect();
+    let total_weight: f64 = weights.iter().sum();
     let machine = MachineInfo::detect();
     let (mut guard, conditions) = if options.pin_and_raise {
         let (g, c) = sched::pin_and_raise();
@@ -479,17 +563,20 @@ pub fn run_scoped(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        progress(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length });
-        measurements.extend(measure_scoped(job, scope, sample_seconds, &libs));
+        let fraction = weights[..i].iter().sum::<f64>() / total_weight;
+        events(Event::Started(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length, fraction }));
+        let first = measurements.len();
+        timed_job(job, scope, meter, &libs, &mut measurements);
         if job.kind == Kind::Complex && !scope.threads.is_empty() && job.length >= ComplexFft::THREADS_MIN_LEN {
             // the threads of a plan must be free to use other CPUs: let go of the pin for these rows (D82)
             if guard.take().is_some() {
-                measurements.extend(thread_rows(job.length, &scope.threads, sample_seconds));
+                measurements.extend(timed_thread_rows(job.length, &scope.threads, meter));
                 guard = Some(sched::pin_and_raise().0);
             } else {
-                measurements.extend(thread_rows(job.length, &scope.threads, sample_seconds));
+                measurements.extend(timed_thread_rows(job.length, &scope.threads, meter));
             }
         }
+        events(Event::Measured(&measurements[first..]));
     }
     drop(guard);
     let mut kinds: Vec<String> = Vec::new();
