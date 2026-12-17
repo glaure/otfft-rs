@@ -2493,6 +2493,7 @@ dependencies = [
 name = "otfft-bench-core"
 version = "0.0.1"
 dependencies = [
+ "libloading",
  "otfft-rs",
  "realfft",
  "rustfft",
