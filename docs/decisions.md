@@ -1270,3 +1270,9 @@ D84: a custom run is jobs and a scope, like a preset
 *   **Decision:** the form of the window (`custom::Custom`) is checked and turned into jobs and a `run::Scope`, and runs through the same code as the presets. `Scope` gained `samples` (the repeats of UI-2: samples per measurement, odd and 3 or more) and `reference` (whether RustFFT and `realfft` are timed). The profile has `preset: "custom"` and no new keys.
 *   **Why:** UI-2 without a second measuring path. An odd count keeps the median a measured sample, and 3 is the least for which the noisy rule of D76 can drop the smallest and the largest. A result is checked against RustFFT or `realfft` whether they are timed or not (UI-3).
 *   **Limit:** another number of samples than 7 is not the method of UI-3, so such numbers should not be put next to those of `four_way`.
+
+D85: the measuring method is a crate of its own
+-----------------------------------------------
+*   **Decision:** the timing loop, the random input and the error measure moved from `bench-core` to `bench-measure` (`otfft-bench-measure`, no dependencies, `publish = false`). `bench-core` re-exports it as `measure`; the library has it as a dev-dependency, and `benches/four_way.rs` uses it instead of its own copy.
+*   **Why:** UI-3 and UI-18: the numbers of the app and of `four_way` are put next to each other, so they must be taken the same way. A dev-dependency on `bench-core` would have brought serde, ureq and zip into `cargo test` at the root. The two copies were the same when they were merged, so the method did not change.
+*   **Limit:** what is around the loop stays separate: the plans, the pinning of the app (D76), and the reference of the real transforms (`realfft` in the app, FFTW in `four_way`).

@@ -1,0 +1,9 @@
+[package]
+name = "otfft-bench-measure"
+version = "0.0.1"
+edition = "2024"
+description = "The measuring method shared by benches/four_way.rs and the benchmark app of otfft-rs"
+license = "MIT"
+publish = false
+
+[dependencies]

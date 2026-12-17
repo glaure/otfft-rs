@@ -6,7 +6,8 @@ pub mod custom;
 pub mod fetch;
 pub mod fftw;
 pub mod machine;
-pub mod measure;
+/// The measuring method, shared with `benches/four_way.rs` (D85).
+pub use otfft_bench_measure as measure;
 pub mod profile;
 pub mod run;
 pub mod sched;

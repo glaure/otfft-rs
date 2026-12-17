@@ -15,67 +15,15 @@
 mod fftw;
 
 use fftw::{FftwPlan, FftwReal, Planning};
+use otfft_bench_measure::{is_correct, random, rel_error};
 use otfft_rs::{Complex, ComplexFft, Direction, RealFft, Scale};
 use realfft::RealFftPlanner;
 use rustfft::{FftPlanner, num_complex::Complex64};
 use std::hint::black_box;
-use std::time::Instant;
 
-const REFILL: usize = 64;
-
-/// The median over 7 samples, in ns per run. `f(true)` refills the input, `f(false)` runs.
-fn measure<F: FnMut(bool)>(mut f: F) -> f64 {
-    f(true);
-    f(false);
-    f(false);
-    let t0 = Instant::now();
-    let mut k = 0usize;
-    while t0.elapsed().as_secs_f64() < 0.002 || k < 1 {
-        f(false);
-        k += 1;
-        if k.is_multiple_of(REFILL) {
-            f(true);
-        }
-    }
-    let per = t0.elapsed().as_secs_f64() / k as f64;
-    let reps = ((0.002 / per).ceil() as usize).max(1);
-    let mut v: Vec<f64> = (0..7)
-        .map(|_| {
-            f(true);
-            let s = Instant::now();
-            for i in 0..reps {
-                f(false);
-                if (i + 1).is_multiple_of(REFILL) {
-                    f(true);
-                }
-            }
-            s.elapsed().as_secs_f64() * 1e9 / reps as f64
-        })
-        .collect();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    v[3]
-}
-
-/// Random numbers in [-1, 1] (xorshift; the same for every library and every run).
-fn random(n: usize) -> Vec<f64> {
-    let mut state = 0x9E37_79B9_7F4A_7C15u64;
-    (0..n)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-        })
-        .collect()
-}
-
-fn rel_error(a: impl Iterator<Item = (f64, f64)>, b: impl Iterator<Item = (f64, f64)>) -> f64 {
-    let (mut num, mut den) = (0.0f64, 0.0f64);
-    for ((ar, ai), (br, bi)) in a.zip(b) {
-        num += (ar - br).powi(2) + (ai - bi).powi(2);
-        den += br * br + bi * bi;
-    }
-    (num / den.max(1e-300)).sqrt()
+/// The median time in ns per run, by the method shared with the benchmark app (UI-3, D85).
+fn measure<F: FnMut(bool)>(f: F) -> f64 {
+    otfft_bench_measure::measure(f).median()
 }
 
 fn complex(lib: &str, cat: &str, n: usize) {
@@ -92,7 +40,7 @@ fn complex(lib: &str, cat: &str, n: usize) {
         let mut x = src.clone();
         let mut w = vec![Complex::default(); fft.scratch_len()];
         fft.process(&mut x, &mut w, Direction::Forward, Scale::None).unwrap();
-        assert!(rel_error(x.iter().map(|c| (c.re, c.im)), want_it()) < 1e-9, "otfft-rs n={n}");
+        assert!(is_correct(rel_error(x.iter().map(|c| (c.re, c.im)), want_it())), "otfft-rs n={n}");
         let ns = measure(|re| {
             if re {
                 x.copy_from_slice(&src)
@@ -119,7 +67,7 @@ fn complex(lib: &str, cat: &str, n: usize) {
         let pairs: Vec<[f64; 2]> = src.iter().map(|c| [c.re, c.im]).collect();
         f.copy_input(&pairs);
         f.execute();
-        assert!(rel_error(f.output(), want_it()) < 1e-9, "fftw n={n}");
+        assert!(is_correct(rel_error(f.output(), want_it())), "fftw n={n}");
         let ns = measure(|re| {
             if !re {
                 f.execute();
@@ -141,7 +89,7 @@ fn real(lib: &str, cat: &str, n: usize) {
         let fft = RealFft::new(n).unwrap();
         let mut y = vec![Complex::default(); n];
         fft.fwd0(&x, &mut y);
-        assert!(rel_error(y.iter().take(n / 2 + 1).map(|c| (c.re, c.im)), want.iter().copied()) < 1e-9, "otfft-rs real n={n}");
+        assert!(is_correct(rel_error(y.iter().take(n / 2 + 1).map(|c| (c.re, c.im)), want.iter().copied())), "otfft-rs real n={n}");
         emit("otfft-rs", measure(|re| if !re { fft.fwd0(&x, &mut y) }));
     }
     if lib == "all" || lib == "realfft" {
@@ -150,7 +98,7 @@ fn real(lib: &str, cat: &str, n: usize) {
         let mut out = plan.make_output_vec();
         let mut input = x.clone();
         plan.process_with_scratch(&mut input, &mut out, &mut sc).unwrap();
-        assert!(rel_error(out.iter().map(|c| (c.re, c.im)), want.iter().copied()) < 1e-9, "realfft n={n}");
+        assert!(is_correct(rel_error(out.iter().map(|c| (c.re, c.im)), want.iter().copied())), "realfft n={n}");
         let ns = measure(|re| {
             if re {
                 input.copy_from_slice(&x)
