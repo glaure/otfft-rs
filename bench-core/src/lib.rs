@@ -5,4 +5,5 @@ pub mod machine;
 pub mod measure;
 pub mod profile;
 pub mod run;
+pub mod sched;
 pub mod share;

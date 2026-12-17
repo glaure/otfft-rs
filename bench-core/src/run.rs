@@ -6,6 +6,7 @@
 use crate::machine::MachineInfo;
 use crate::measure::{self, Samples};
 use crate::profile::{Library, Measurement, Profile, Settings};
+use crate::sched;
 use otfft_rs::{Complex, ComplexFft, Direction, Isa, Kernel, RealFft, Scale};
 use realfft::RealFftPlanner;
 use rustfft::{FftPlanner, num_complex::Complex64};
@@ -233,15 +234,38 @@ pub fn measure_job(job: Job, classes: bool, sample_seconds: f64) -> Vec<Measurem
     }
 }
 
+/// How a run is made.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// The shortest sample, in seconds.
+    pub sample_seconds: f64,
+    /// Pin the calling thread to its CPU and raise its priority for the run (D76).
+    pub pin_and_raise: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { sample_seconds: measure::SAMPLE_SECONDS, pin_and_raise: true }
+    }
+}
+
 /// Runs `jobs`. `cancel` is looked at between jobs; the results so far are returned. `progress` is
-/// called before each job.
+/// called before each job. With `options.pin_and_raise` the calling thread is pinned and raised for
+/// the length of the call, and put back after.
 pub fn run(
     preset: Preset,
     jobs: &[Job],
-    sample_seconds: f64,
+    options: &Options,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Profile {
+    let sample_seconds = options.sample_seconds;
+    let (guard, conditions) = if options.pin_and_raise {
+        let (g, c) = sched::pin_and_raise();
+        (Some(g), c)
+    } else {
+        (None, sched::Conditions::default())
+    };
     let mut measurements = Vec::new();
     for (i, &job) in jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -250,6 +274,7 @@ pub fn run(
         progress(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length });
         measurements.extend(measure_job(job, preset.classes(), sample_seconds));
     }
+    drop(guard);
     let mut kinds: Vec<String> = Vec::new();
     let mut lengths: Vec<usize> = Vec::new();
     for j in jobs {
@@ -270,7 +295,14 @@ pub fn run(
     }
     Profile::new(
         MachineInfo::detect(),
-        Settings { preset: preset.name().to_string(), kinds, lengths },
+        Settings {
+            preset: preset.name().to_string(),
+            kinds,
+            lengths,
+            pin_and_raise: options.pin_and_raise,
+            pinned_cpu: conditions.pinned_cpu,
+            priority_raised: conditions.priority_raised,
+        },
         libraries,
         measurements,
     )

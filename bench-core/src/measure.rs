@@ -9,7 +9,8 @@ pub const REFILL: usize = 64;
 pub const SAMPLES: usize = 7;
 /// Shortest sample, in seconds.
 pub const SAMPLE_SECONDS: f64 = 0.002;
-/// A measurement whose samples differ by more than this fraction of the median is noisy (UI-5).
+/// A measurement whose samples differ by more than this fraction of the median is noisy (UI-5), after
+/// the smallest and the largest sample are left out (D76): one outlier does not make a run noisy.
 pub const NOISY_SPREAD: f64 = 0.10;
 
 /// The samples of one measurement, in ns per run, sorted.
@@ -26,8 +27,13 @@ impl Samples {
     pub fn spread(&self) -> f64 {
         (self.ns[self.ns.len() - 1] - self.ns[0]) / self.median().max(1e-300)
     }
+    /// `(max - min) / median` of the samples without the smallest and the largest.
+    pub fn trimmed_spread(&self) -> f64 {
+        let t = &self.ns[1..self.ns.len() - 1];
+        (t[t.len() - 1] - t[0]) / self.median().max(1e-300)
+    }
     pub fn is_noisy(&self) -> bool {
-        self.spread() > NOISY_SPREAD
+        self.trimmed_spread() > NOISY_SPREAD
     }
 }
 

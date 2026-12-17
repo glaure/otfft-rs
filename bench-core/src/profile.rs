@@ -39,6 +39,14 @@ pub struct Settings {
     pub preset: String,
     pub kinds: Vec<String>,
     pub lengths: Vec<usize>,
+    /// The measuring thread was asked to pin itself and raise its priority (D76).
+    #[serde(default)]
+    pub pin_and_raise: bool,
+    /// The logical CPU the thread was pinned to, if it was (a hybrid CPU: which kind of core is not recorded).
+    #[serde(default)]
+    pub pinned_cpu: Option<usize>,
+    #[serde(default)]
+    pub priority_raised: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,7 +64,7 @@ pub struct Measurement {
     pub median_ns: Option<f64>,
     /// False when the result differed from the reference by more than `1e-9` (UI-3).
     pub correct: bool,
-    /// The samples differ by more than 10% of the median (UI-5).
+    /// The samples, without the smallest and the largest, differ by more than 10% of the median (UI-5, D76).
     pub noisy: bool,
 }
 

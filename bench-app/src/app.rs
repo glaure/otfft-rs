@@ -4,9 +4,8 @@
 
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use otfft_bench_core::machine::MachineInfo;
-use otfft_bench_core::measure::SAMPLE_SECONDS;
 use otfft_bench_core::profile::{Measurement, Profile};
-use otfft_bench_core::run::{Job, Preset, Progress, run};
+use otfft_bench_core::run::{Job, Options, Preset, Progress, run};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +26,8 @@ struct Running {
 pub struct App {
     machine: MachineInfo,
     preset: Preset,
+    /// Pin the measuring thread and raise its priority (D76); on by default.
+    pin_and_raise: bool,
     running: Option<Running>,
     profile: Option<Profile>,
     view: View,
@@ -43,6 +44,7 @@ impl App {
         App {
             machine: MachineInfo::detect(),
             preset: Preset::Quick,
+            pin_and_raise: true,
             running: None,
             profile: None,
             view: View::default(),
@@ -61,7 +63,7 @@ impl App {
     /// Starts a run on its own thread. `ctx` is woken when something arrives.
     pub fn start(&mut self, ctx: &egui::Context) {
         let jobs = self.preset.jobs();
-        self.start_with(ctx, jobs, SAMPLE_SECONDS);
+        self.start_with(ctx, jobs, otfft_bench_core::measure::SAMPLE_SECONDS);
     }
 
     pub fn start_with(&mut self, ctx: &egui::Context, jobs: Vec<Job>, sample_seconds: f64) {
@@ -71,10 +73,11 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
+        let options = Options { sample_seconds, pin_and_raise: self.pin_and_raise };
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
-            let profile = run(preset, &jobs, sample_seconds, &cancel2, &mut |p| {
+            let profile = run(preset, &jobs, &options, &cancel2, &mut |p| {
                 let _ = progress_tx.send(Msg::Progress(p));
                 ctx3.request_repaint();
             });
@@ -169,6 +172,8 @@ impl App {
                         ui.selectable_value(&mut self.preset, p, p.description());
                     }
                 });
+                ui.checkbox(&mut self.pin_and_raise, "Pin to one CPU and raise priority")
+                    .on_hover_text("Steadier numbers: the measuring thread stays on one core and runs at higher priority. Only that thread is changed, and only during the run.");
             });
             if self.is_running() {
                 if ui.button("Cancel").clicked() {

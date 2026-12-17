@@ -3,11 +3,15 @@
 use otfft_bench_core::machine::{MachineInfo, clean_brand};
 use otfft_bench_core::measure::{Samples, is_correct, measure_with, rel_error};
 use otfft_bench_core::profile::{Profile, ProfileError, VERSION};
-use otfft_bench_core::run::{Job, Kind, Preset, complex_jobs, measure_job, run};
+use otfft_bench_core::run::{Options, Job, Kind, Preset, complex_jobs, measure_job, run};
 use std::sync::atomic::AtomicBool;
 
+fn quick() -> Options {
+    Options { sample_seconds: 0.0005, pin_and_raise: true }
+}
+
 fn small_profile() -> Profile {
-    run(Preset::Quick, &complex_jobs(&[16, 64, 1000]), 0.0005, &AtomicBool::new(false), &mut |_| {})
+    run(Preset::Quick, &complex_jobs(&[16, 64, 1000]), &quick(), &AtomicBool::new(false), &mut |_| {})
 }
 
 #[test]
@@ -84,15 +88,18 @@ fn measure_gives_seven_sorted_samples_and_flags_noise() {
     assert!(s.ns.windows(2).all(|w| w[0] <= w[1]));
     assert!(s.median() > 0.0);
     let quiet = Samples { ns: vec![100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0] };
-    let noisy = Samples { ns: vec![100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 150.0] };
-    assert!(!quiet.is_noisy() && noisy.is_noisy());
+    let one_outlier = Samples { ns: vec![100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 150.0] };
+    let broad = Samples { ns: vec![100.0, 105.0, 110.0, 118.0, 125.0, 131.0, 140.0] };
+    assert!(!quiet.is_noisy());
+    assert!(one_outlier.spread() > 0.4 && !one_outlier.is_noisy(), "one outlier does not make a run noisy");
+    assert!(broad.is_noisy(), "samples that differ by more than 10% in the middle do");
 }
 
 #[test]
 fn a_cancelled_run_keeps_what_it_has() {
     let cancel = AtomicBool::new(false);
     let mut seen = 0;
-    let p = run(Preset::Quick, &complex_jobs(&[16, 64, 256]), 0.0005, &cancel, &mut |_| {
+    let p = run(Preset::Quick, &complex_jobs(&[16, 64, 256]), &quick(), &cancel, &mut |_| {
         seen += 1;
         if seen == 2 {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -155,4 +162,22 @@ fn the_standard_preset_has_the_lengths_of_the_spec() {
     assert!(Preset::Standard.classes() && !Preset::Quick.classes());
     assert_eq!(Preset::from_name("standard"), Some(Preset::Standard));
     assert_eq!(Preset::Quick.jobs().len(), 9);
+}
+
+#[test]
+fn the_profile_records_the_pinning_and_old_files_without_it_are_read() {
+    let on = run(Preset::Quick, &complex_jobs(&[16]), &quick(), &AtomicBool::new(false), &mut |_| {});
+    assert!(on.settings.pin_and_raise);
+    #[cfg(any(windows, target_os = "linux"))]
+    assert!(on.settings.pinned_cpu.is_some());
+    let off = Options { pin_and_raise: false, ..quick() };
+    let p = run(Preset::Quick, &complex_jobs(&[16]), &off, &AtomicBool::new(false), &mut |_| {});
+    assert!(!p.settings.pin_and_raise && p.settings.pinned_cpu.is_none() && !p.settings.priority_raised);
+    // a file made before the keys existed
+    let mut v: serde_json::Value = serde_json::from_str(&on.to_json()).unwrap();
+    for k in ["pin_and_raise", "pinned_cpu", "priority_raised"] {
+        v["settings"].as_object_mut().unwrap().remove(k);
+    }
+    let old = Profile::from_json(&v.to_string()).unwrap();
+    assert!(!old.settings.pin_and_raise && old.settings.pinned_cpu.is_none());
 }

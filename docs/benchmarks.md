@@ -1676,3 +1676,20 @@ B51: SSE2 stages for the mixed radix
 
 *   **Not claimed:** a CPU without AVX2 (the Sse2 plans here run on a CPU with AVX2); NEON; the inverse direction (checked for the bits, not timed); the C++ library, RustFFT and FFTW were not re-run.
 
+
+
+B52: noise of the benchmark app with and without pinning the measuring thread
+-----------------------------------------------------------------------------
+*   **Machine:** Intel Core Ultra 7 268V (8 cores, no SMT, AVX2, no AVX-512), Windows 11 Enterprise, AC power, power plan *Ultimate Performance*, with VS Code, Firefox and OneDrive running (the background load was not controlled, so the numbers vary from run to run).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** `otfft-bench run --preset standard [--no-pin] --out FILE` (348 rows, 0 wrong results each run). A row is noisy when the samples without the smallest and the largest differ by more than 10% of the median (D76).
+*   **Rows flagged noisy, of 348:**
+
+    | run | pinned and raised (default) | `--no-pin` |
+    |----:|----------------------------:|-----------:|
+    | 1 | 33 | 44 |
+    | 2 | 4 | 85 |
+    | an earlier unpinned run (the rule applied afterwards to its samples) | | 107 |
+
+*   **Before the change, by hand** (`start /high /affinity 1` around a scratch program, the first rule: all 7 samples within 10%): 181 of 348 unpinned, 50 and 63 pinned and at high priority; in a scratch program with 20 ms samples and 7 repeats of `ComplexFft::new` at N = 4096 and 65536, the spread was 30% to 97% unpinned and 3% to 5% pinned and at high priority; pinning alone about 5%, priority alone 7% to 9%.
+*   **Not claimed:** other machines, other operating systems (the Linux and macOS paths were not run), whether the pinned core is a performance or an efficiency core (not recorded), the cause of the remaining noisy rows.
