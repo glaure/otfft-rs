@@ -491,7 +491,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.is_running(), |ui| {
                 egui::ComboBox::from_label("Preset").selected_text(self.preset.description()).show_ui(ui, |ui| {
-                    for p in [Preset::Quick, Preset::Standard] {
+                    for p in [Preset::Quick, Preset::Standard, Preset::Profile] {
                         ui.selectable_value(&mut self.preset, p, p.description());
                     }
                 });
@@ -664,7 +664,15 @@ impl Default for View {
 }
 
 fn find<'a>(p: &'a Profile, kind: &str, lib: &str, class: Option<&str>, n: usize) -> Option<&'a Measurement> {
-    p.measurements.iter().find(|m| m.kind == kind && m.library == lib && m.length == n && m.class.as_deref() == class)
+    p.measurements.iter().find(|m| {
+        m.kind == kind && m.library == lib && m.length == n && m.class.as_deref() == class && main_row(p, m)
+    })
+}
+
+/// The rows of the main table and chart: one thread, and for otfft-rs the instruction set that `Isa::detect()` gave.
+/// A Profile run has more rows (other instruction sets, thread counts); `isa_table` and `thread_table` show those.
+fn main_row(p: &Profile, m: &Measurement) -> bool {
+    m.threads == 1 && (m.library != "otfft-rs" || m.isa.as_deref() == Some(p.machine.detected_isa.as_str()))
 }
 
 /// Median time of a library (and class) at a length, in ns; `None` if not measured or wrong.
@@ -676,7 +684,7 @@ fn median(p: &Profile, kind: &str, lib: &str, class: Option<&str>, n: usize) -> 
 fn fastest_class<'a>(p: &'a Profile, kind: &str, n: usize) -> Option<(&'a str, f64)> {
     p.measurements
         .iter()
-        .filter(|m| m.kind == kind && m.library == "otfft-rs" && m.length == n && m.correct)
+        .filter(|m| m.kind == kind && m.library == "otfft-rs" && m.length == n && m.correct && main_row(p, m))
         .filter_map(|m| Some((m.class.as_deref()?, m.median_ns?)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
@@ -783,6 +791,90 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
                             ui.label("-");
                         }
                     }
+                }
+                ui.end_row();
+            }
+        });
+        isa_table(ui, p, &kind, &lengths);
+        thread_table(ui, p, &kind);
+    });
+}
+
+/// The fastest class per instruction set at the powers of two, for a profile that has more than one set.
+fn isa_table(ui: &mut egui::Ui, p: &Profile, kind: &str, lengths: &[usize]) {
+    let mut isas: Vec<&str> = Vec::new();
+    for m in p.measurements.iter().filter(|m| m.kind == kind && m.library == "otfft-rs" && m.class.is_some()) {
+        if let Some(i) = m.isa.as_deref()
+            && !isas.contains(&i) {
+                isas.push(i);
+            }
+    }
+    if isas.len() < 2 {
+        return;
+    }
+    egui::CollapsingHeader::new("Fastest class on each instruction set (ns)").show(ui, |ui| {
+        egui::Grid::new("isa_table").striped(true).show(ui, |ui| {
+            ui.strong("N");
+            for i in &isas {
+                ui.strong(*i);
+            }
+            ui.end_row();
+            for &n in lengths.iter().filter(|n| n.is_power_of_two()) {
+                ui.label(n.to_string());
+                for i in &isas {
+                    let best = p
+                        .measurements
+                        .iter()
+                        .filter(|m| m.kind == kind && m.library == "otfft-rs" && m.length == n && m.correct && m.threads == 1)
+                        .filter(|m| m.isa.as_deref() == Some(*i))
+                        .filter_map(|m| Some((m.class.as_deref()?, m.median_ns?)))
+                        .min_by(|a, b| a.1.total_cmp(&b.1));
+                    match best {
+                        Some((c, t)) => ui.label(format!("{t:.0} ({c})")),
+                        None => ui.label("-"),
+                    };
+                }
+                ui.end_row();
+            }
+        });
+    });
+}
+
+/// Complex transforms on several threads, where the profile has them: time and the speed-up over one thread.
+fn thread_table(ui: &mut egui::Ui, p: &Profile, kind: &str) {
+    let mut counts: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind && m.threads > 1).map(|m| m.threads).collect();
+    counts.sort_unstable();
+    counts.dedup();
+    if counts.is_empty() {
+        return;
+    }
+    let mut lengths: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind && m.threads > 1).map(|m| m.length).collect();
+    lengths.sort_unstable();
+    lengths.dedup();
+    egui::CollapsingHeader::new("Threads (ns, and the speed-up over one thread)").show(ui, |ui| {
+        egui::Grid::new("thread_table").striped(true).show(ui, |ui| {
+            ui.strong("N");
+            ui.strong("1");
+            for t in &counts {
+                ui.strong(t.to_string());
+            }
+            ui.end_row();
+            for &n in &lengths {
+                ui.label(n.to_string());
+                let one = median(p, kind, "otfft-rs", None, n);
+                match one {
+                    Some(t) => ui.label(format!("{t:.0}")),
+                    None => ui.label("-"),
+                };
+                for &t in &counts {
+                    let m = p.measurements.iter().find(|m| {
+                        m.kind == kind && m.library == "otfft-rs" && m.length == n && m.threads == t && m.correct
+                    });
+                    match (m.and_then(|m| m.median_ns), one) {
+                        (Some(x), Some(o)) => ui.label(format!("{x:.0} (x{:.2})", o / x)),
+                        (Some(x), None) => ui.label(format!("{x:.0}")),
+                        _ => ui.label("-"),
+                    };
                 }
                 ui.end_row();
             }
@@ -942,6 +1034,24 @@ mod tests {
         assert!(app.fftw_get.status.contains("not stored") && app.fftw_get.open);
         app.load_fftw_file(std::path::Path::new("no-such-fftw.dll"));
         assert!(app.fftw.is_none() && app.fftw_message.contains("cannot load FFTW"), "{}", app.fftw_message);
+        frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn the_results_of_a_profile_run_draw_with_the_instruction_set_and_thread_tables() {
+        use otfft_bench_core::run::{Scope, run_scoped, thread_rows};
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        let scope = Scope { classes: true, all_isas: true, threads: Vec::new() };
+        let options = Options { sample_seconds: 0.0005, pin_and_raise: false, cpp: None, fftw: None };
+        let jobs = otfft_bench_core::run::complex_jobs(&[256, 1024]);
+        let mut p = run_scoped(Preset::Profile, &scope, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
+        p.measurements.extend(thread_rows(1 << 19, &[2], 0.0005));
+        let main_rows = p.measurements.iter().filter(|m| find(&p, "complex", "otfft-rs", None, 256).is_some_and(|f| std::ptr::eq(f, *m))).count();
+        assert_eq!(main_rows, 1, "the main table finds the `new` row of the detected set, not a row of another set");
+        let one = find(&p, "complex", "otfft-rs", None, 256).unwrap();
+        assert_eq!(one.isa.as_deref(), Some(p.machine.detected_isa.as_str()));
+        app.profile = Some(p);
         frame(&mut app, &ctx);
     }
 

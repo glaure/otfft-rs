@@ -58,6 +58,8 @@ pub fn complex_jobs(lengths: &[usize]) -> Vec<Job> {
 pub enum Preset {
     Quick,
     Standard,
+    /// Standard on every instruction set the CPU can run, and with several threads for the long lengths (UI-2, UI-4).
+    Profile,
 }
 
 /// Smooth lengths (factors 2, 3, 5, 7: mixed radix), as `benches/other_lengths.rs`.
@@ -72,12 +74,14 @@ impl Preset {
         match self {
             Preset::Quick => "quick",
             Preset::Standard => "standard",
+            Preset::Profile => "profile",
         }
     }
     pub fn from_name(s: &str) -> Option<Preset> {
         match s {
             "quick" => Some(Preset::Quick),
             "standard" => Some(Preset::Standard),
+            "profile" => Some(Preset::Profile),
             _ => None,
         }
     }
@@ -85,17 +89,27 @@ impl Preset {
         match self {
             Preset::Quick => "Quick: complex, powers of two 2^4 to 2^20 in steps of two",
             Preset::Standard => "Standard: complex and real, 2^4 to 2^22, smooth lengths and primes, every class",
+            Preset::Profile => "Profile: Standard on every instruction set of this CPU, and threads; for the file you send us",
         }
     }
     /// Whether every class of the detected instruction set is timed too (UI-4).
     pub fn classes(self) -> bool {
-        self == Preset::Standard
+        self != Preset::Quick
+    }
+    /// What the preset covers beyond the lengths: the classes, the instruction sets, the thread counts.
+    /// `logical_cpus` is the number of logical CPUs of the machine.
+    pub fn scope(self, logical_cpus: usize) -> Scope {
+        Scope {
+            classes: self.classes(),
+            all_isas: self == Preset::Profile,
+            threads: if self == Preset::Profile { thread_counts(logical_cpus) } else { Vec::new() },
+        }
     }
     /// The jobs of the preset (UI-2).
     pub fn jobs(self) -> Vec<Job> {
         match self {
             Preset::Quick => complex_jobs(&(4..=20).step_by(2).map(|k| 1usize << k).collect::<Vec<_>>()),
-            Preset::Standard => {
+            Preset::Standard | Preset::Profile => {
                 let pow2: Vec<usize> = (4..=22).map(|k| 1usize << k).collect();
                 let mut jobs = complex_jobs(&pow2);
                 jobs.extend(complex_jobs(&SMOOTH));
@@ -106,6 +120,38 @@ impl Preset {
             }
         }
     }
+}
+
+/// What a run covers besides the lengths (UI-4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    /// Every class on the instruction set(s), at powers of two.
+    pub classes: bool,
+    /// Every instruction set that `Isa::is_available` allows, not only `Isa::detect()`.
+    pub all_isas: bool,
+    /// Thread counts (2 or more) for complex plans of `ComplexFft::THREADS_MIN_LEN` and longer; empty for none.
+    pub threads: Vec<usize>,
+}
+
+impl Scope {
+    /// The instruction sets to time: the detected one first, then (with `all_isas`) the others.
+    fn isas(&self) -> Vec<Isa> {
+        let detected = Isa::detect();
+        let mut v = vec![detected];
+        if self.all_isas {
+            v.extend(Isa::ALL.iter().copied().filter(|&i| i != detected && i.is_available()));
+        }
+        v
+    }
+}
+
+/// 2, 4, 8 ... below `cpus`, and `cpus` itself; none on a machine with one CPU.
+pub fn thread_counts(cpus: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = std::iter::successors(Some(2usize), |t| t.checked_mul(2)).take_while(|&t| t < cpus).collect();
+    if cpus >= 2 {
+        v.push(cpus);
+    }
+    v
 }
 
 /// What the run is doing, for a progress display (UI-1).
@@ -147,7 +193,52 @@ fn class_plans(n: usize, isa: Isa) -> Vec<(Kernel, ComplexFft)> {
     Kernel::ALL.iter().filter_map(|&k| ComplexFft::with_kernel_isa(n, k, isa).ok().map(|f| (k, f))).collect()
 }
 
-fn complex_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+/// Times one plan of otfft-rs, after checking it against `want` (UI-3).
+fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: &[Complex64], sample_seconds: f64) -> Measurement {
+    let n = src.len();
+    let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
+    let mut x = src.to_vec();
+    let mut w = vec![Complex::default(); fft.scratch_len()];
+    fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths");
+    let err = measure::rel_error(x.iter().map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
+    let samples = measure::is_correct(err).then(|| {
+        measure::measure_with(
+            |refill| {
+                if refill {
+                    x.copy_from_slice(src)
+                } else {
+                    fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths")
+                }
+            },
+            sample_seconds,
+        )
+    });
+    let mut m = measurement(Kind::Complex, "otfft-rs", n, isa, class, samples);
+    m.threads = fft.threads();
+    m
+}
+
+/// `ComplexFft::new(n).with_threads(t)` for each of `threads` at the power of two `n` from
+/// `ComplexFft::THREADS_MIN_LEN` (UI-4). The threads run on their own CPUs, so the caller must not have pinned
+/// itself; a count for which the library makes no two-phase plan gives no row.
+pub fn thread_rows(n: usize, threads: &[usize], sample_seconds: f64) -> Vec<Measurement> {
+    if !n.is_power_of_two() || n < ComplexFft::THREADS_MIN_LEN {
+        return Vec::new();
+    }
+    let r = measure::random(2 * n);
+    let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
+    let mut want: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
+    FftPlanner::<f64>::new().plan_fft_forward(n).process(&mut want);
+    threads
+        .iter()
+        .filter_map(|&t| {
+            let fft = ComplexFft::new(n).ok()?.with_threads(t);
+            (fft.threads() == t).then(|| time_complex(&fft, None, &src, &want, sample_seconds))
+        })
+        .collect()
+}
+
+fn complex_job(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
     let src64: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
@@ -155,32 +246,19 @@ fn complex_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec
     let mut want = src64.clone();
     plan.process(&mut want);
 
-    let time_ours = |fft: &ComplexFft, class: Option<String>| {
-        let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
-        let mut x = src.clone();
-        let mut w = vec![Complex::default(); fft.scratch_len()];
-        fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths");
-        let err = measure::rel_error(x.iter().map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
-        let samples = measure::is_correct(err).then(|| {
-            measure::measure_with(
-                |refill| {
-                    if refill {
-                        x.copy_from_slice(&src)
-                    } else {
-                        fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths")
-                    }
-                },
-                sample_seconds,
-            )
-        });
-        measurement(Kind::Complex, "otfft-rs", n, isa, class, samples)
-    };
+    let time_ours = |fft: &ComplexFft, class: Option<String>| time_complex(fft, class, &src, &want, sample_seconds);
 
     let mut out = Vec::new();
     out.push(time_ours(&ComplexFft::new(n).expect("length 1 or more"), None));
-    if classes {
-        for (k, fft) in class_plans(n, Isa::detect()) {
-            out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+    for isa in scope.isas() {
+        if isa != Isa::detect()
+            && let Ok(fft) = ComplexFft::with_isa(n, isa) {
+                out.push(time_ours(&fft, None));
+            }
+        if scope.classes {
+            for (k, fft) in class_plans(n, isa) {
+                out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+            }
         }
     }
     let mut sc = vec![Complex64::new(0.0, 0.0); plan.get_inplace_scratch_len()];
@@ -281,7 +359,7 @@ fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], sample_seconds: 
     Some(measurement(Kind::Real, CPP, n, Some(plan.isa().to_string()), None, samples))
 }
 
-fn real_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+fn real_job(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let x = measure::random(n);
     let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
     let mut sc = rplan.make_scratch_vec();
@@ -303,10 +381,12 @@ fn real_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Me
 
     let mut out = Vec::new();
     out.push(time_ours(&RealFft::new(n).expect("even length"), None));
-    if classes && n.is_power_of_two() {
-        for &k in Kernel::ALL {
-            if let Ok(fft) = RealFft::with_kernel_isa(n, k, Isa::detect()) {
-                out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+    if scope.classes && n.is_power_of_two() {
+        for isa in scope.isas() {
+            for &k in Kernel::ALL {
+                if let Ok(fft) = RealFft::with_kernel_isa(n, k, isa) {
+                    out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+                }
             }
         }
     }
@@ -332,9 +412,14 @@ fn real_job(n: usize, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Me
 
 /// Times one job.
 pub fn measure_job(job: Job, classes: bool, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+    measure_scoped(job, &Scope { classes, ..Scope::default() }, sample_seconds, libs)
+}
+
+/// Times one job with a scope (instruction sets, classes). The thread rows are made by [`thread_rows`].
+pub fn measure_scoped(job: Job, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     match job.kind {
-        Kind::Complex => complex_job(job.length, classes, sample_seconds, libs),
-        Kind::Real => real_job(job.length, classes, sample_seconds, libs),
+        Kind::Complex => complex_job(job.length, scope, sample_seconds, libs),
+        Kind::Real => real_job(job.length, scope, sample_seconds, libs),
     }
 }
 
@@ -367,8 +452,22 @@ pub fn run(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Profile {
+    let scope = preset.scope(MachineInfo::detect().logical_cpus);
+    run_scoped(preset, &scope, jobs, options, cancel, progress)
+}
+
+/// [`run`] with a scope other than the preset's (the preset only names the run in the profile).
+pub fn run_scoped(
+    preset: Preset,
+    scope: &Scope,
+    jobs: &[Job],
+    options: &Options,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Profile {
     let sample_seconds = options.sample_seconds;
-    let (guard, conditions) = if options.pin_and_raise {
+    let machine = MachineInfo::detect();
+    let (mut guard, conditions) = if options.pin_and_raise {
         let (g, c) = sched::pin_and_raise();
         (Some(g), c)
     } else {
@@ -381,7 +480,16 @@ pub fn run(
             break;
         }
         progress(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length });
-        measurements.extend(measure_job(job, preset.classes(), sample_seconds, &libs));
+        measurements.extend(measure_scoped(job, scope, sample_seconds, &libs));
+        if job.kind == Kind::Complex && !scope.threads.is_empty() && job.length >= ComplexFft::THREADS_MIN_LEN {
+            // the threads of a plan must be free to use other CPUs: let go of the pin for these rows (D82)
+            if guard.take().is_some() {
+                measurements.extend(thread_rows(job.length, &scope.threads, sample_seconds));
+                guard = Some(sched::pin_and_raise().0);
+            } else {
+                measurements.extend(thread_rows(job.length, &scope.threads, sample_seconds));
+            }
+        }
     }
     drop(guard);
     let mut kinds: Vec<String> = Vec::new();
@@ -409,7 +517,7 @@ pub fn run(
         libraries.push(Library { name: FFTW.to_string(), version: fftw.version().to_string() });
     }
     Profile::new(
-        MachineInfo::detect(),
+        machine,
         Settings {
             preset: preset.name().to_string(),
             kinds,
