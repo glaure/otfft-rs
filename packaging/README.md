@@ -12,6 +12,11 @@ pre-release with the files and `SHA256SUMS`.
 | Linux x86-64, AArch64 | `otfft-bench-<v>-linux-<arch>.AppImage`, `.tar.gz` | `linux/make-appimage.sh` |
 | macOS | `otfft-bench-<v>-macos-universal.dmg` | `macos/make-dmg.sh` |
 
+On Windows two programs are installed (D78): `otfft-bench.exe` is the window program (no console window) and
+`otfft-bench-cli.exe` is the same command line as a console program, for scripts and CI: a shell does not wait for a
+window program, so use the `-cli` one when the exit code or the end of the run matters. `otfft-bench.exe` with
+arguments still works and prints into the console it was started from.
+
 Each carries `LICENSE` and `THIRD-PARTY-LICENSES.txt` (made by `cargo about` from `about.toml` and `about.hbs`).
 
 By hand
@@ -41,6 +46,5 @@ Not done
 --------
 
 *   An icon for Windows and macOS (the Linux AppImage uses `icon.svg`).
-*   On Windows the program is a console program, so a console window shows behind the window when it is started from the Start menu.
 *   Signing and notarisation (D69); a `.deb`.
 *   The profile address: set the repository variable `PROFILE_ADDRESS` (Settings, Secrets and variables, Variables) before a release.

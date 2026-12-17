@@ -1,4 +1,6 @@
 ; Inno Setup script (UI-14): per-user install without administrator rights, a Start menu entry, an uninstaller.
+; otfft-bench.exe is the window program (no console window); otfft-bench-cli.exe is the same command line as a
+; console program, for scripts (D78).
 ; Built by packaging/windows/make-installer.ps1, which passes /DAppVersion, /DSourceDir and /DOutputName.
 #ifndef AppVersion
   #error "pass /DAppVersion=x.y.z"
@@ -32,6 +34,7 @@ UninstallDisplayIcon={app}\otfft-bench.exe
 
 [Files]
 Source: "{#SourceDir}\otfft-bench.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\otfft-bench-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 

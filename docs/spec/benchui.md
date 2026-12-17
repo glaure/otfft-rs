@@ -136,7 +136,7 @@ Rules
     --preset quick --out FILE`, for CI, for machines without a display and for support. It prints
     progress to stderr and exits non-zero when the run fails or a result is wrong. The window needs
     no special rights; on Linux it works under X11 and Wayland.
-    **Built:** `otfft-bench info` and `otfft-bench run [--preset quick] [--out FILE]` (progress on stderr, exit code 1 on a wrong result, 2 on a bad argument). `fetch-cpp`, `fetch-fftw` and `profile-to-tuning` do not exist.
+    **Built:** On Windows (D78) the release `otfft-bench.exe` has no console window; with arguments it attaches to the console it was started from (not when its output is redirected), and `otfft-bench-cli.exe` is the same command line as a console program, which a shell waits for (`the_test_process_has_its_handles_or_attaching_is_harmless` in `bench-app/src/console.rs`; the packages check both in CI: UI-15). Checked by hand on one Windows machine: the subsystems (window, console), the window program with arguments and no console, with redirected output, and its output appearing in a `cmd` window. `otfft-bench info` and `otfft-bench run [--preset quick] [--out FILE]` (progress on stderr, exit code 1 on a wrong result, 2 on a bad argument). `fetch-cpp`, `fetch-fftw` and `profile-to-tuning` do not exist.
 *   **UI-17** `[built]` Version 1 ships **unsigned** (D69): no Windows code signing, no Apple Developer ID,
     no notarisation. The release notes and the download page say so and show, per system, how to start it:
     Windows SmartScreen (*More info*, *Run anyway*), macOS Gatekeeper (right-click *Open*, or
@@ -221,6 +221,7 @@ Decided
 *   D75: a profile row with `class: None` is what `new` gives; `class: Some` is one explicit class (UI-4).
 *   D76: the measuring thread pins itself and raises its priority by default; the noisy rule drops the smallest and the largest sample (UI-5).
 *   D77: installers: Inno Setup, AppImage plus tar.gz, universal dmg, one workflow, `cargo about` for the licence texts (UI-14).
+*   D78: on Windows a release `otfft-bench.exe` is a window program with no console; `otfft-bench-cli.exe` is the console program (UI-16).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions
