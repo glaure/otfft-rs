@@ -76,7 +76,7 @@ fn a_run_has_thread_rows_only_at_long_powers_of_two_and_keeps_the_pin_setting() 
     let options = Options { sample_seconds: 0.0005, pin_and_raise: true, cpp: None, fftw: None };
     // the jobs are chosen here, as the app would with a custom list: one short, one long
     let jobs = complex_jobs(&[1024, 1 << 19]);
-    let scope = Scope { classes: false, all_isas: false, threads: vec![2] };
+    let scope = Scope { threads: vec![2], ..Scope::default() };
     let p = run_scoped(Preset::Profile, &scope, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
     let threaded: Vec<_> = p.measurements.iter().filter(|m| m.threads > 1).collect();
     assert_eq!(threaded.len(), 1);
