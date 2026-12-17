@@ -1,0 +1,165 @@
+name: Release
+
+# Installers (docs/spec/benchui.md, UI-14 to UI-17, D77). A version tag (v0.0.1) builds them and makes a
+# pre-release with the files and SHA256SUMS. A pull request that touches the packaging or the app builds
+# and smoke-tests them without releasing anything.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+      - "bench-app/**"
+      - "bench-core/**"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # the address that receives profiles (UI-12): the repository variable PROFILE_ADDRESS; empty means none
+  OTFFT_BENCH_PROFILE_ADDRESS: ${{ vars.PROFILE_ADDRESS }}
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x86_64, os: windows-latest }
+          - { name: linux-x86_64, os: ubuntu-latest, arch: x86_64 }
+          # hosted ARM runner: it worked while the repository was public (D77); drop this line if that changes
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, arch: aarch64 }
+          - { name: macos-universal, os: macos-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.os == 'macos-latest' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Version
+        id: version
+        run: |
+          tag=""
+          if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then tag="${{ github.ref_name }}"; fi
+          echo "version=$(bash packaging/version.sh "$tag")" >> "$GITHUB_OUTPUT"
+
+      - name: Tests (tags only; CI runs them on every pull request)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          cargo test --locked --workspace
+          cargo clippy --all-targets --locked --workspace
+
+      - name: Licences of the dependencies
+        run: cargo about generate packaging/about.hbs --config packaging/about.toml --manifest-path bench-app/Cargo.toml --locked -o THIRD-PARTY-LICENSES.txt
+
+      - name: Build
+        run: |
+          if [ "${{ matrix.os }}" = "macos-latest" ]; then
+            cargo build --release --locked -p otfft-bench-app --target x86_64-apple-darwin
+            cargo build --release --locked -p otfft-bench-app --target aarch64-apple-darwin
+          else
+            cargo build --release --locked -p otfft-bench-app
+          fi
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: packaging/windows/make-installer.ps1 -Version "${{ steps.version.outputs.version }}"
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/make-appimage.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}"
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/make-dmg.sh "${{ steps.version.outputs.version }}"
+
+      # UI-15: the installed app starts and makes a profile on a runner that has the installer only
+      - name: Smoke test, installed (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter '*-setup.exe').FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'otfft-bench-installed'
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait
+          if (-not (Test-Path "$dir\otfft-bench.exe")) { throw 'the installer did not install the app' }
+          & "$dir\otfft-bench.exe" run --preset quick --out profile.json
+          if ($LASTEXITCODE -ne 0) { throw "the installed app failed: $LASTEXITCODE" }
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep -Seconds 2
+          if (Test-Path "$dir\otfft-bench.exe") { throw 'the uninstaller left the app behind' }
+      - name: Smoke test, installed (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # no FUSE on the runner: the runtime unpacks the image itself when this variable is set
+          img=$(ls dist/*.AppImage | grep -v appimagetool)
+          rm -rf dist/squashfs-root
+          if ! APPIMAGE_EXTRACT_AND_RUN=1 "$img" run --preset quick --out profile.json; then
+            echo "::group::diagnostics"
+            file "$img" || true
+            "$img" --appimage-offset || true
+            ls -la dist/AppDir dist/AppDir/usr/bin || true
+            command -v unsquashfs && unsquashfs -o "$("$img" --appimage-offset)" -l "$img" | head -30 || true
+            echo "::endgroup::"
+            exit 1
+          fi
+      - name: Smoke test, installed (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach dist/*.dmg -mountpoint /Volumes/otfft-bench-test
+          /Volumes/otfft-bench-test/otfft-bench.app/Contents/MacOS/otfft-bench run --preset quick --out profile.json
+          hdiutil detach /Volumes/otfft-bench-test
+      - name: The profile is a profile
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" - <<'PY'
+          import json
+          p = json.load(open("profile.json"))
+          assert p["format"] == "otfft-profile" and p["version"] == 1
+          m = p["measurements"]
+          assert m and all(x["correct"] for x in m), "empty or wrong results"
+          print(p["machine"]["cpu_brand"], "-", len(m), "measurements")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.tar.gz
+            dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Sums and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --prerelease \
+            --title "otfft-bench ${{ github.ref_name }}" \
+            --notes "Unsigned builds (D69): see packaging/README.md for how to start them. SHA-256 sums in SHA256SUMS." *

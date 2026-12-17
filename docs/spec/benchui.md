@@ -119,7 +119,7 @@ Rules
 
 ### Packaging
 
-*   **UI-14** `[planned]` The release workflow (GitHub Actions, on a version tag, after `cargo test`
+*   **UI-14** `[built]` The release workflow (GitHub Actions, on a version tag, after `cargo test`
     and `cargo clippy --all-targets` pass on the three systems, BLD-6) builds, in release mode:
     *   Windows x86-64 only (ARM64 is not in version 1, D70): an installer (`.msi` or `.exe`),
         per-user install without administrator rights, a Start menu entry, an uninstaller.
@@ -127,20 +127,23 @@ Rules
     *   macOS: one `.dmg` with a universal app (x86-64 and AArch64).
     Each artifact carries the license texts of `LICENSE` and of every dependency of the app, and is
     named `otfft-bench-<version>-<os>-<arch>`. The release also publishes SHA-256 sums.
-*   **UI-15** `[planned]` The installed app runs on a clean machine: no Rust, no compiler, no FFTW,
+    **Built:** `.github/workflows/release.yml` and `packaging/` (D77): Windows x86-64 as an Inno Setup `.exe` (per user, Start menu entry, uninstaller) and a portable `.zip`; Linux x86-64 and AArch64 as `.AppImage` and `.tar.gz`; macOS as one `.dmg` with a universal app; `THIRD-PARTY-LICENSES.txt` from `cargo about`; `SHA256SUMS` and a pre-release on a version tag whose name matches the app version, after the tests and clippy. Names are `otfft-bench-<version>-<os>-<arch>`. Run on 2026-12-17 by the pull request that adds it (#74, GitHub-hosted runners): all four jobs built their packages and passed the smoke tests of UI-15, after two fix-ups (the scripts lacked the executable bit; the AppImage runtime rejects the app's options, so the test runs it with `APPIMAGE_EXTRACT_AND_RUN=1`). The Windows installer was also uninstalled and the files were gone. Not run by hand on a clean machine; nothing was tried on Intel macOS, and the GUI was not started in CI (the smoke test is the command line). Missing: a `.deb`, icons for Windows and macOS, a `.msi`.
+*   **UI-15** `[built]` The installed app runs on a clean machine: no Rust, no compiler, no FFTW,
     no C++ runtime beyond what the operating system has. Checked in CI by starting the installed app
     headless (UI-16) on a clean runner of each system and reading back a profile.
+    **Built:** The workflow installs (Windows: the silent installer, then the uninstaller) or opens (Linux: the AppImage unpacked, macOS: the mounted `.dmg`) each package on its runner and runs `otfft-bench run --preset quick`, then checks that the profile is a version 1 profile with only correct results. A runner has Rust installed, so "a clean machine" is not met strictly; no FFTW or C++ library is installed or needed at present. Run in CI (see UI-14).
 *   **UI-16** `[built]` The same binary has a command line without a window: `otfft-bench run
     --preset quick --out FILE`, for CI, for machines without a display and for support. It prints
     progress to stderr and exits non-zero when the run fails or a result is wrong. The window needs
     no special rights; on Linux it works under X11 and Wayland.
     **Built:** `otfft-bench info` and `otfft-bench run [--preset quick] [--out FILE]` (progress on stderr, exit code 1 on a wrong result, 2 on a bad argument). `fetch-cpp`, `fetch-fftw` and `profile-to-tuning` do not exist.
-*   **UI-17** `[planned]` Version 1 ships **unsigned** (D69): no Windows code signing, no Apple Developer ID,
+*   **UI-17** `[built]` Version 1 ships **unsigned** (D69): no Windows code signing, no Apple Developer ID,
     no notarisation. The release notes and the download page say so and show, per system, how to start it:
     Windows SmartScreen (*More info*, *Run anyway*), macOS Gatekeeper (right-click *Open*, or
     `xattr -d com.apple.quarantine`), Linux `chmod +x` for the AppImage. Trust comes from the SHA-256
     sums of UI-14 and from the source being buildable. Signing is added when certificates exist; no rule
     here changes then except this one.
+    **Built:** `packaging/README.md` says how to start an unsigned build on each system; the release notes point to it. No signing step exists.
 
 ### C++ OTFFT artefacts
 
@@ -217,6 +220,7 @@ Decided
 *   D74: the window is `egui` 0.38 with `egui_plot` 0.39, drawn by `App::show`, which tests call without a window system (UI-1, UI-19).
 *   D75: a profile row with `class: None` is what `new` gives; `class: Some` is one explicit class (UI-4).
 *   D76: the measuring thread pins itself and raises its priority by default; the noisy rule drops the smallest and the largest sample (UI-5).
+*   D77: installers: Inno Setup, AppImage plus tar.gz, universal dmg, one workflow, `cargo about` for the licence texts (UI-14).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions
