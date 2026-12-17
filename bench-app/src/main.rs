@@ -1,9 +1,13 @@
-//! `otfft-bench`: the command line of the benchmark app (UI-16). The window comes next.
+//! `otfft-bench`: the benchmark app. Without arguments it opens the window (UI-1); with them it is the
+//! command line (UI-16).
 //!
 //! ```text
+//! otfft-bench
 //! otfft-bench info
 //! otfft-bench run [--preset quick] [--out FILE]
 //! ```
+
+mod app;
 
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::measure::SAMPLE_SECONDS;
@@ -17,6 +21,16 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("info") => println!("{}", serde_json_pretty(&MachineInfo::detect())),
         Some("run") => std::process::exit(run_command(&args[1..])),
+        None => {
+            let options = eframe::NativeOptions {
+                viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 620.0]).with_title("otfft-bench"),
+                ..Default::default()
+            };
+            if let Err(e) = eframe::run_native("otfft-bench", options, Box::new(|_| Ok(Box::new(app::App::new())))) {
+                eprintln!("cannot open the window: {e}");
+                std::process::exit(1);
+            }
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);

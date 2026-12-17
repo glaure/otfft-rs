@@ -7,9 +7,9 @@ that the user can send to us. The profiles are how we learn what `otfft-rs` does
 (README steps 4 and 8: the best class and instruction set differ between CPUs, D12). Installers are
 built for Windows, Linux and macOS.
 
-First step built (D73): the workspace, the measuring code, the machine summary, the profile file and a
-command line for the *Quick* preset. The window, the other presets, FFTW, the C++ library and the installers are
-not built: those rules stay `[planned]`. The measuring method is that of
+First steps built (D73, D74): the workspace, the measuring code, the machine summary, the profile file, a
+command line and a window for the *Quick* preset. The other presets, FFTW, the C++ library and the installers
+are not built: those rules stay `[planned]`. The measuring method is that of
 `benches/four_way.rs` (B-series in `docs/benchmarks.md`), which is itself that of the C++ benchmark
 of the fork, so the numbers of the app and of `cargo bench` can be put next to each other.
 
@@ -18,43 +18,48 @@ Rules
 
 ### Running
 
-*   **UI-1** `[planned]` The app has a window with: the machine summary (UI-9), the choice of what to
+*   **UI-1** `[built]` The app has a window with: the machine summary (UI-9), the choice of what to
     run (UI-2, UI-3), a start and a cancel button, progress (the length and library being measured, a
     bar, the time left as an estimate), and the results (UI-6). The window stays responsive while
     the measurement runs on its own thread (UI-5); cancel stops within one sample (about 2 ms plus
     one transform) and keeps the results so far.
-*   **UI-2** `[built]` for *Quick* only (`a_cancelled_run_keeps_what_it_has` runs short lengths; the full Quick run is not a test) Three presets and a custom form. *Quick* (under 1 minute): complex forward,
+    **Built:** The window is `otfft-bench` without arguments (`bench-app/src/app.rs`, `egui`, D74): machine summary, the preset (Quick only), *Start* and *Cancel*, a progress bar, the results as a chart (`egui_plot`, one line per library) and a table. Gaps: cancel stops between two lengths, not within one sample; the results appear when the run ends, not length by length; no time-left estimate. Frames are drawn without a window system in `the_window_draws_when_idle`, `a_run_reaches_results_and_the_review_then_a_saved_file` and `cancel_keeps_the_results_so_far`; the window was opened and looked at once, on Windows only.
+*   **UI-2** `[built]` Three presets and a custom form. *Quick* (under 1 minute): complex forward,
     powers of two 2^4 to 2^20 in steps of two, `ComplexFft::new` only. *Standard* (a few minutes):
     complex and real, power-of-two lengths 2^4 to 2^22, a set of smooth lengths and a few primes, all
     classes of the instruction set chosen by `Isa::detect()` (UI-4). *Profile* (up to about 15
     minutes): Standard plus every instruction set the CPU can run, every class and one to all
     threads (UI-4); this is what a profile file for us should come from. Custom: kinds, lengths,
     libraries, threads, repeats.
-*   **UI-3** `[built]` for complex forward transforms against RustFFT (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`); the real transform and FFTW checks, and the **sharing** of the code with `four_way` do not exist: `bench-core/src/measure.rs` is a copy of the method for now The measuring method is that of `four_way`: one forward unnormalised
+    **Built:** *Quick* only. `a_cancelled_run_keeps_what_it_has` runs short lengths; the full Quick run is not a test.
+*   **UI-3** `[built]` The measuring method is that of `four_way`: one forward unnormalised
     transform, plan built beforehand, resident input (refilled every 64 runs where the transform is
     in place), the median of 7 samples of at least 2 ms, every result first checked against the
     reference (RustFFT, or FFTW for real input) and **dropped from the timing and marked wrong** if it
     differs by more than `1e-9 * N` in a bin (as TUN-5). The app and `four_way` share the
     measuring code (UI-18), so they cannot drift apart.
+    **Built:** For complex forward transforms against RustFFT (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`). Missing: the real transform, FFTW, and the **sharing** of the code with `four_way`: `bench-core/src/measure.rs` is a copy of the method for now.
 *   **UI-4** `[planned]` The app times what the library offers, not only what `new` chooses: for each
     length, every `Kernel` class (CFFT-12) on every `Isa` that `Isa::is_available` says the CPU
     can run (`Scalar`, `Sse2`, `Avx2`, `Avx2Fma` on x86-64, and later an AVX-512 set when `Isa` has one, with no change to the app or to the profile format; `Scalar`, `Neon` on AArch64), `ComplexFft::new`
     (what a caller gets), and `with_threads(t)` (CFFT-16) for the thread counts chosen. This is the
     data `ffttune` produces (TUN-5) and more, so a profile can be turned into a tuning table (TUN-1)
     for that CPU.
-*   **UI-5** `[built]` for the noisy flag (spread over 10%, shown on stderr by the command line); the power, governor and throttling notes and the offer to repeat do not exist Honest measurement conditions: the app runs benchmarks one at a time, in a
+*   **UI-5** `[built]` Honest measurement conditions: the app runs benchmarks one at a time, in a
     release build, with no other work in the process, and records (does not change) the things that
     spoil a number: AC or battery power, the power plan or governor where the OS says it, whether the
     process was throttled (large spread between samples), the number of logical CPUs the process may
     use. A run with a large spread (the 7 samples differ by more than 10%) is marked noisy and
     offered again at the end. The app does not change the system's power settings or priority.
+    **Built:** For the noisy flag (spread over 10%, shown by the window and on stderr). The power, governor and throttling notes and the offer to repeat do not exist.
 
 ### Comparison
 
-*   **UI-6** `[planned]` Results are a table and a chart per kind (complex, real): time per transform
+*   **UI-6** `[built]` Results are a table and a chart per kind (complex, real): time per transform
     and the ratio to `otfft-rs`, by length, one line per library. A ratio above 1 means the other
     library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
     The wrong results of UI-3 are shown as such, not as a speed.
+    **Built:** For complex forward: a chart of the times (log10 ns against log2 N) and a table with the ratio `rustfft / otfft-rs`; wrong and noisy results are marked. Missing: the CSV export and the real kind.
 *   **UI-7** `[planned]` Comparison libraries are optional, each off until it is found, each marked
     in the window as *found (version)* or *not found (why)*:
     *   **RustFFT** and `realfft`: compiled into the app. Always available.
@@ -71,25 +76,28 @@ Rules
 
 ### Profile file
 
-*   **UI-9** `[built]` (CPU brand, ISA flags with the AVX-512 subsets, `Isa::detect()`, logical CPUs, OS and architecture; **not yet** family/model/stepping, physical cores, caches, memory, emulation; no test checks the values on a given CPU, only that they are filled and consistent: `the_machine_summary_is_filled`) The machine summary: CPU vendor, brand string, family, model and stepping
+*   **UI-9** `[built]` The machine summary: CPU vendor, brand string, family, model and stepping
     (CPUID on x86-64; the model name or MIDR on AArch64), the instruction-set flags that matter to
     `otfft-rs` (SSE2, AVX, AVX2, FMA, the AVX-512 subsets F, DQ, BW, VL, CD and VNNI as flags even though the library does not use them yet (PLN-8, D71), NEON), the
     `Isa` that `Isa::detect()` returns, logical and physical core counts, cache sizes per level where
     the OS gives them, total memory, operating system and version, CPU architecture, and whether
     the process runs under emulation (Rosetta, x64 emulation on ARM; a profile from emulation is
     marked, not refused).
-*   **UI-10** `[done]` (without the libraries' versions of FFTW and C++, which do not exist yet; the git commit is that of the build) (`a_profile_round_trips_through_json`, `unknown_keys_are_ignored`, `another_version_or_format_is_refused_with_its_name` in `bench-core/tests/profile.rs`) *Save profile* writes one file, `otfft-profile-<cpu>-<date>.json`, UTF-8,
+    **Built:** CPU brand, system, architecture, logical CPUs, the instruction-set flags with the AVX-512 subsets, `Isa::detect()` and the available sets. Missing: family, model and stepping, physical cores, caches, memory, emulation. Only `the_machine_summary_is_filled` checks it (filled and consistent, not right for a given CPU).
+*   **UI-10** `[done]` *Save profile* writes one file, `otfft-profile-<cpu>-<date>.json`, UTF-8,
     with `"format": "otfft-profile"` and a `"version": 1`. It holds: the machine summary (UI-9), the
     app and `otfft-rs` versions and git commit, the compiler and target triple, the preset and every
     setting, the libraries with versions (UI-7), and every measurement: kind, length, library, `Isa`,
     class, threads, the 7 samples in ns, the median, the checked/wrong flag. A reader ignores unknown
     keys (so version 1 can grow); a file with another `version` is refused with the version
     named.
-*   **UI-11** `[built]` for the content of the file (`the_file_has_no_user_or_host_name_and_no_path`); the review window before saving does not exist, and the command line writes only where `--out` says Privacy: the profile contains no user name, host name, IP or MAC address,
+    **Built:** Without the FFTW and C++ versions, which do not exist yet; the git commit is that of the build. (`a_profile_round_trips_through_json`, `unknown_keys_are_ignored`, `another_version_or_format_is_refused_with_its_name` in `bench-core/tests/profile.rs`)
+*   **UI-11** `[built]` Privacy: the profile contains no user name, host name, IP or MAC address,
     serial number, file path or environment variable. Before it is written, the window shows exactly
     what will be in the file (the summary fields and the size) and the user chooses *Save* or
     *Cancel*; nothing is written or sent without that. The profile is never sent by the app (UI-12); the only network use is the download of UI-21.
-*   **UI-12** `[planned]` Sending is by e-mail, by hand (D68). After saving, the app offers *Send by e-mail*:
+    **Built:** The content of the file has no user or host name and no path (`the_file_has_no_user_or_host_name_and_no_path`). *Save profile...* shows what will be written (size, machine, the whole text) with *Save* and *Cancel*, and nothing is written before *Save* (`a_run_reaches_results_and_the_review_then_a_saved_file`). The command line writes only where `--out` says.
+*   **UI-12** `[built]` Sending is by e-mail, by hand (D68). After saving, the app offers *Send by e-mail*:
     it opens the user's mail program with a `mailto:` link to the project's profile address and the subject
     `otfft-rs profile: <CPU brand>, <os> <arch>, otfft-rs <version>`, and shows the folder of the file
     with a *Show file* button, because a `mailto:` link cannot attach a file; the user attaches it. The body
@@ -98,6 +106,7 @@ Rules
     token (the downloads of UI-21 and UI-23 are the only network use). The profile address is a build
     setting, not in the source of the library; it is a **Question** below. When `otfft-rs` becomes
     public an issue page can be added next to the e-mail; the profile format does not change.
+    **Built:** The file name, the subject and the `mailto:` link with a one-line body are tested (`bench-core/tests/share.rs`). The window has *Send by e-mail* (opens the mail program through `rundll32`, `open` or `xdg-open`; not tested), *Show file*, *Copy subject* and *Copy address*. The address is `OTFFT_BENCH_PROFILE_ADDRESS` at build time; without it the window says so and offers only *Copy subject*.
 *   **UI-13** `[planned]` From a profile the maintainers can rebuild a tuning table: `otfft-bench
     profile-to-tuning FILE --out TABLE` (command line, same binary) writes the fastest class per
     `Isa` and length in the format of TUN-1, with the CPU in the comments. It refuses a profile with
@@ -116,10 +125,11 @@ Rules
 *   **UI-15** `[planned]` The installed app runs on a clean machine: no Rust, no compiler, no FFTW,
     no C++ runtime beyond what the operating system has. Checked in CI by starting the installed app
     headless (UI-16) on a clean runner of each system and reading back a profile.
-*   **UI-16** `[built]` for `otfft-bench info` and `otfft-bench run [--preset quick] [--out FILE]` (progress on stderr, exit code 1 on a wrong result, 2 on a bad argument); `fetch-cpp`, `fetch-fftw` and `profile-to-tuning` do not exist The same binary has a command line without a window: `otfft-bench run
+*   **UI-16** `[built]` The same binary has a command line without a window: `otfft-bench run
     --preset quick --out FILE`, for CI, for machines without a display and for support. It prints
     progress to stderr and exits non-zero when the run fails or a result is wrong. The window needs
     no special rights; on Linux it works under X11 and Wayland.
+    **Built:** `otfft-bench info` and `otfft-bench run [--preset quick] [--out FILE]` (progress on stderr, exit code 1 on a wrong result, 2 on a bad argument). `fetch-cpp`, `fetch-fftw` and `profile-to-tuning` do not exist.
 *   **UI-17** `[planned]` Version 1 ships **unsigned** (D69): no Windows code signing, no Apple Developer ID,
     no notarisation. The release notes and the download page say so and show, per system, how to start it:
     Windows SmartScreen (*More info*, *Run anyway*), macOS Gatekeeper (right-click *Open*, or
@@ -174,22 +184,23 @@ Rules
 
 ### Layout and dependencies
 
-*   **UI-18** `[built]` as `bench-core/` (measuring, machine, profile; depends on `otfft-rs` and `rustfft`) and `bench-app/` (binary `otfft-bench`), members of the workspace in the root `Cargo.toml`; the `egui` window and the sharing with `benches/four_way.rs` are not done. Original text: The app is a separate crate in a Cargo workspace (`bench-app/`), so the
+*   **UI-18** `[built]` The app is a separate crate in a Cargo workspace (`bench-app/`), so the
     library keeps no dependencies (AGENTS.md rule 3, BLD-2) and `cargo test` at the root stays as
     fast. The measuring code the app and `benches/four_way.rs` share lives in a small crate of its
     own that depends on `otfft-rs` and on the comparison libraries and is not published
     (`publish = false`, BLD-4). The app uses `egui`/`eframe` (D66) and a JSON library.
-*   **UI-19** `[built]` for the tests of the measuring check, the profile round trip, unknown keys, another version and the privacy of the file; `profile-to-tuning` and the headless start of UI-15 are open. Original text: Tests: the measuring code against the direct sum (a wrong transform is
+    **Built:** `bench-core/` (measuring, machine, profile, share; depends on `otfft-rs` and `rustfft`) and `bench-app/` (binary `otfft-bench`, `egui`) are members of the workspace in the root `Cargo.toml`. The sharing with `benches/four_way.rs` is not done.
+*   **UI-19** `[built]` Tests: the measuring code against the direct sum (a wrong transform is
     flagged, UI-3), the profile writer and reader round trip, a profile with unknown keys is read, one
     with another version is refused, a profile has none of the fields of UI-11 (checked on the
     text of a file made on the test machine), `profile-to-tuning` gives a file that `Tuning::parse`
     reads and `with_tuning` uses (TUN-1, TUN-4). The window itself is tested by hand, plus the
     headless start of UI-15.
+    **Built:** The measuring check, the profile round trip, unknown keys, another version, the privacy of the file and the window's state changes are tested. `profile-to-tuning` and the headless start of UI-15 are open.
 
 Decided
 -------
 
-*   D73: the benchmark app is a workspace of `bench-core` and `bench-app` beside the library (UI-18).
 *   D66: `egui`/`eframe` as the GUI toolkit.
 *   D67: FFTW is never shipped; it is loaded at run time and, on Windows, downloaded by the user's app from fftw.org (UI-23).
 *   D68: profiles are sent by e-mail with a prefilled subject (UI-12).
@@ -197,7 +208,9 @@ Decided
 *   D70: version 1 targets Windows x86-64, Linux x86-64 and AArch64, macOS universal; Windows ARM64 is left out.
 *   D71: AVX-512 is planned for the library, later; the app records the CPU flags now and times a new `Isa` when it exists.
 *   D72: the C++ OTFFT comes from the artefacts of the C++ release, downloaded and loaded at run time (UI-7, UI-20 to UI-22).
-*   Still to record as `Dn` once made: the workspace layout (UI-18), the profile format (UI-10).
+*   D73: the benchmark app is a workspace of `bench-core` and `bench-app` beside the library (UI-18).
+*   D74: the window is `egui` 0.38 with `egui_plot` 0.39, drawn by `App::show`, which tests call without a window system (UI-1, UI-19).
+*   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions
 ---------

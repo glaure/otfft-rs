@@ -1,0 +1,419 @@
+//! The window (UI-1): machine summary, preset, start and cancel, progress, results as a chart and a
+//! table (UI-6), and saving the profile after a review (UI-11, UI-12). The measuring runs on its own
+//! thread (`otfft-bench-core`); the window only draws and reads messages.
+
+use egui_plot::{Legend, Line, Plot, PlotPoints};
+use otfft_bench_core::machine::MachineInfo;
+use otfft_bench_core::measure::SAMPLE_SECONDS;
+use otfft_bench_core::profile::Profile;
+use otfft_bench_core::run::{Preset, Progress, run};
+use otfft_bench_core::share;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
+
+enum Msg {
+    Progress(Progress),
+    Done(Box<Profile>),
+}
+
+struct Running {
+    rx: Receiver<Msg>,
+    cancel: Arc<AtomicBool>,
+    progress: Option<Progress>,
+}
+
+pub struct App {
+    machine: MachineInfo,
+    preset: Preset,
+    running: Option<Running>,
+    profile: Option<Profile>,
+    cancelled: bool,
+    /// The text of the profile shown for review before it is written (UI-11).
+    review: Option<String>,
+    save_path: String,
+    saved: Option<PathBuf>,
+    message: String,
+}
+
+impl App {
+    pub fn new() -> Self {
+        App {
+            machine: MachineInfo::detect(),
+            preset: Preset::Quick,
+            running: None,
+            profile: None,
+            cancelled: false,
+            review: None,
+            save_path: String::new(),
+            saved: None,
+            message: String::new(),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Starts a run on its own thread. `ctx` is woken when something arrives.
+    pub fn start(&mut self, ctx: &egui::Context) {
+        let lengths = self.preset.lengths();
+        self.start_with(ctx, lengths, SAMPLE_SECONDS);
+    }
+
+    pub fn start_with(&mut self, ctx: &egui::Context, lengths: Vec<usize>, sample_seconds: f64) {
+        if self.running.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let ctx3 = ctx2.clone();
+            let profile = run(preset, &lengths, sample_seconds, &cancel2, &mut |p| {
+                let _ = progress_tx.send(Msg::Progress(p));
+                ctx3.request_repaint();
+            });
+            let _ = tx.send(Msg::Done(Box::new(profile)));
+            ctx2.request_repaint();
+        });
+        self.running = Some(Running { rx, cancel, progress: None });
+        self.profile = None;
+        self.saved = None;
+        self.review = None;
+        self.cancelled = false;
+        self.message.clear();
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(r) = &self.running {
+            r.cancel.store(true, Ordering::Relaxed);
+            self.cancelled = true;
+        }
+    }
+
+    /// Reads what the measuring thread has sent.
+    pub fn poll(&mut self) {
+        let Some(r) = &mut self.running else { return };
+        let mut done = None;
+        while let Ok(m) = r.rx.try_recv() {
+            match m {
+                Msg::Progress(p) => r.progress = Some(p),
+                Msg::Done(p) => done = Some(*p),
+            }
+        }
+        if let Some(p) = done {
+            self.running = None;
+            self.profile = Some(p);
+        }
+    }
+
+    fn open_review(&mut self) {
+        if let Some(p) = &self.profile {
+            if self.save_path.is_empty() {
+                let dir = std::env::current_dir().unwrap_or_default();
+                self.save_path = dir.join(share::file_name(p, &share::today())).to_string_lossy().into_owned();
+            }
+            self.review = Some(p.to_json());
+        }
+    }
+
+    fn save(&mut self) {
+        let Some(text) = self.review.take() else { return };
+        match std::fs::write(&self.save_path, text) {
+            Ok(()) => {
+                self.saved = Some(PathBuf::from(&self.save_path));
+                self.message = format!("Saved {}", self.save_path);
+            }
+            Err(e) => self.message = format!("Cannot write {}: {e}", self.save_path),
+        }
+    }
+
+    /// The whole window, drawn into `ui`.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.poll();
+        egui::Panel::top("summary").show(ui, |ui| {
+            ui.heading("otfft-bench");
+            ui.label(format!(
+                "{}  |  {} {}  |  {} logical CPUs  |  otfft-rs uses {}",
+                self.machine.cpu_brand,
+                self.machine.os,
+                self.machine.arch,
+                self.machine.logical_cpus,
+                self.machine.detected_isa
+            ));
+            ui.label(format!("Flags: {}", self.machine.features.join(" ")));
+        });
+        egui::Panel::bottom("save").show(ui, |ui| self.save_bar(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.controls(ui);
+            ui.separator();
+            if let Some(p) = self.profile.clone() {
+                results(ui, &p);
+            } else {
+                ui.label("No results yet. Press Start.");
+            }
+        });
+        self.review_window(ui.ctx());
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!self.is_running(), |ui| {
+                egui::ComboBox::from_label("Preset")
+                    .selected_text("Quick: complex, powers of two 2^4 to 2^20")
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.preset, Preset::Quick, "Quick: complex, powers of two 2^4 to 2^20");
+                    });
+            });
+            if self.is_running() {
+                if ui.button("Cancel").clicked() {
+                    self.cancel();
+                }
+            } else if ui.button("Start").clicked() {
+                self.start(&ui.ctx().clone());
+            }
+        });
+        if let Some(r) = &self.running {
+            let (frac, text) = match &r.progress {
+                Some(p) => (p.done as f32 / p.total as f32, format!("N = {} ({}), {} of {}", p.length, p.library, p.done + 1, p.total)),
+                None => (0.0, "starting".to_string()),
+            };
+            let text = if self.cancelled { format!("cancelling... {text}") } else { text };
+            ui.add(egui::ProgressBar::new(frac).text(text));
+        } else if self.cancelled && self.profile.is_some() {
+            ui.label("Cancelled: the results so far are kept.");
+        }
+    }
+
+    fn save_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let can = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !self.is_running();
+            if ui.add_enabled(can, egui::Button::new("Save profile...")).clicked() {
+                self.open_review();
+            }
+            let mut can_send = false;
+            if let Some(p) = &self.profile {
+                can_send = self.saved.is_some();
+                let subject = share::mail_subject(p);
+                let name = self.saved.as_ref().and_then(|s| s.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if ui.add_enabled(can_send, egui::Button::new("Show file")).clicked()
+                    && let Some(path) = &self.saved
+                {
+                    show_file(path);
+                }
+                match share::PROFILE_ADDRESS {
+                    Some(addr) => {
+                        if ui.add_enabled(can_send, egui::Button::new("Send by e-mail")).clicked() {
+                            open_url(&share::mailto(addr, &subject, &share::mail_body(&name)));
+                            self.message = "Your mail program opens: attach the saved file and send.".to_string();
+                        }
+                    }
+                    None => {
+                        ui.label("(no profile address in this build)");
+                    }
+                }
+                if ui.button("Copy subject").clicked() {
+                    ui.ctx().copy_text(subject);
+                }
+                if let Some(addr) = share::PROFILE_ADDRESS
+                    && ui.button("Copy address").clicked()
+                {
+                    ui.ctx().copy_text(addr.to_string());
+                }
+            }
+            let _ = can_send;
+            ui.label(&self.message);
+        });
+    }
+
+    /// What will be written, shown before anything is (UI-11).
+    fn review_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.review.clone() else { return };
+        let (mut save, mut cancel) = (false, false);
+        egui::Window::new("Save profile").collapsible(false).default_width(560.0).show(ctx, |ui| {
+            ui.label("This is exactly what will be written. It holds the CPU, the system and the timings; no user name, host name or path.");
+            if let Some(p) = &self.profile {
+                ui.label(format!(
+                    "{} measurements, {} bytes. Machine: {}, {} {}.",
+                    p.measurements.len(),
+                    text.len(),
+                    p.machine.cpu_brand,
+                    p.machine.os,
+                    p.machine.arch
+                ));
+            }
+            ui.horizontal(|ui| {
+                ui.label("File:");
+                ui.add(egui::TextEdit::singleline(&mut self.save_path).desired_width(420.0));
+            });
+            egui::CollapsingHeader::new("Show the whole file").show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).wrap_mode(egui::TextWrapMode::Extend));
+                });
+            });
+            ui.horizontal(|ui| {
+                save = ui.button("Save").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if save {
+            self.save();
+        } else if cancel {
+            self.review = None;
+        }
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+/// Median time of a library at a length, in ns.
+fn median(p: &Profile, library: &str, n: usize) -> Option<f64> {
+    p.measurements.iter().find(|m| m.library == library && m.length == n && m.correct).and_then(|m| m.median_ns)
+}
+
+fn results(ui: &mut egui::Ui, p: &Profile) {
+    let mut lengths: Vec<usize> = p.measurements.iter().map(|m| m.length).collect();
+    lengths.sort_unstable();
+    lengths.dedup();
+    let libs: Vec<&str> = p.libraries.iter().map(|l| l.name.as_str()).collect();
+    ui.label("Time of one complex forward transform in place, one thread (lower is better). Ratio: the library's time divided by otfft-rs's; above 1, otfft-rs is faster.");
+    Plot::new("times")
+        .legend(Legend::default())
+        .height(260.0)
+        .x_axis_label("log2 N")
+        .y_axis_label("log10 ns")
+        .show(ui, |plot| {
+            for lib in &libs {
+                let pts: Vec<[f64; 2]> = lengths
+                    .iter()
+                    .filter_map(|&n| median(p, lib, n).map(|t| [(n as f64).log2(), t.log10()]))
+                    .collect();
+                plot.line(Line::new(*lib, PlotPoints::from(pts)));
+            }
+        });
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::Grid::new("table").striped(true).show(ui, |ui| {
+            ui.strong("N");
+            for lib in &libs {
+                ui.strong(format!("{lib} (ns)"));
+            }
+            ui.strong("rustfft / otfft-rs");
+            ui.end_row();
+            for &n in &lengths {
+                ui.label(n.to_string());
+                for lib in &libs {
+                    let noisy = p.measurements.iter().any(|m| m.library == *lib && m.length == n && m.noisy);
+                    let wrong = p.measurements.iter().any(|m| m.library == *lib && m.length == n && !m.correct);
+                    match (median(p, lib, n), wrong) {
+                        (_, true) => ui.colored_label(egui::Color32::RED, "wrong result"),
+                        (Some(t), _) => ui.label(format!("{t:.0}{}", if noisy { " (noisy)" } else { "" })),
+                        (None, _) => ui.label("-"),
+                    };
+                }
+                match (median(p, "rustfft", n), median(p, "otfft-rs", n)) {
+                    (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
+                    _ => ui.label("-"),
+                };
+                ui.end_row();
+            }
+        });
+    });
+}
+
+/// Opens a link with the system's handler (the mail program for `mailto:`).
+fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+/// Shows the saved file in the file manager.
+fn show_file(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One frame of the window without a window system (UI-19: the window is also tested by hand).
+    fn frame(app: &mut App, ctx: &egui::Context) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.show(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_window_draws_when_idle() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        frame(&mut app, &ctx);
+        assert!(!app.is_running() && app.profile.is_none());
+    }
+
+    #[test]
+    fn a_run_reaches_results_and_the_review_then_a_saved_file() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, vec![16, 64], 0.0005);
+        assert!(app.is_running());
+        frame(&mut app, &ctx);
+        let t0 = std::time::Instant::now();
+        while app.is_running() {
+            assert!(t0.elapsed().as_secs() < 30, "the run did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        let p = app.profile.clone().expect("a profile");
+        assert_eq!(p.measurements.len(), 4);
+        frame(&mut app, &ctx);
+
+        let path = std::env::temp_dir().join(format!("otfft-bench-test-{}.json", std::process::id()));
+        app.save_path = path.to_string_lossy().into_owned();
+        app.open_review();
+        assert!(app.review.is_some());
+        frame(&mut app, &ctx);
+        assert!(!path.exists(), "nothing is written before the user says Save");
+        app.save();
+        frame(&mut app, &ctx);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(Profile::from_json(&text).unwrap(), p);
+        assert!(app.saved.is_some());
+    }
+
+    #[test]
+    fn cancel_keeps_the_results_so_far() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, vec![16, 64, 256, 1024, 4096], 0.0005);
+        app.cancel();
+        while app.is_running() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        assert!(app.cancelled);
+        assert!(app.profile.as_ref().unwrap().measurements.len() < 10);
+        frame(&mut app, &ctx);
+    }
+}
