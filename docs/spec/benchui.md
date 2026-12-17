@@ -127,18 +127,26 @@ Rules
 
 ### C++ OTFFT artefacts
 
-*   **UI-20** `[planned]` **Task for the C++ repository** (<https://github.com/DEWETRON/otfft>, not done
-    here): its release workflow publishes, per release, a shared library for each of Windows x86-64,
-    Linux x86-64, Linux AArch64, macOS universal, with a C interface that is
-    stable and versioned: create a plan for a length (complex, and real), run the forward unnormalised
-    transform in place or out of place, free the plan, return the library version and the instruction set
-    it chose, and the tuning it used. Plus a `manifest.json` listing each file with its version, system,
-    architecture and SHA-256, and a licence file. The exact function list is agreed once someone has read
-    the fork's sources (rule on the C++ library in `docs/spec/README.md`); until then this rule is the
-    request, not a description.
+*   **UI-20** `[built]` The C++ project (<https://github.com/DEWETRON/otfft>) publishes the artefacts, read on
+    2026-12-17 in the pre-release `v11.6.0-rc2` and in its `docs/spec/capi.md` (issues #111, #113, #114 closed,
+    #112 open). Per release: `manifest.json` (`schema` 1; per file `name`, `install_name`, `role` of `library`,
+    `runtime`, `symbols` or `license`, `os`, `arch`, `target`, `backends`, `abi_version`, `library_version`,
+    `compiler`, `git_commit`, `requires`, `sha256`, `size`), `SHA256SUMS`, the licences, and a pdb apart.
+    The C interface (`otfft_c.h`, ABI 1, 32 functions, CAPI-1 to CAPI-9): complex plans in place on interleaved
+    `double` pairs with the six scales, real plans (`n` real in, **n** complex out, the whole spectrum, as our
+    `fwd0`), a backend per plan (`AUTO` never picks AVX-512), a thread count per plan, buffers 64-byte aligned
+    (`otfft_c_alloc`), a plan not thread safe. Files in `rc2`: Windows x86-64, Linux x86-64, macOS AArch64
+    (macOS 15 or newer, with its own `libomp`); **missing: Linux AArch64 and macOS x86-64** (#112), so the
+    NEON comparison on Linux and on Intel Macs waits for it. Needs on the user's machine: `libgomp.so.1` on
+    Linux, `VCOMP140.DLL` and the Visual C++ runtime on Windows (the app says so when the load fails).
+    Not run by us yet: the files were read, not loaded.
 *   **UI-21** `[planned]` *Get C++ OTFFT* in the window downloads the manifest and the file for this system
     from the release page of the C++ repository, after the user has seen the URL, the version and the
-    size and agreed. The file is checked against the SHA-256 of the manifest and refused if it differs; it
+    size and agreed. The file is chosen from `manifest.json` by `os` and `arch` and `role` (never by its
+    name), the runtime and licence files of the same target come with it, all are stored under their
+    `install_name`, and a release is used only if its `abi_version` is one the app knows (UI-22). Pre-releases
+    are offered only when the user asks for them; until a release without `prerelease` exists, that is the
+    only choice, and the window says so. Every file is checked against the SHA-256 of the manifest and refused if it differs; it
     goes in the app's own data folder, never run before the check. The request carries no data about the
     machine or the user (no identifier, no query beyond the file names). Without network, or with a file
     the user already has, *Choose file...* does the same offline. The app says which version it used, and
@@ -185,14 +193,11 @@ Decided
 *   D69: version 1 is shipped unsigned (UI-17).
 *   D70: version 1 targets Windows x86-64, Linux x86-64 and AArch64, macOS universal; Windows ARM64 is left out.
 *   D71: AVX-512 is planned for the library, later; the app records the CPU flags now and times a new `Isa` when it exists.
-*   Still to record as `Dn` once made: the C++ library loaded at run time and not linked (UI-7), the C++
-    artefacts downloaded (UI-20 to UI-22), the workspace layout (UI-18), the profile format (UI-10).
+*   D72: the C++ OTFFT comes from the artefacts of the C++ release, downloaded and loaded at run time (UI-7, UI-20 to UI-22).
+*   Still to record as `Dn` once made: the workspace layout (UI-18), the profile format (UI-10).
 
 Questions
 ---------
 
-*   **C++ artefact interface.** Function list, data layout (interleaved `double` pairs?) and the real
-    transform's output form (N or N/2+1 bins) are for the C++ side to settle after reading its sources
-    (UI-20). Who does that task and when? Until it exists the app shows the C++ row as not found.
 *   **Profile address.** Which e-mail address (a shared mailbox is better than a person's) receives the
     profiles? Needed before the first release build (UI-12).

@@ -1178,3 +1178,10 @@ D71: AVX-512 flags are recorded now, kernels come later
 *   **Decision:** the profile records the AVX-512 subsets the CPU reports (UI-9) although no kernel uses them. AVX-512 kernels are planned for the library later (`planned.md`, PLN-8); when `Isa` gets such a variant the app times it through `Isa::is_available` (UI-4) and the profile format stays version 1 (unknown keys are ignored, UI-10).
 *   **Why:** profiles collected now show which CPUs have AVX-512 and which subsets, before a kernel is designed; no measuring group for a kernel that does not exist.
 *   **Limit:** the flags say nothing about speed; AVX-512 can lower the clock on some CPUs, which only a measurement of a real kernel shows.
+
+
+D72: C++ OTFFT through the artefacts of its releases
+----------------------------------------------------
+*   **Decision:** the app compares with the C++ OTFFT by loading the shared library `otfft_c` of a release of the DEWETRON repository at run time, chosen from its `manifest.json` and checked by SHA-256 (UI-20 to UI-22). Option A of the two considered; no C++ is built here. Option B (a shim built against static libraries and linked in) is not used.
+*   **Why:** the C++ project now ships exactly this: a C ABI (ABI 1), shared libraries, a manifest with hashes, the backend and the thread count per plan. The app then needs no C++ compiler and the C++ version can change without a new app.
+*   **Limit:** read, not run. `rc2` has no Linux AArch64 and no macOS x86-64 library (#112), needs OpenMP runtimes on Windows and Linux, and is a pre-release. The loader (UI-22) and the real-transform comparison (both n-bin spectra) are not built.
