@@ -31,7 +31,7 @@ jobs:
         include:
           - { name: windows-x86_64, os: windows-latest }
           - { name: linux-x86_64, os: ubuntu-latest, arch: x86_64 }
-          # hosted ARM runners are free for public repositories only (D70); remove if the repository stays private
+          # hosted ARM runner: it worked while the repository was public (D77); drop this line if that changes
           - { name: linux-aarch64, os: ubuntu-24.04-arm, arch: aarch64 }
           - { name: macos-universal, os: macos-latest }
     defaults:
