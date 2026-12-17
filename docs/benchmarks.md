@@ -1702,3 +1702,11 @@ B53: run time and size of the Profile preset of the benchmark app
 *   **Command:** `otfft-bench run --preset profile --out FILE` (D82), one run, pinned and raised priority except for the thread rows.
 *   **Result:** 2 minutes 45 seconds; 1119 rows, 0 wrong; 42 flagged noisy (37 on one thread, 5 on 2, 4 and 8 threads). Rows: otfft-rs on `avx2` 288 (the detected set: `new`, every class), `avx2fma` 247, `scalar` 256, `sse2` 256, threads 2, 4 and 8 at 2^19 to 2^22 on `avx2` 4 each, RustFFT 34, `realfft` 26.
 *   **Not claimed:** the time on other machines or with FFTW and the C++ library on (each adds its own planning time, FFTW's `FFTW_MEASURE` the most); the speed of any instruction set or thread count (the file has the numbers; nothing is concluded here).
+
+B54: run time of the Profile preset with threaded rows of every class, the C++ OTFFT and FFTW
+---------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** `otfft-bench run --preset profile --fftw --cpp-lib libotfft_c.so --out FILE` (C++ OTFFT `v11.6.0-rc3`, system FFTW 3.3.10; D86), one run, pinned except for the thread rows.
+*   **Result:** 15 minutes 46 seconds; 1467 rows, 0 wrong; 91 flagged noisy. 240 rows on 2, 4, 8, 16 and 24 threads at 2^19 to 2^22: otfft-rs 120 of an explicit class and 80 of a default class (`new` and the other instruction sets), C++ OTFFT 20, FFTW 20.
+*   **Not claimed:** the time on other machines; the speed of any library or thread count (nothing is concluded here).
