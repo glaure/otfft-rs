@@ -79,10 +79,10 @@ jobs:
         run: packaging/windows/make-installer.ps1 -Version "${{ steps.version.outputs.version }}"
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: packaging/linux/make-appimage.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}"
+        run: bash packaging/linux/make-appimage.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}"
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: packaging/macos/make-dmg.sh "${{ steps.version.outputs.version }}"
+        run: bash packaging/macos/make-dmg.sh "${{ steps.version.outputs.version }}"
 
       # UI-15: the installed app starts and makes a profile on a runner that has the installer only
       - name: Smoke test, installed (Windows)
