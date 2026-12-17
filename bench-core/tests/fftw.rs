@@ -169,6 +169,28 @@ fn the_checked_archive_gives_the_dll_and_the_licence_and_nothing_else() {
 }
 
 #[test]
+fn downloading_again_keeps_files_that_are_the_same_even_if_they_cannot_be_replaced() {
+    let bytes = zip_with(&[("libfftw3-3.dll", b"dll"), ("COPYING", b"GPL")]);
+    let archive = archive_of(&bytes);
+    let dir = temp_dir("again");
+    let path = fftw::download(&Canned(bytes.clone()), &archive, &dir).unwrap();
+    // read-only: on Windows a rename over it fails, as over a DLL that is loaded (the app loads it at start)
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+    let again = fftw::download(&Canned(bytes), &archive, &dir).expect("the same file is not replaced");
+    assert_eq!(again, path);
+    assert_eq!(std::fs::read(&path).unwrap(), b"dll");
+    let left: Vec<_> = std::fs::read_dir(dir.join("fftw/9.9.9")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 2, "no temporary file left: {left:?}");
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&path, perms).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn another_archive_than_the_pinned_one_is_refused_and_nothing_is_stored() {
     let good = zip_with(&[("libfftw3-3.dll", b"dll"), ("COPYING", b"GPL")]);
     let archive = archive_of(&good);

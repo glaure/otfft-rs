@@ -308,7 +308,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Downloads `archive`, checks its size and SHA-256, and stores the DLL and the licence in
-/// `dir/fftw/<version>/`. Nothing is stored if the check fails; nothing in the archive is run, and only the two named
+/// `dir/fftw/<version>/`; a file that is already there and identical is kept. Nothing is stored if the check fails; nothing in the archive is run, and only the two named
 /// entries are read from it. Returns the path of the DLL.
 pub fn download(http: &dyn Http, archive: &Archive, dir: &Path) -> Result<PathBuf, FetchError> {
     let bytes = http.get(archive.url, archive.size)?;
@@ -329,9 +329,18 @@ pub fn download(http: &dyn Http, archive: &Archive, dir: &Path) -> Result<PathBu
             .take(64 << 20)
             .read_to_end(&mut data)
             .map_err(|e| FetchError::Format(format!("{name}: {e}")))?;
+        let path = target.join(name);
+        // a file that is there and the same is left alone: the DLL is locked while the app (or another program)
+        // has it loaded, and replacing it would fail
+        if std::fs::read(&path).is_ok_and(|have| have == data) {
+            continue;
+        }
         let part = target.join(format!("{name}.part"));
         std::fs::write(&part, &data).map_err(|e| FetchError::Io(format!("{}: {e}", part.display())))?;
-        std::fs::rename(&part, target.join(name)).map_err(|e| FetchError::Io(format!("{name}: {e}")))?;
+        if let Err(e) = std::fs::rename(&part, &path) {
+            let _ = std::fs::remove_file(&part);
+            return Err(FetchError::Io(format!("{}: {e} (is it in use by a running program?)", path.display())));
+        }
     }
     Ok(target.join(archive.library))
 }
