@@ -3,8 +3,11 @@
 
 use crate::profile::Profile;
 
-/// The profile address, set when the app is built (`OTFFT_BENCH_PROFILE_ADDRESS`); `None` until it is chosen.
-pub const PROFILE_ADDRESS: Option<&str> = option_env!("OTFFT_BENCH_PROFILE_ADDRESS");
+/// The profile address, set when the app is built (`OTFFT_BENCH_PROFILE_ADDRESS`); `None` until it is
+/// chosen, and when the variable is empty (the release workflow sets it from a repository variable).
+pub fn profile_address() -> Option<&'static str> {
+    option_env!("OTFFT_BENCH_PROFILE_ADDRESS").map(str::trim).filter(|a| !a.is_empty())
+}
 
 /// Letters, digits, `-` and `.` kept; every other run of characters becomes one `-`.
 pub fn slug(s: &str) -> String {

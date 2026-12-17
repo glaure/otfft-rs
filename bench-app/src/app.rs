@@ -211,7 +211,7 @@ impl App {
                 {
                     show_file(path);
                 }
-                match share::PROFILE_ADDRESS {
+                match share::profile_address() {
                     Some(addr) => {
                         if ui.add_enabled(can_send, egui::Button::new("Send by e-mail")).clicked() {
                             open_url(&share::mailto(addr, &subject, &share::mail_body(&name)));
@@ -225,7 +225,7 @@ impl App {
                 if ui.button("Copy subject").clicked() {
                     ui.ctx().copy_text(subject);
                 }
-                if let Some(addr) = share::PROFILE_ADDRESS
+                if let Some(addr) = share::profile_address()
                     && ui.button("Copy address").clicked()
                 {
                     ui.ctx().copy_text(addr.to_string());

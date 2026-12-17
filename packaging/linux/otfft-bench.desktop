@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=otfft-bench
+Comment=Benchmark otfft-rs on this machine and make a profile file
+Exec=otfft-bench
+Icon=otfft-bench
+Categories=Utility;Development;
+Terminal=false

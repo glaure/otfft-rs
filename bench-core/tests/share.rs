@@ -47,3 +47,9 @@ fn dates_come_out_right() {
     assert_eq!(date_from_days(11_016), "2000-02-29");
     assert_eq!(today().len(), 10);
 }
+
+#[test]
+fn an_empty_profile_address_is_none() {
+    // the release workflow sets the variable to "" when the repository has none; a test build has none either way
+    assert!(profile_address().is_none_or(|a| !a.is_empty() && a == a.trim()));
+}
