@@ -87,6 +87,29 @@ fn a_real_plan_gives_the_half_spectrum() {
 }
 
 #[test]
+fn a_plan_on_two_threads_matches_the_direct_sum_also_after_fftw_was_dropped() {
+    let Some(f) = library() else { return };
+    if !f.has_threads() {
+        eprintln!("this FFTW has no threads: the test is skipped");
+        return;
+    }
+    let check = |f: &Fftw| {
+        let n = 1024usize;
+        let x: Vec<(f64, f64)> = (0..n).map(|i| ((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos())).collect();
+        let mut plan = f.complex_plan_threads(n, 2).expect("plan");
+        plan.copy_input(&x.iter().flat_map(|&(a, b)| [a, b]).collect::<Vec<_>>());
+        plan.execute();
+        for (got, want) in plan.output().chunks(2).zip(dft(&x)) {
+            assert!((got[0] - want.0).abs() < 1e-8 && (got[1] - want.1).abs() < 1e-8);
+        }
+    };
+    check(&f);
+    // the app drops an FFTW when the user chooses another; the worker threads must survive that
+    drop(f);
+    check(&library().unwrap());
+}
+
+#[test]
 fn a_length_it_cannot_plan_is_an_error_not_a_crash() {
     let Some(f) = library() else { return };
     assert!(f.complex_plan(0).is_err());
@@ -217,4 +240,17 @@ fn an_archive_without_the_dll_is_refused() {
     let dir = temp_dir("nodll");
     assert!(matches!(fftw::download(&Canned(bytes), &archive, &dir), Err(FetchError::Format(_))));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_run_with_threads_has_a_row_of_the_library_for_the_count() {
+    let Some(f) = library() else { return };
+    if !f.has_threads() {
+        return;
+    }
+    let libs = otfft_bench_core::run::Libs { fftw: Some(&f), ..Default::default() };
+    let scope = otfft_bench_core::run::Scope { threads: vec![2], samples: 3, ..Default::default() };
+    let rows = otfft_bench_core::run::thread_rows(1 << 19, &scope, 0.0005, &libs);
+    let row = rows.iter().find(|m| m.library == otfft_bench_core::run::FFTW).expect("a row");
+    assert!(row.correct && row.threads == 2 && row.median_ns.is_some());
 }

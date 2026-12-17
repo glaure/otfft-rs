@@ -4,7 +4,8 @@
 //! request into its own data folder after checking a pinned SHA-256.
 //!
 //! The functions used are the six of `benches/support/fftw.rs`, called through pointers found in the
-//! loaded library; as there, planning is `FFTW_MEASURE` with no time limit, out of place, one thread.
+//! loaded library; as there, planning is `FFTW_MEASURE` with no time limit, out of place, one thread unless
+//! a thread count is asked for (UI-4).
 
 use crate::fetch::{FetchError, Http};
 use libloading::Library;
@@ -41,6 +42,48 @@ impl std::error::Error for FftwError {}
 
 type Plan = *mut c_void;
 
+/// `fftw_plan_with_nthreads`, from an FFTW that has its threads and has had `fftw_init_threads` called.
+type WithThreads = unsafe extern "C" fn(c_int);
+
+/// Where the threads functions may be: in the library itself (the Windows DLL), else in the library that
+/// FFTW builds next to it, `libfftw3_threads` with the same suffix and in the same folder.
+fn threads_candidates(path: &Path) -> Vec<PathBuf> {
+    let mut v = vec![path.to_path_buf()];
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && let Some(rest) = name.strip_prefix("libfftw3.") {
+            v.push(path.with_file_name(format!("libfftw3_threads.{rest}")));
+        }
+    v
+}
+
+/// The threads functions of the FFTW at `path`, ready to use; `None` if it has none.
+fn load_threads(path: &Path) -> Option<WithThreads> {
+    for candidate in threads_candidates(path) {
+        // SAFETY: as in `Fftw::load`: the user's FFTW, or the library that belongs to it.
+        let Ok(lib) = (unsafe { Library::new(&candidate) }) else { continue };
+        // SAFETY: the types are the ones `fftw3.h` declares for these names.
+        let found = unsafe {
+            let init = lib.get::<unsafe extern "C" fn() -> c_int>(b"fftw_init_threads\0");
+            let with = lib.get::<WithThreads>(b"fftw_plan_with_nthreads\0");
+            match (init, with) {
+                (Ok(init), Ok(with)) => Some((*init, *with)),
+                _ => None,
+            }
+        };
+        let Some((init, with)) = found else { continue };
+        let _planner = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: no arguments; the planner lock is held. Calling it again for the same library is allowed.
+        if unsafe { init() } == 0 {
+            continue;
+        }
+        // FFTW keeps its worker threads waiting inside this code after a transform. Unloading it would
+        // pull the code from under them, so it stays loaded until the process ends.
+        std::mem::forget(lib);
+        return Some(with);
+    }
+    None
+}
+
 /// A loaded FFTW. The pointers stay valid while `_lib` is alive, which is as long as this value.
 pub struct Fftw {
     version: String,
@@ -50,6 +93,8 @@ pub struct Fftw {
     plan_r2c_1d: unsafe extern "C" fn(c_int, *mut f64, *mut f64, c_uint) -> Plan,
     execute: unsafe extern "C" fn(Plan),
     destroy_plan: unsafe extern "C" fn(Plan),
+    /// Valid for the rest of the process (see `load_threads`).
+    with_threads: Option<WithThreads>,
     _lib: Library,
 }
 
@@ -88,7 +133,14 @@ impl Fftw {
             .ok()
             .map(|s| unsafe { CStr::from_ptr(*s) }.to_string_lossy().into_owned())
             .unwrap_or_else(|| "unknown".to_string());
-        Ok(Fftw { version, malloc, free, plan_dft_1d, plan_r2c_1d, execute, destroy_plan, _lib: lib })
+        // before the first plan, as FFTW asks
+        let with_threads = load_threads(path);
+        Ok(Fftw { version, malloc, free, plan_dft_1d, plan_r2c_1d, execute, destroy_plan, with_threads, _lib: lib })
+    }
+
+    /// Whether this FFTW can plan for more than one thread.
+    pub fn has_threads(&self) -> bool {
+        self.with_threads.is_some()
     }
 
     /// The first FFTW that loads: a downloaded copy in the data folder, then the system's.
@@ -118,12 +170,32 @@ impl Fftw {
     /// doubles, are freed after the plan is destroyed and reached only through the struct; the plan was
     /// made for exactly these two buffers and this `n`.
     pub fn complex_plan(&self, n: usize) -> Result<ComplexPlan<'_>, FftwError> {
+        self.complex_plan_threads(n, 1)
+    }
+
+    /// As [`complex_plan`](Fftw::complex_plan), on `threads` threads; an error for more than one without
+    /// [`has_threads`](Fftw::has_threads). Same invariant.
+    pub fn complex_plan_threads(&self, n: usize, threads: usize) -> Result<ComplexPlan<'_>, FftwError> {
         let len = c_int::try_from(n).map_err(|_| FftwError::Plan(n))?;
+        let count = c_int::try_from(threads).map_err(|_| FftwError::Plan(n))?;
+        if threads != 1 && self.with_threads.is_none() {
+            return Err(FftwError::Plan(n));
+        }
         let _planner = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
         let (input, output) = (self.alloc(2 * n)?, self.alloc(2 * n)?);
         // SAFETY: the buffers have `2 * n` doubles; the planner lock is held. FFTW overwrites them while
         // planning, so they are zeroed after (the input is set before each use).
-        let plan = unsafe { (self.plan_dft_1d)(len, input, output, FFTW_FORWARD, FFTW_MEASURE) };
+        let plan = unsafe {
+            // the count is global state of the planner: set for this plan and put back, under the lock
+            if let Some(with) = self.with_threads {
+                with(count);
+            }
+            let plan = (self.plan_dft_1d)(len, input, output, FFTW_FORWARD, FFTW_MEASURE);
+            if let Some(with) = self.with_threads {
+                with(1);
+            }
+            plan
+        };
         if plan.is_null() {
             // SAFETY: allocated above, freed once.
             unsafe {

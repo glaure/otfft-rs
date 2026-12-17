@@ -1000,37 +1000,70 @@ fn isa_table(ui: &mut egui::Ui, p: &Profile, kind: &str, lengths: &[usize]) {
     });
 }
 
+/// One line of the threads table: a plan or a library at a length, with its best time for each thread count.
+struct ThreadSeries {
+    length: usize,
+    label: String,
+    ns: std::collections::BTreeMap<usize, f64>,
+}
+
+/// The series that have a measurement on more than one thread, by length. The classes of otfft-rs are one
+/// series, with the fastest class at each count.
+fn thread_series(p: &Profile, kind: &str) -> Vec<ThreadSeries> {
+    let label = |m: &Measurement| match m.library.as_str() {
+        CPP => "C++ OTFFT".to_string(),
+        FFTW => "FFTW".to_string(),
+        "otfft-rs" if m.isa.as_deref() != Some(p.machine.detected_isa.as_str()) => {
+            format!("otfft-rs, {}", m.isa.as_deref().unwrap_or("?"))
+        }
+        "otfft-rs" if m.class.is_some() => "otfft-rs, best class".to_string(),
+        other => other.to_string(),
+    };
+    let mut out: Vec<ThreadSeries> = Vec::new();
+    for m in p.measurements.iter().filter(|m| m.kind == kind && m.correct) {
+        // the classes of another instruction set are not timed on threads
+        let other_set_class = m.library == "otfft-rs" && m.class.is_some() && m.isa.as_deref() != Some(p.machine.detected_isa.as_str());
+        let Some(t) = m.median_ns.filter(|_| !other_set_class) else { continue };
+        let name = label(m);
+        let i = out.iter().position(|s| s.length == m.length && s.label == name).unwrap_or_else(|| {
+            out.push(ThreadSeries { length: m.length, label: name, ns: Default::default() });
+            out.len() - 1
+        });
+        out[i].ns.entry(m.threads).and_modify(|best| *best = best.min(t)).or_insert(t);
+    }
+    out.retain(|s| s.ns.keys().any(|&t| t > 1));
+    out.sort_by_key(|s| s.length);
+    out
+}
+
 /// Complex transforms on several threads, where the profile has them: time and the speed-up over one thread.
 fn thread_table(ui: &mut egui::Ui, p: &Profile, kind: &str) {
-    let mut counts: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind && m.threads > 1).map(|m| m.threads).collect();
-    counts.sort_unstable();
-    counts.dedup();
-    if counts.is_empty() {
+    let series = thread_series(p, kind);
+    if series.is_empty() {
         return;
     }
-    let mut lengths: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind && m.threads > 1).map(|m| m.length).collect();
-    lengths.sort_unstable();
-    lengths.dedup();
+    let mut counts: Vec<usize> = series.iter().flat_map(|s| s.ns.keys().copied()).filter(|&t| t > 1).collect();
+    counts.sort_unstable();
+    counts.dedup();
     egui::CollapsingHeader::new("Threads (ns, and the speed-up over one thread)").show(ui, |ui| {
         egui::Grid::new("thread_table").striped(true).show(ui, |ui| {
             ui.strong("N");
+            ui.strong("");
             ui.strong("1");
             for t in &counts {
                 ui.strong(t.to_string());
             }
             ui.end_row();
-            for &n in &lengths {
-                ui.label(n.to_string());
-                let one = median(p, kind, "otfft-rs", None, n);
+            for s in &series {
+                ui.label(s.length.to_string());
+                ui.label(&s.label);
+                let one = s.ns.get(&1).copied();
                 match one {
                     Some(t) => ui.label(format!("{t:.0}")),
                     None => ui.label("-"),
                 };
-                for &t in &counts {
-                    let m = p.measurements.iter().find(|m| {
-                        m.kind == kind && m.library == "otfft-rs" && m.length == n && m.threads == t && m.correct
-                    });
-                    match (m.and_then(|m| m.median_ns), one) {
+                for t in &counts {
+                    match (s.ns.get(t), one) {
                         (Some(x), Some(o)) => ui.label(format!("{x:.0} (x{:.2})", o / x)),
                         (Some(x), None) => ui.label(format!("{x:.0}")),
                         _ => ui.label("-"),
@@ -1206,7 +1239,7 @@ mod tests {
         let options = Options { sample_seconds: 0.0005, pin_and_raise: false, cpp: None, fftw: None };
         let jobs = otfft_bench_core::run::complex_jobs(&[256, 1024]);
         let mut p = run_scoped(Preset::Profile, &scope, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
-        p.measurements.extend(thread_rows(1 << 19, &[2], 0.0005));
+        p.measurements.extend(thread_rows(1 << 19, &Scope { threads: vec![2], samples: 3, ..Scope::default() }, 0.0005, &Default::default()));
         let main_rows = p.measurements.iter().filter(|m| find(&p, "complex", "otfft-rs", None, 256).is_some_and(|f| std::ptr::eq(f, *m))).count();
         assert_eq!(main_rows, 1, "the main table finds the `new` row of the detected set, not a row of another set");
         let one = find(&p, "complex", "otfft-rs", None, 256).unwrap();
@@ -1279,6 +1312,53 @@ mod tests {
         assert_eq!(p.measurements.len(), 1);
         assert_eq!(p.measurements[0].samples_ns.len(), 3);
         frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn the_threads_table_keeps_classes_sets_and_libraries_apart() {
+        let machine = MachineInfo::detect();
+        let detected = machine.detected_isa.clone();
+        let row = |library: &str, isa: Option<&str>, class: Option<&str>, threads: usize, ns: f64| Measurement {
+            kind: "complex".to_string(),
+            length: 1 << 19,
+            library: library.to_string(),
+            isa: isa.map(str::to_string),
+            class: class.map(str::to_string),
+            threads,
+            median_ns: Some(ns),
+            noisy: false,
+            correct: true,
+            samples_ns: vec![ns; 3],
+        };
+        let d = Some(detected.as_str());
+        let rows = vec![
+            row("otfft-rs", d, None, 1, 100.0),
+            row("otfft-rs", d, None, 2, 60.0),
+            row("otfft-rs", d, Some("a"), 1, 130.0),
+            row("otfft-rs", d, Some("b"), 1, 120.0),
+            row("otfft-rs", d, Some("a"), 2, 50.0),
+            row("otfft-rs", d, Some("b"), 2, 70.0),
+            row("otfft-rs", Some("another"), None, 1, 300.0),
+            row("otfft-rs", Some("another"), None, 2, 200.0),
+            row("otfft-rs", Some("another"), Some("a"), 1, 10.0),
+            row(CPP, d, None, 1, 90.0),
+            row(CPP, d, None, 2, 55.0),
+            row(FFTW, None, None, 1, 80.0),
+            row(FFTW, None, None, 2, 45.0),
+            row("rustfft", None, None, 1, 95.0),
+        ];
+        let settings = Settings { preset: "profile".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false };
+        let p = Profile::new(machine, settings, Vec::new(), rows);
+        let got: Vec<(String, Vec<(usize, f64)>)> =
+            thread_series(&p, "complex").into_iter().map(|s| (s.label, s.ns.into_iter().collect())).collect();
+        let want = |label: &str, one: f64, two: f64| (label.to_string(), vec![(1, one), (2, two)]);
+        assert_eq!(got, vec![
+            want("otfft-rs", 100.0, 60.0),
+            want("otfft-rs, best class", 120.0, 50.0),
+            want("otfft-rs, another", 300.0, 200.0),
+            want("C++ OTFFT", 90.0, 55.0),
+            want("FFTW", 80.0, 45.0),
+        ]);
     }
 
     #[test]

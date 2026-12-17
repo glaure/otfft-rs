@@ -218,7 +218,8 @@ pub fn job_weight(job: Job, scope: &Scope) -> f64 {
         rows += Kernel::ALL.len() * isas;
     }
     if job.kind == Kind::Complex && pow2 && job.length >= ComplexFft::THREADS_MIN_LEN {
-        rows += scope.threads.len();
+        // otfft-rs: `new`, the classes and the other sets; C++ and FFTW are not known here
+        rows += scope.threads.len() * (isas + if scope.classes { Kernel::ALL.len() } else { 0 });
     }
     rows as f64 * one
 }
@@ -277,28 +278,53 @@ fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: 
     Some(m)
 }
 
-/// `ComplexFft::new(n).with_threads(t)` for each of `threads` at the power of two `n` from
-/// `ComplexFft::THREADS_MIN_LEN` (UI-4). The threads run on their own CPUs, so the caller must not have pinned
-/// itself; a count for which the library makes no two-phase plan gives no row.
-pub fn thread_rows(n: usize, threads: &[usize], sample_seconds: f64) -> Vec<Measurement> {
-    timed_thread_rows(n, threads, Meter { sample_seconds, samples: measure::SAMPLES, cancel: &NEVER })
+/// The rows on several threads at the power of two `n` from `ComplexFft::THREADS_MIN_LEN` (UI-4), for each
+/// count in `scope.threads`: `ComplexFft::new(n).with_threads(t)`, with `scope.classes` every class on the
+/// detected instruction set, with `scope.all_isas` the default class on the other sets, and the C++ OTFFT and
+/// FFTW of `libs` where they are given. The threads run on their own CPUs, so the caller must not have pinned
+/// itself; a count for which a library makes no plan gives no row.
+pub fn thread_rows(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
+    let mut out = Vec::new();
+    timed_thread_rows(n, scope, Meter { sample_seconds, samples: scope.samples, cancel: &NEVER }, libs, &mut out);
+    out
 }
 
-fn timed_thread_rows(n: usize, threads: &[usize], meter: Meter) -> Vec<Measurement> {
-    if !n.is_power_of_two() || n < ComplexFft::THREADS_MIN_LEN {
-        return Vec::new();
+/// `None` when the run was cancelled, with the finished rows in `out`.
+fn timed_thread_rows(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
+    if scope.threads.is_empty() || !n.is_power_of_two() || n < ComplexFft::THREADS_MIN_LEN {
+        return Some(());
     }
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
     let mut want: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
     FftPlanner::<f64>::new().plan_fft_forward(n).process(&mut want);
-    threads
-        .iter()
-        .filter_map(|&t| {
-            let fft = ComplexFft::new(n).ok()?.with_threads(t);
-            (fft.threads() == t).then(|| time_complex(&fft, None, &src, &want, meter)).flatten()
-        })
-        .collect()
+
+    let detected = Isa::detect();
+    let others: Vec<Isa> = scope.isas().into_iter().filter(|&i| i != detected).collect();
+    for &t in &scope.threads {
+        let mut plans: Vec<(Option<String>, ComplexFft)> = Vec::new();
+        plans.extend(ComplexFft::new(n).ok().map(|f| (None, f)));
+        if scope.classes {
+            plans.extend(class_plans(n, detected).into_iter().map(|(k, f)| (Some(otfft_rs::kernel_name(k)), f)));
+        }
+        plans.extend(others.iter().filter_map(|&isa| ComplexFft::with_isa(n, isa).ok().map(|f| (None, f))));
+        for (class, fft) in plans {
+            let fft = fft.with_threads(t);
+            if fft.threads() == t {
+                out.push(time_complex(&fft, class, &src, &want, meter)?);
+            }
+        }
+        if let Some(cpp) = libs.cpp {
+            out.extend(cpp_complex(cpp, n, t, &src, &want, meter));
+        }
+        if let Some(fftw) = libs.fftw.filter(|f| f.has_threads()) {
+            out.extend(fftw_complex(fftw, n, t, &r, &want, meter));
+        }
+        if meter.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Adds the rows of one length to `out`; `None` when the run was cancelled, with the finished rows in `out`.
@@ -337,17 +363,17 @@ fn complex_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec
         out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
     }
     if let Some(cpp) = libs.cpp {
-        out.extend(cpp_complex(cpp, n, &src, &want, meter));
+        out.extend(cpp_complex(cpp, n, 1, &src, &want, meter));
     }
     if let Some(fftw) = libs.fftw {
-        out.extend(fftw_complex(fftw, n, &r, &want, meter));
+        out.extend(fftw_complex(fftw, n, 1, &r, &want, meter));
     }
     (!meter.cancel.load(Ordering::Relaxed)).then_some(())
 }
 
-/// FFTW, complex, out of place (it keeps its input), `FFTW_MEASURE`, one thread, no scale (UI-7).
-fn fftw_complex(fftw: &Fftw, n: usize, src: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
-    let mut plan = fftw.complex_plan(n).ok()?;
+/// FFTW, complex, out of place (it keeps its input), `FFTW_MEASURE`, no scale (UI-7).
+fn fftw_complex(fftw: &Fftw, n: usize, threads: usize, src: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
+    let mut plan = fftw.complex_plan_threads(n, threads).ok()?;
     plan.copy_input(src);
     plan.execute();
     let err = measure::rel_error(
@@ -359,7 +385,7 @@ fn fftw_complex(fftw: &Fftw, n: usize, src: &[f64], want: &[Complex64], meter: M
     } else {
         None
     };
-    Some(measurement(Kind::Complex, FFTW, n, None, None, samples))
+    Some(Measurement { threads, ..measurement(Kind::Complex, FFTW, n, None, None, samples) })
 }
 
 /// FFTW, real to complex: `n` doubles in, `n / 2 + 1` bins out.
@@ -379,9 +405,9 @@ fn fftw_real(fftw: &Fftw, n: usize, x: &[f64], want: &[Complex64], meter: Meter)
     Some(measurement(Kind::Real, FFTW, n, None, None, samples))
 }
 
-/// C++ OTFFT, complex, in place, no scale, one thread (UI-7). `None` when the library has no plan for `n`.
-fn cpp_complex(cpp: &Cpp, n: usize, src: &[Complex], want: &[Complex64], meter: Meter) -> Option<Measurement> {
-    let plan = cpp.complex_plan(n).ok()?;
+/// C++ OTFFT, complex, in place, no scale (UI-7). `None` when the library has no plan for `n`.
+fn cpp_complex(cpp: &Cpp, n: usize, threads: usize, src: &[Complex], want: &[Complex64], meter: Meter) -> Option<Measurement> {
+    let plan = cpp.complex_plan_threads(n, threads).ok()?;
     let mut buf = cpp.buffer(2 * n).ok()?;
     let fill = |b: &mut [f64]| {
         for (d, c) in b.as_chunks_mut::<2>().0.iter_mut().zip(src) {
@@ -406,7 +432,7 @@ fn cpp_complex(cpp: &Cpp, n: usize, src: &[Complex], want: &[Complex64], meter: 
     } else {
         None
     };
-    Some(measurement(Kind::Complex, CPP, n, Some(plan.isa().to_string()), None, samples))
+    Some(Measurement { threads, ..measurement(Kind::Complex, CPP, n, Some(plan.isa().to_string()), None, samples) })
 }
 
 /// C++ OTFFT, real: `n` doubles in, all `n` bins out, as `fwd0` of otfft-rs.
@@ -603,10 +629,10 @@ fn run_events(
         if job.kind == Kind::Complex && !scope.threads.is_empty() && job.length >= ComplexFft::THREADS_MIN_LEN {
             // the threads of a plan must be free to use other CPUs: let go of the pin for these rows (D82)
             if guard.take().is_some() {
-                measurements.extend(timed_thread_rows(job.length, &scope.threads, meter));
+                timed_thread_rows(job.length, scope, meter, &libs, &mut measurements);
                 guard = Some(sched::pin_and_raise().0);
             } else {
-                measurements.extend(timed_thread_rows(job.length, &scope.threads, meter));
+                timed_thread_rows(job.length, scope, meter, &libs, &mut measurements);
             }
         }
         events(Event::Measured(&measurements[first..]));
