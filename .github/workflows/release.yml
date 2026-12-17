@@ -93,8 +93,23 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'otfft-bench-installed'
           Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait
           if (-not (Test-Path "$dir\otfft-bench.exe")) { throw 'the installer did not install the app' }
-          & "$dir\otfft-bench.exe" run --preset quick --out profile.json
-          if ($LASTEXITCODE -ne 0) { throw "the installed app failed: $LASTEXITCODE" }
+          if (-not (Test-Path "$dir\otfft-bench-cli.exe")) { throw 'the installer did not install the console program' }
+          # the console program: a shell waits for it, and its exit code is the result
+          & "$dir\otfft-bench-cli.exe" run --preset quick --out profile.json
+          if ($LASTEXITCODE -ne 0) { throw "the installed console program failed: $LASTEXITCODE" }
+          # the window program with arguments, with no console to attach to: it must still run and write the file
+          # (a shell does not wait for a window program, so Start-Process -Wait)
+          $p = Start-Process "$dir\otfft-bench.exe" -ArgumentList 'run', '--preset', 'quick', '--out', 'profile-gui.json' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the installed window program failed with arguments: $($p.ExitCode)" }
+          if (-not (Test-Path profile-gui.json)) { throw 'the window program wrote no profile' }
+          # the window program has no console window: its subsystem is Windows GUI (2), the console program's is 3
+          function Get-Subsystem($path) {
+            $b = [System.IO.File]::ReadAllBytes($path)
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            [BitConverter]::ToUInt16($b, $pe + 24 + 68)
+          }
+          if ((Get-Subsystem "$dir\otfft-bench.exe") -ne 2) { throw 'otfft-bench.exe is not a window program' }
+          if ((Get-Subsystem "$dir\otfft-bench-cli.exe") -ne 3) { throw 'otfft-bench-cli.exe is not a console program' }
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
           Start-Sleep -Seconds 2
           if (Test-Path "$dir\otfft-bench.exe") { throw 'the uninstaller left the app behind' }

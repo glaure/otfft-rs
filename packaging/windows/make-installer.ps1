@@ -8,6 +8,7 @@ $stage = Join-Path $root "dist\$name"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $root 'target\release\otfft-bench.exe') $stage
+Copy-Item (Join-Path $root 'target\release\otfft-bench-cli.exe') $stage
 Copy-Item (Join-Path $root 'LICENSE') $stage
 Copy-Item (Join-Path $root 'THIRD-PARTY-LICENSES.txt') $stage
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
