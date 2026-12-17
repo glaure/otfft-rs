@@ -28,7 +28,11 @@ fn main() {
         viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 620.0]).with_title("otfft-bench"),
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("otfft-bench", options, Box::new(|_| Ok(Box::new(app::App::new())))) {
+    if let Err(e) = eframe::run_native("otfft-bench", options, Box::new(|_| {
+        let mut app = app::App::new();
+        app.find_fftw();
+        Ok(Box::new(app))
+    })) {
         eprintln!("cannot open the window: {e}");
         std::process::exit(1);
     }

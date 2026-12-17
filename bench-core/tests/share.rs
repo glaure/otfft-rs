@@ -6,7 +6,7 @@ use otfft_bench_core::share::*;
 use std::sync::atomic::AtomicBool;
 
 fn quick() -> Options {
-    Options { sample_seconds: 0.0005, pin_and_raise: true, cpp: None }
+    Options { sample_seconds: 0.0005, pin_and_raise: true, cpp: None, fftw: None }
 }
 
 fn profile() -> Profile {

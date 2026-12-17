@@ -95,7 +95,7 @@ fn a_bad_length_is_a_status_not_a_crash() {
 fn a_run_with_the_library_has_its_rows_and_its_version() {
     let Some(cpp) = library() else { return };
     let version = cpp.version().to_string();
-    let options = Options { sample_seconds: 0.0005, pin_and_raise: false, cpp: Some(Arc::new(cpp)) };
+    let options = Options { sample_seconds: 0.0005, pin_and_raise: false, cpp: Some(Arc::new(cpp)), fftw: None };
     let jobs = [Job { kind: Kind::Complex, length: 256 }, Job { kind: Kind::Real, length: 256 }];
     let profile = run(Preset::Quick, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
     assert!(profile.libraries.iter().any(|l| l.name == CPP && l.version == version));

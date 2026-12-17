@@ -35,5 +35,13 @@ jobs:
           gh release download "$tag" -R DEWETRON/otfft -p "$file" -p SHA256SUMS -D "$RUNNER_TEMP/cpp"
           (cd "$RUNNER_TEMP/cpp" && grep -F "$file" SHA256SUMS | sha256sum -c -)
           echo "OTFFT_C_LIBRARY=$RUNNER_TEMP/cpp/$file" >> "$GITHUB_ENV"
+      - name: Get FFTW for the loader tests (UI-23)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -qq && sudo apt-get install -y libfftw3-3 ;;
+            macOS) brew install fftw ;;
+            Windows) cargo run --locked -q -p otfft-bench-app --bin otfft-bench-cli -- fetch-fftw --yes ;;
+          esac
       - run: cargo test --locked --workspace
       - run: cargo clippy --all-targets --locked --workspace
