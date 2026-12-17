@@ -1693,3 +1693,12 @@ B52: noise of the benchmark app with and without pinning the measuring thread
 
 *   **Before the change, by hand** (`start /high /affinity 1` around a scratch program, the first rule: all 7 samples within 10%): 181 of 348 unpinned, 50 and 63 pinned and at high priority; in a scratch program with 20 ms samples and 7 repeats of `ComplexFft::new` at N = 4096 and 65536, the spread was 30% to 97% unpinned and 3% to 5% pinned and at high priority; pinning alone about 5%, priority alone 7% to 9%.
 *   **Not claimed:** other machines, other operating systems (the Linux and macOS paths were not run), whether the pinned core is a performance or an efficiency core (not recorded), the cause of the remaining noisy rows.
+
+
+B53: run time and size of the Profile preset of the benchmark app
+-----------------------------------------------------------------
+*   **Machine:** Intel Core Ultra 7 268V (8 cores, no SMT, AVX2, no AVX-512), Windows 11 Enterprise, AC power, with VS Code, Firefox and OneDrive running (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** `otfft-bench run --preset profile --out FILE` (D82), one run, pinned and raised priority except for the thread rows.
+*   **Result:** 2 minutes 45 seconds; 1119 rows, 0 wrong; 42 flagged noisy (37 on one thread, 5 on 2, 4 and 8 threads). Rows: otfft-rs on `avx2` 288 (the detected set: `new`, every class), `avx2fma` 247, `scalar` 256, `sse2` 256, threads 2, 4 and 8 at 2^19 to 2^22 on `avx2` 4 each, RustFFT 34, `realfft` 26.
+*   **Not claimed:** the time on other machines or with FFTW and the C++ library on (each adds its own planning time, FFTW's `FFTW_MEASURE` the most); the speed of any instruction set or thread count (the file has the numbers; nothing is concluded here).

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const USAGE: &str =
-    "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]";
+    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--no-pin] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -67,7 +67,7 @@ fn run_command(args: &[String]) -> i32 {
             ("--preset", Some(v)) => match Preset::from_name(v) {
                 Some(p) => preset = p,
                 None => {
-                    eprintln!("unknown preset {v:?} (quick or standard)");
+                    eprintln!("unknown preset {v:?} (quick, standard or profile)");
                     return 2;
                 }
             },
