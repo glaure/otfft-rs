@@ -1,0 +1,14 @@
+[package]
+name = "otfft-bench-app"
+version = "0.0.1"
+edition = "2024"
+description = "Benchmark app of otfft-rs: command line first, window next (docs/spec/benchui.md)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "otfft-bench"
+path = "src/main.rs"
+
+[dependencies]
+otfft-bench-core = { path = "../bench-core" }

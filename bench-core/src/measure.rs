@@ -1,0 +1,98 @@
+//! The measuring method of `benches/four_way.rs` (the C++ benchmark's method, UI-3): the input is
+//! refilled every `REFILL` runs, 7 samples of at least 2 ms each.
+
+use std::time::Instant;
+
+/// Runs between two refills of the input (a transform in place destroys its input).
+pub const REFILL: usize = 64;
+/// Samples taken per measurement.
+pub const SAMPLES: usize = 7;
+/// Shortest sample, in seconds.
+pub const SAMPLE_SECONDS: f64 = 0.002;
+/// A measurement whose samples differ by more than this fraction of the median is noisy (UI-5).
+pub const NOISY_SPREAD: f64 = 0.10;
+
+/// The samples of one measurement, in ns per run, sorted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Samples {
+    pub ns: Vec<f64>,
+}
+
+impl Samples {
+    pub fn median(&self) -> f64 {
+        self.ns[self.ns.len() / 2]
+    }
+    /// `(max - min) / median`.
+    pub fn spread(&self) -> f64 {
+        (self.ns[self.ns.len() - 1] - self.ns[0]) / self.median().max(1e-300)
+    }
+    pub fn is_noisy(&self) -> bool {
+        self.spread() > NOISY_SPREAD
+    }
+}
+
+/// Times `f`: `f(true)` refills the input, `f(false)` runs one transform.
+pub fn measure<F: FnMut(bool)>(f: F) -> Samples {
+    measure_with(f, SAMPLE_SECONDS)
+}
+
+/// As `measure` with another shortest sample (tests use a short one).
+pub fn measure_with<F: FnMut(bool)>(mut f: F, sample_seconds: f64) -> Samples {
+    f(true);
+    f(false);
+    f(false);
+    let t0 = Instant::now();
+    let mut k = 0usize;
+    while t0.elapsed().as_secs_f64() < sample_seconds || k < 1 {
+        f(false);
+        k += 1;
+        if k.is_multiple_of(REFILL) {
+            f(true);
+        }
+    }
+    let per = t0.elapsed().as_secs_f64() / k as f64;
+    let reps = ((sample_seconds / per).ceil() as usize).max(1);
+    let mut ns: Vec<f64> = (0..SAMPLES)
+        .map(|_| {
+            f(true);
+            let s = Instant::now();
+            for i in 0..reps {
+                f(false);
+                if (i + 1).is_multiple_of(REFILL) {
+                    f(true);
+                }
+            }
+            s.elapsed().as_secs_f64() * 1e9 / reps as f64
+        })
+        .collect();
+    ns.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    Samples { ns }
+}
+
+/// Relative error of `got` against `want` (both interleaved re, im pairs).
+pub fn rel_error(got: impl Iterator<Item = (f64, f64)>, want: impl Iterator<Item = (f64, f64)>) -> f64 {
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for ((ar, ai), (br, bi)) in got.zip(want) {
+        num += (ar - br).powi(2) + (ai - bi).powi(2);
+        den += br * br + bi * bi;
+    }
+    (num / den.max(1e-300)).sqrt()
+}
+
+/// Whether a relative error is acceptable (UI-3: `1e-9`).
+pub fn is_correct(rel_error: f64) -> bool {
+    rel_error.is_finite() && rel_error < 1e-9
+}
+
+/// Random numbers in [-1, 1] (xorshift; the same as `four_way`, for every library and every run).
+pub fn random(n: usize) -> Vec<f64> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    (0..n)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        })
+        .collect()
+}

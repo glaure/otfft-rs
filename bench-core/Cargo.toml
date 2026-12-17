@@ -1,0 +1,13 @@
+[package]
+name = "otfft-bench-core"
+version = "0.0.1"
+edition = "2024"
+description = "Measuring, machine summary and profile file of the otfft-rs benchmark app"
+license = "MIT"
+publish = false
+
+[dependencies]
+otfft-rs = { path = ".." }
+rustfft = "6.4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

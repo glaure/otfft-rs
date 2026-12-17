@@ -1185,3 +1185,10 @@ D72: C++ OTFFT through the artefacts of its releases
 *   **Decision:** the app compares with the C++ OTFFT by loading the shared library `otfft_c` of a release of the DEWETRON repository at run time, chosen from its `manifest.json` and checked by SHA-256 (UI-20 to UI-22). Option A of the two considered; no C++ is built here. Option B (a shim built against static libraries and linked in) is not used.
 *   **Why:** the C++ project now ships exactly this: a C ABI (ABI 1), shared libraries, a manifest with hashes, the backend and the thread count per plan. The app then needs no C++ compiler and the C++ version can change without a new app.
 *   **Limit:** read, not run. `rc2` has no Linux AArch64 and no macOS x86-64 library (#112), needs OpenMP runtimes on Windows and Linux, and is a pre-release. The loader (UI-22) and the real-transform comparison (both n-bin spectra) are not built.
+
+
+D73: workspace with bench-core and bench-app beside the library
+---------------------------------------------------------------
+*   **Decision:** the root `Cargo.toml` keeps the `otfft-rs` package and gains `[workspace] members = ["bench-core", "bench-app"]`. `bench-core` (measuring, machine summary, profile file; dependencies `otfft-rs`, `rustfft`, `serde`, `serde_json` with `float_roundtrip`) and `bench-app` (binary `otfft-bench`; the `egui` window of D66 comes in a later step) are `publish = false` (D4). `cargo test` at the root tests only the library; CI runs `--workspace`.
+*   **Why:** UI-18, AGENTS.md rule 3: the library has no dependencies, and the app's dependencies (`serde`, later `egui`) stay out of the library's build and `Cargo.lock` for the library user. The first step is the command line and the profile because the profile is what we need from other CPUs, and the window can wait.
+*   **Limit:** `Cargo.lock` is shared by the workspace, so it changes with the app's dependencies; `benches/four_way.rs` and `bench-core/src/measure.rs` hold the same method twice until the shared crate of UI-18 exists. `serde_json` needs `float_roundtrip` for a profile to read back bit-equal.

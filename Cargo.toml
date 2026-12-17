@@ -7,6 +7,11 @@ license = "MIT"
 # private project: cargo publish is refused
 publish = false
 
+[workspace]
+# The benchmark app (docs/spec/benchui.md, UI-18): its own crates, so the library keeps no dependencies.
+# `cargo test` at the root still tests only this package; CI adds `--workspace`.
+members = ["bench-core", "bench-app"]
+
 [dependencies]
 
 [features]
