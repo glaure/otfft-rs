@@ -64,7 +64,7 @@ Rules
     library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
     The wrong results of UI-3 are shown as such, not as a speed.
     **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. Missing: the CSV export. (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
-*   **UI-7** `[planned]` Comparison libraries are optional, each off until it is found, each marked
+*   **UI-7** `[built]` Comparison libraries are optional, each off until it is found, each marked
     in the window as *found (version)* or *not found (why)*:
     *   **RustFFT** and `realfft`: compiled into the app. Always available.
     *   **FFTW** (`libfftw3`): loaded at run time (a system copy, or one that the user points to),
@@ -74,6 +74,7 @@ Rules
         release artefact (UI-20), loaded at run time. The app downloads it on the user's request (UI-21)
         or uses a copy the user points to; this repository builds no C++.
     A library that is not available costs nothing and does not stop the run.
+    **Built (RustFFT, `realfft`, C++ OTFFT):** the C++ library is loaded from a path (UI-22) and timed in place, forward, without scale, on one thread (`otfft_c_*_create_threads` with 1 thread, backend `AUTO`, which never picks AVX-512), as `fwd0` of otfft-rs; its result is checked against RustFFT or `realfft` like ours and its rows have `library: "otfft-cpp"`, the backend it used as `isa`, and its version in `libraries`. A length the library has no plan for gives no row. The window has a *C++ OTFFT library* line (path, *Load*, *Don't use*, the message) and the results get a line, a column and a ratio for it; the command line has `--cpp-lib FILE`. Missing: FFTW, the *found / not found* marks for RustFFT and FFTW, more than one thread count.
 *   **UI-8** `[planned]` A comparison is only between numbers from one run on one machine, as in
     AGENTS.md rule 9. The window and the exports never put in numbers from another machine, and the
     profile (UI-10) has every library's version next to its numbers.
@@ -159,7 +160,7 @@ Rules
     (macOS 15 or newer, with its own `libomp`); **missing: Linux AArch64 and macOS x86-64** (#112), so the
     NEON comparison on Linux and on Intel Macs waits for it. Needs on the user's machine: `libgomp.so.1` on
     Linux, `VCOMP140.DLL` and the Visual C++ runtime on Windows (the app says so when the load fails).
-    Not run by us yet: the files were read, not loaded.
+    The Windows file was loaded and run (UI-22); the Linux and macOS files only in CI (Linux) or not yet (macOS).
 *   **UI-21** `[planned]` *Get C++ OTFFT* in the window downloads the manifest and the file for this system
     from the release page of the C++ repository, after the user has seen the URL, the version and the
     size and agreed. The file is chosen from `manifest.json` by `os` and `arch` and `role` (never by its
@@ -171,9 +172,10 @@ Rules
     machine or the user (no identifier, no query beyond the file names). Without network, or with a file
     the user already has, *Choose file...* does the same offline. The app says which version it used, and
     the profile records it (UI-10). The command line has `otfft-bench fetch-cpp` for the same.
-*   **UI-22** `[planned]` The C interface is called through a thin loader in the app (one `unsafe` module
+*   **UI-22** `[built]` The C interface is called through a thin loader in the app (one `unsafe` module
     with the invariant stated and tested, AGENTS.md rule 4). A library whose interface version the app does
     not know is refused with both versions named, not called.
+    **Built:** `bench-core/src/cpp.rs` (the `libloading` crate opens the file; every `unsafe` block states its invariant; plans and buffers borrow the library and are not `Send`, CAPI-7; buffers come from `otfft_c_alloc`, CAPI-6). Errors: not loadable (with the hint about `libgomp` / the Visual C++ runtime), a function missing, another `otfft_c_abi_version` (`Abi { found, known }`), a status of the library. Tests (`bench-core/tests/cpp.rs`): a missing file and a library that is not otfft (`kernel32.dll`, `libm.so.6`) are refused; against a real library, complex lengths 1 to 100 (powers of two, mixed, 17) and real lengths 2 to 100 match the direct sum, odd real and zero length give a status, and a run has the rows and the version. The real-library tests run when `OTFFT_C_LIBRARY` names a file and otherwise say they are skipped; CI sets it on Linux and Windows from the `v11.6.0-rc2` artefact, checked against its `SHA256SUMS`. Not tested: an ABI version other than 1 (no such library exists), macOS (the file needs its own `libomp`). Run by hand on 2026-12-17 on Windows x86-64 with the `rc2` DLL: loads, version `11.6`, backend `avx2`, all rows of the quick preset correct.
 
 *   **UI-23** `[planned]` *Get FFTW* helps the user obtain `libfftw3` without us distributing it. The
     app never bundles, mirrors or re-hosts it, and the installer and our release pages never contain it.
@@ -222,6 +224,7 @@ Decided
 *   D76: the measuring thread pins itself and raises its priority by default; the noisy rule drops the smallest and the largest sample (UI-5).
 *   D77: installers: Inno Setup, AppImage plus tar.gz, universal dmg, one workflow, `cargo about` for the licence texts (UI-14).
 *   D78: on Windows a release `otfft-bench.exe` is a window program with no console; `otfft-bench-cli.exe` is the console program (UI-16).
+*   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

@@ -3,6 +3,7 @@
 //! the instruction set that `Isa::detect()` returns (`class: Some`, UI-4), and RustFFT or `realfft`.
 //! Every otfft-rs result is checked against RustFFT / `realfft` first and not timed when it is wrong (UI-3).
 
+use crate::cpp::Cpp;
 use crate::machine::MachineInfo;
 use crate::measure::{self, Samples};
 use crate::profile::{Library, Measurement, Profile, Settings};
@@ -10,7 +11,11 @@ use crate::sched;
 use otfft_rs::{Complex, ComplexFft, Direction, Isa, Kernel, RealFft, Scale};
 use realfft::RealFftPlanner;
 use rustfft::{FftPlanner, num_complex::Complex64};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The name of the C++ library in a profile.
+pub const CPP: &str = "otfft-cpp";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -131,7 +136,7 @@ fn class_plans(n: usize, isa: Isa) -> Vec<(Kernel, ComplexFft)> {
     Kernel::ALL.iter().filter_map(|&k| ComplexFft::with_kernel_isa(n, k, isa).ok().map(|f| (k, f))).collect()
 }
 
-fn complex_job(n: usize, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
+fn complex_job(n: usize, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> Vec<Measurement> {
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
     let src64: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
@@ -180,10 +185,61 @@ fn complex_job(n: usize, classes: bool, sample_seconds: f64) -> Vec<Measurement>
         sample_seconds,
     );
     out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
+    if let Some(cpp) = cpp {
+        out.extend(cpp_complex(cpp, n, &src, &want, sample_seconds));
+    }
     out
 }
 
-fn real_job(n: usize, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
+/// C++ OTFFT, complex, in place, no scale, one thread (UI-7). `None` when the library has no plan for `n`.
+fn cpp_complex(cpp: &Cpp, n: usize, src: &[Complex], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+    let plan = cpp.complex_plan(n).ok()?;
+    let mut buf = cpp.buffer(2 * n).ok()?;
+    let fill = |b: &mut [f64]| {
+        for (d, c) in b.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+            d[0] = c.re;
+            d[1] = c.im;
+        }
+    };
+    fill(buf.as_mut_slice());
+    plan.fwd0(&mut buf).ok()?;
+    let err = measure::rel_error(
+        buf.as_slice().as_chunks::<2>().0.iter().map(|p| (p[0], p[1])),
+        want.iter().map(|c| (c.re, c.im)),
+    );
+    let samples = measure::is_correct(err).then(|| {
+        measure::measure_with(
+            |refill| {
+                if refill {
+                    fill(buf.as_mut_slice())
+                } else {
+                    plan.fwd0(&mut buf).expect("plan and buffer match")
+                }
+            },
+            sample_seconds,
+        )
+    });
+    Some(measurement(Kind::Complex, CPP, n, Some(plan.isa().to_string()), None, samples))
+}
+
+/// C++ OTFFT, real: `n` doubles in, all `n` bins out, as `fwd0` of otfft-rs.
+fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], sample_seconds: f64) -> Option<Measurement> {
+    let plan = cpp.real_plan(n).ok()?;
+    let mut input = cpp.buffer(n).ok()?;
+    let mut out = cpp.buffer(2 * n).ok()?;
+    input.as_mut_slice().copy_from_slice(x);
+    plan.fwd0(&input, &mut out).ok()?;
+    let err = measure::rel_error(
+        out.as_slice().as_chunks::<2>().0.iter().take(n / 2 + 1).map(|p| (p[0], p[1])),
+        want.iter().map(|c| (c.re, c.im)),
+    );
+    let samples = measure::is_correct(err).then(|| {
+        measure::measure_with(|refill| if !refill { plan.fwd0(&input, &mut out).expect("plan and buffers match") }, sample_seconds)
+    });
+    Some(measurement(Kind::Real, CPP, n, Some(plan.isa().to_string()), None, samples))
+}
+
+fn real_job(n: usize, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> Vec<Measurement> {
     let x = measure::random(n);
     let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
     let mut sc = rplan.make_scratch_vec();
@@ -223,29 +279,34 @@ fn real_job(n: usize, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
         sample_seconds,
     );
     out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
+    if let Some(cpp) = cpp {
+        out.extend(cpp_real(cpp, n, &x, &want, sample_seconds));
+    }
     out
 }
 
 /// Times one job.
-pub fn measure_job(job: Job, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
+pub fn measure_job(job: Job, classes: bool, sample_seconds: f64, cpp: Option<&Cpp>) -> Vec<Measurement> {
     match job.kind {
-        Kind::Complex => complex_job(job.length, classes, sample_seconds),
-        Kind::Real => real_job(job.length, classes, sample_seconds),
+        Kind::Complex => complex_job(job.length, classes, sample_seconds, cpp),
+        Kind::Real => real_job(job.length, classes, sample_seconds, cpp),
     }
 }
 
 /// How a run is made.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     /// The shortest sample, in seconds.
     pub sample_seconds: f64,
     /// Pin the calling thread to its CPU and raise its priority for the run (D76).
     pub pin_and_raise: bool,
+    /// The C++ OTFFT library to compare with, if the user chose one (UI-7).
+    pub cpp: Option<Arc<Cpp>>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { sample_seconds: measure::SAMPLE_SECONDS, pin_and_raise: true }
+        Options { sample_seconds: measure::SAMPLE_SECONDS, pin_and_raise: true, cpp: None }
     }
 }
 
@@ -272,7 +333,7 @@ pub fn run(
             break;
         }
         progress(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length });
-        measurements.extend(measure_job(job, preset.classes(), sample_seconds));
+        measurements.extend(measure_job(job, preset.classes(), sample_seconds, options.cpp.as_deref()));
     }
     drop(guard);
     let mut kinds: Vec<String> = Vec::new();
@@ -292,6 +353,9 @@ pub fn run(
     ];
     if kinds.iter().any(|k| k == "real") {
         libraries.push(Library { name: "realfft".to_string(), version: "3.5.1".to_string() });
+    }
+    if let Some(cpp) = &options.cpp {
+        libraries.push(Library { name: CPP.to_string(), version: cpp.version().to_string() });
     }
     Profile::new(
         MachineInfo::detect(),

@@ -1,11 +1,13 @@
 //! The command line of the benchmark app (UI-16): `info` and `run`. Shared by `otfft-bench` (which
 //! runs it when given arguments) and `otfft-bench-cli`, the console program for Windows (D78).
 
+use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::run::{Options, Preset, run};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub const USAGE: &str = "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin]";
+pub const USAGE: &str = "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin] [--cpp-lib FILE]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -55,6 +57,16 @@ fn run_command(args: &[String]) -> i32 {
                 }
             },
             ("--out", Some(v)) => out = Some(v.clone()),
+            ("--cpp-lib", Some(v)) => match Cpp::load(std::path::Path::new(v)) {
+                Ok(c) => {
+                    eprintln!("C++ OTFFT {} loaded from {v}", c.version());
+                    options.cpp = Some(Arc::new(c));
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            },
             _ => {
                 eprintln!("{USAGE}");
                 return 2;

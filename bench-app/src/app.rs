@@ -3,9 +3,10 @@
 //! thread (`otfft-bench-core`); the window only draws and reads messages.
 
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
+use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile};
-use otfft_bench_core::run::{Job, Options, Preset, Progress, run};
+use otfft_bench_core::run::{CPP, Job, Options, Preset, Progress, run};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +29,11 @@ pub struct App {
     preset: Preset,
     /// Pin the measuring thread and raise its priority (D76); on by default.
     pin_and_raise: bool,
+    /// The C++ OTFFT library to compare with, once loaded (UI-7, UI-20).
+    cpp: Option<Arc<Cpp>>,
+    /// What the user typed as the path of that library.
+    cpp_path: String,
+    cpp_message: String,
     running: Option<Running>,
     profile: Option<Profile>,
     view: View,
@@ -45,6 +51,9 @@ impl App {
             machine: MachineInfo::detect(),
             preset: Preset::Quick,
             pin_and_raise: true,
+            cpp: None,
+            cpp_path: String::new(),
+            cpp_message: String::new(),
             running: None,
             profile: None,
             view: View::default(),
@@ -73,7 +82,7 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
-        let options = Options { sample_seconds, pin_and_raise: self.pin_and_raise };
+        let options = Options { sample_seconds, pin_and_raise: self.pin_and_raise, cpp: self.cpp.clone() };
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
@@ -164,6 +173,20 @@ impl App {
         self.review_window(ui.ctx());
     }
 
+    /// Loads the library at `cpp_path`, or says why not (UI-22).
+    fn load_cpp(&mut self) {
+        match Cpp::load(std::path::Path::new(self.cpp_path.trim())) {
+            Ok(c) => {
+                self.cpp_message = format!("C++ OTFFT {} loaded: it is timed next to the others.", c.version());
+                self.cpp = Some(Arc::new(c));
+            }
+            Err(e) => {
+                self.cpp = None;
+                self.cpp_message = e.to_string();
+            }
+        }
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.is_running(), |ui| {
@@ -183,6 +206,22 @@ impl App {
                 self.start(&ui.ctx().clone());
             }
         });
+        ui.add_enabled_ui(!self.is_running(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("C++ OTFFT library (optional):");
+                ui.add(egui::TextEdit::singleline(&mut self.cpp_path).hint_text("path to otfft_c .dll / .so / .dylib").desired_width(320.0));
+                if ui.button("Load").clicked() {
+                    self.load_cpp();
+                }
+                if self.cpp.is_some() && ui.button("Don't use").clicked() {
+                    self.cpp = None;
+                    self.cpp_message = "C++ OTFFT is not used.".to_string();
+                }
+            });
+        });
+        if !self.cpp_message.is_empty() {
+            ui.label(&self.cpp_message);
+        }
         if let Some(r) = &self.running {
             let (frac, text) = match &r.progress {
                 Some(p) => (p.done as f32 / p.total as f32, format!("{} N = {}, {} of {}", p.kind, p.length, p.done + 1, p.total)),
@@ -330,6 +369,7 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     if !kinds.contains(&view.kind.as_str()) {
         view.kind = kinds.first().map_or("complex", |k| *k).to_string();
     }
+    let has_cpp = p.measurements.iter().any(|m| m.library == CPP);
     let has_classes = p.measurements.iter().any(|m| m.class.is_some());
     ui.horizontal(|ui| {
         for k in &kinds {
@@ -345,8 +385,10 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     lengths.sort_unstable();
     lengths.dedup();
     ui.label(format!(
-        "One {kind} forward transform, one thread (lower is better). Ratio: {other}'s time divided by otfft-rs's; above 1, otfft-rs is faster. Dots: lengths that are not powers of two."
+        "One {kind} forward transform, one thread (lower is better). Ratio: the other library's time divided by otfft-rs's; above 1, otfft-rs is faster. Dots: lengths that are not powers of two."
     ));
+    let libs: Vec<&str> =
+        ["otfft-rs", other, CPP].into_iter().filter(|l| *l != CPP || has_cpp).collect();
     let mut classes: Vec<String> =
         p.measurements.iter().filter(|m| m.kind == kind).filter_map(|m| m.class.clone()).collect();
     classes.sort();
@@ -359,7 +401,7 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
                 .filter_map(|&n| median(p, &kind, lib, class, n).map(|t| [(n as f64).log2(), t.log10()]))
                 .collect()
         };
-        for lib in ["otfft-rs", other] {
+        for lib in libs.iter().copied() {
             plot.line(Line::new(lib, PlotPoints::from(points(lib, None, true))));
             let dots = points(lib, None, false);
             if !dots.is_empty() {
@@ -378,6 +420,10 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
             ui.strong("otfft-rs (ns)");
             ui.strong(format!("{other} (ns)"));
             ui.strong(format!("{other} / otfft-rs"));
+            if has_cpp {
+                ui.strong("C++ OTFFT (ns)");
+                ui.strong("C++ OTFFT / otfft-rs");
+            }
             if has_classes {
                 ui.strong("fastest class");
                 ui.strong("(ns)");
@@ -391,6 +437,13 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
                     (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
                     _ => ui.label("-"),
                 };
+                if has_cpp {
+                    cell(p, &kind, CPP, n, ui);
+                    match (median(p, &kind, CPP, None, n), median(p, &kind, "otfft-rs", None, n)) {
+                        (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
+                        _ => ui.label("-"),
+                    };
+                }
                 if has_classes {
                     match fastest_class(p, &kind, n) {
                         Some((c, t)) => {
@@ -500,6 +553,17 @@ mod tests {
         app.view.classes = true;
         frame(&mut app, &ctx);
         app.view.kind = "real".to_string();
+        frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn a_library_that_does_not_load_is_explained_and_not_used() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.cpp_path = "no-such-otfft-library.dll".to_string();
+        app.load_cpp();
+        assert!(app.cpp.is_none());
+        assert!(app.cpp_message.contains("cannot load"), "{}", app.cpp_message);
         frame(&mut app, &ctx);
     }
 

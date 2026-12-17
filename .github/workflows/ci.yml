@@ -23,5 +23,17 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Get the C++ OTFFT library for the loader tests (UI-22)
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v11.6.0-rc2
+          if [ "$RUNNER_OS" = Windows ]; then file=otfft_c-windows-x86_64.dll; else file=libotfft_c-linux-x86_64.so; fi
+          mkdir -p "$RUNNER_TEMP/cpp"
+          gh release download "$tag" -R DEWETRON/otfft -p "$file" -p SHA256SUMS -D "$RUNNER_TEMP/cpp"
+          (cd "$RUNNER_TEMP/cpp" && grep -F "$file" SHA256SUMS | sha256sum -c -)
+          echo "OTFFT_C_LIBRARY=$RUNNER_TEMP/cpp/$file" >> "$GITHUB_ENV"
       - run: cargo test --locked --workspace
       - run: cargo clippy --all-targets --locked --workspace
