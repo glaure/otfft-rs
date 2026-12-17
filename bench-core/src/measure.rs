@@ -1,6 +1,7 @@
 //! The measuring method of `benches/four_way.rs` (the C++ benchmark's method, UI-3): the input is
 //! refilled every `REFILL` runs, 7 samples of at least 2 ms each.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// Runs between two refills of the input (a transform in place destroys its input).
@@ -43,13 +44,26 @@ pub fn measure<F: FnMut(bool)>(f: F) -> Samples {
 }
 
 /// As `measure` with another shortest sample (tests use a short one).
-pub fn measure_with<F: FnMut(bool)>(mut f: F, sample_seconds: f64) -> Samples {
+pub fn measure_with<F: FnMut(bool)>(f: F, sample_seconds: f64) -> Samples {
+    measure_cancellable(f, sample_seconds, &AtomicBool::new(false)).expect("nobody cancels")
+}
+
+/// As `measure_with`, until `cancel` is set: it is looked at during the calibration and before every
+/// sample (UI-1). `None` when it was set; there are no samples then.
+pub fn measure_cancellable<F: FnMut(bool)>(mut f: F, sample_seconds: f64, cancel: &AtomicBool) -> Option<Samples> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    if cancelled() {
+        return None;
+    }
     f(true);
     f(false);
     f(false);
     let t0 = Instant::now();
     let mut k = 0usize;
     while t0.elapsed().as_secs_f64() < sample_seconds || k < 1 {
+        if cancelled() {
+            return None;
+        }
         f(false);
         k += 1;
         if k.is_multiple_of(REFILL) {
@@ -60,6 +74,9 @@ pub fn measure_with<F: FnMut(bool)>(mut f: F, sample_seconds: f64) -> Samples {
     let reps = ((sample_seconds / per).ceil() as usize).max(1);
     let mut ns: Vec<f64> = (0..SAMPLES)
         .map(|_| {
+            if cancelled() {
+                return None;
+            }
             f(true);
             let s = Instant::now();
             for i in 0..reps {
@@ -68,11 +85,11 @@ pub fn measure_with<F: FnMut(bool)>(mut f: F, sample_seconds: f64) -> Samples {
                     f(true);
                 }
             }
-            s.elapsed().as_secs_f64() * 1e9 / reps as f64
+            Some(s.elapsed().as_secs_f64() * 1e9 / reps as f64)
         })
-        .collect();
+        .collect::<Option<_>>()?;
     ns.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    Samples { ns }
+    Some(Samples { ns })
 }
 
 /// Relative error of `got` against `want` (both interleaved re, im pairs).
@@ -101,4 +118,40 @@ pub fn random(n: usize) -> Vec<f64> {
             (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_stops_before_the_next_sample() {
+        let cancel = AtomicBool::new(false);
+        let mut samples_begun = 0;
+        let mut calibrated = false;
+        let t0 = Instant::now();
+        let r = measure_cancellable(
+            |refill| {
+                // the first refill is the warm-up, the next one (after the calibration) opens sample 1
+                if refill && calibrated {
+                    samples_begun += 1;
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                calibrated |= !refill && t0.elapsed().as_secs_f64() > 0.02;
+                if !refill {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            },
+            0.02,
+            &cancel,
+        );
+        assert!(r.is_none());
+        assert_eq!(samples_begun, 1);
+    }
+
+    #[test]
+    fn a_set_flag_runs_nothing() {
+        let r = measure_cancellable(|_| panic!("must not run"), 0.001, &AtomicBool::new(true));
+        assert!(r.is_none());
+    }
 }

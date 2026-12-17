@@ -6,17 +6,19 @@ use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::fetch;
 use otfft_bench_core::machine::MachineInfo;
-use otfft_bench_core::profile::{Measurement, Profile};
+use otfft_bench_core::profile::{Measurement, Profile, Settings};
 use otfft_bench_core::fftw::{self, Fftw};
-use otfft_bench_core::run::{CPP, FFTW, Job, Options, Preset, Progress, run};
+use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, run_live};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 enum Msg {
     Progress(Progress),
+    Measured(Vec<Measurement>),
     Done(Box<Profile>),
 }
 
@@ -48,6 +50,25 @@ struct Running {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     progress: Option<Progress>,
+    started: Instant,
+    /// How long the whole run will take, estimated when the last length began.
+    estimate: Option<Duration>,
+    /// The measurements of the lengths that are finished, to show while the run goes.
+    partial: Profile,
+}
+
+/// The duration of the whole run, from the time that `fraction` of its work took. Nothing before some work is done.
+fn estimate_total(elapsed: Duration, fraction: f64) -> Option<Duration> {
+    (fraction > 0.0 && elapsed >= Duration::from_secs(1)).then(|| elapsed.div_f64(fraction))
+}
+
+fn time_left(estimate: Option<Duration>, elapsed: Duration) -> String {
+    let Some(total) = estimate else { return "estimating the time left".to_string() };
+    match total.saturating_sub(elapsed).as_secs() {
+        0..10 => "a few seconds left".to_string(),
+        s @ 10..60 => format!("about {} s left", s / 10 * 10),
+        s => format!("about {} min left", (s + 30) / 60),
+    }
 }
 
 pub struct App {
@@ -126,14 +147,26 @@ impl App {
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
-            let profile = run(preset, &jobs, &options, &cancel2, &mut |p| {
-                let _ = progress_tx.send(Msg::Progress(p));
+            let profile = run_live(preset, &jobs, &options, &cancel2, &mut |e| {
+                let _ = progress_tx.send(match e {
+                    Event::Started(p) => Msg::Progress(p),
+                    Event::Measured(rows) => Msg::Measured(rows.to_vec()),
+                });
                 ctx3.request_repaint();
             });
             let _ = tx.send(Msg::Done(Box::new(profile)));
             ctx2.request_repaint();
         });
-        self.running = Some(Running { rx, cancel, progress: None });
+        let settings = Settings {
+            preset: preset.name().to_string(),
+            kinds: Vec::new(),
+            lengths: Vec::new(),
+            pin_and_raise: self.pin_and_raise,
+            pinned_cpu: None,
+            priority_raised: false,
+        };
+        let partial = Profile::new(self.machine.clone(), settings, Vec::new(), Vec::new());
+        self.running = Some(Running { rx, cancel, progress: None, started: Instant::now(), estimate: None, partial });
         self.profile = None;
         self.saved = None;
         self.review = None;
@@ -154,7 +187,11 @@ impl App {
         let mut done = None;
         while let Ok(m) = r.rx.try_recv() {
             match m {
-                Msg::Progress(p) => r.progress = Some(p),
+                Msg::Progress(p) => {
+                    r.estimate = estimate_total(r.started.elapsed(), p.fraction).or(r.estimate);
+                    r.progress = Some(p);
+                }
+                Msg::Measured(rows) => r.partial.measurements.extend(rows),
                 Msg::Done(p) => done = Some(*p),
             }
         }
@@ -204,8 +241,11 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             self.controls(ui);
             ui.separator();
-            if let Some(p) = self.profile.clone() {
+            let partial = self.running.as_ref().map(|r| &r.partial).filter(|p| !p.measurements.is_empty());
+            if let Some(p) = self.profile.as_ref().or(partial).cloned() {
                 results(ui, &p, &mut self.view);
+            } else if self.is_running() {
+                ui.label("The results appear here as each length is finished.");
             } else {
                 ui.label("No results yet. Press Start.");
             }
@@ -550,11 +590,13 @@ impl App {
         });
         if let Some(r) = &self.running {
             let (frac, text) = match &r.progress {
-                Some(p) => (p.done as f32 / p.total as f32, format!("{} N = {}, {} of {}", p.kind, p.length, p.done + 1, p.total)),
+                Some(p) => (p.fraction as f32, format!("{} N = {}, {} of {}, {}", p.kind, p.length, p.done + 1, p.total, time_left(r.estimate, r.started.elapsed()))),
                 None => (0.0, "starting".to_string()),
             };
             let text = if self.cancelled { format!("cancelling... {text}") } else { text };
             ui.add(egui::ProgressBar::new(frac).text(text));
+            // the time left counts down between two lengths
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         } else if self.cancelled && self.profile.is_some() {
             ui.label("Cancelled: the results so far are kept.");
         }
@@ -1053,6 +1095,46 @@ mod tests {
         assert_eq!(one.isa.as_deref(), Some(p.machine.detected_isa.as_str()));
         app.profile = Some(p);
         frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn results_are_there_before_the_run_ends() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, complex_jobs(&[16]), 0.0005);
+        let (tx, rx) = channel();
+        // take the place of the measuring thread, so the run cannot end under the test
+        app.running.as_mut().unwrap().rx = rx;
+        let row = Measurement {
+            kind: "complex".to_string(),
+            length: 16,
+            library: "otfft-rs".to_string(),
+            isa: Some(app.machine.detected_isa.clone()),
+            class: None,
+            threads: 1,
+            median_ns: Some(100.0),
+            noisy: false,
+            correct: true,
+            samples_ns: vec![100.0; 7],
+        };
+        tx.send(Msg::Measured(vec![row])).unwrap();
+        frame(&mut app, &ctx);
+        let r = app.running.as_ref().expect("still running");
+        assert!(app.profile.is_none(), "nothing to save yet");
+        assert_eq!(median(&r.partial, "complex", "otfft-rs", None, 16), Some(100.0));
+        app.cancel();
+    }
+
+    #[test]
+    fn the_time_left_follows_the_share_of_the_work() {
+        let s = Duration::from_secs;
+        assert_eq!(estimate_total(s(5), 0.0), None);
+        assert_eq!(estimate_total(Duration::from_millis(200), 0.01), None);
+        assert_eq!(estimate_total(s(30), 0.25), Some(s(120)));
+        assert_eq!(time_left(None, s(3)), "estimating the time left");
+        assert_eq!(time_left(Some(s(120)), s(30)), "about 2 min left");
+        assert_eq!(time_left(Some(s(120)), s(75)), "about 40 s left");
+        assert_eq!(time_left(Some(s(120)), s(130)), "a few seconds left");
     }
 
     #[test]

@@ -105,7 +105,8 @@ fn a_cancelled_run_keeps_what_it_has() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
-    assert_eq!(p.measurements.len(), 4, "two lengths of three were measured");
+    assert_eq!(p.measurements.len(), 2, "the first length is kept, the second stops before it measures");
+    assert!(p.measurements.iter().all(|m| m.length == 16 && m.correct));
 }
 
 fn rows(jobs: &[Job], classes: bool) -> Vec<otfft_bench_core::profile::Measurement> {
@@ -180,4 +181,46 @@ fn the_profile_records_the_pinning_and_old_files_without_it_are_read() {
     }
     let old = Profile::from_json(&v.to_string()).unwrap();
     assert!(!old.settings.pin_and_raise && old.settings.pinned_cpu.is_none());
+}
+
+/// UI-1: the rows arrive job by job, and together they are the profile.
+#[test]
+fn a_live_run_hands_out_the_rows_of_each_job() {
+    use otfft_bench_core::run::{Event, run_live};
+    let mut batches = Vec::new();
+    let mut fractions = Vec::new();
+    let p = run_live(Preset::Quick, &complex_jobs(&[16, 64, 256]), &quick(), &AtomicBool::new(false), &mut |e| match e {
+        Event::Started(s) => fractions.push(s.fraction),
+        Event::Measured(rows) => batches.push(rows.to_vec()),
+    });
+    assert_eq!(batches.len(), 3);
+    assert_eq!(batches.concat(), p.measurements);
+    assert_eq!(fractions[0], 0.0);
+    assert!(fractions.windows(2).all(|w| w[0] < w[1]) && fractions[2] < 1.0);
+}
+
+/// UI-1: a cancel does not wait for the end of the length; with samples this long that would take seconds.
+#[test]
+fn a_cancel_stops_inside_a_job() {
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        c.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let options = otfft_bench_core::run::Options { sample_seconds: 0.25, pin_and_raise: false, ..Default::default() };
+    let t0 = std::time::Instant::now();
+    let p = run(Preset::Quick, &complex_jobs(&[64]), &options, &cancel, &mut |_| {});
+    t.join().unwrap();
+    assert!(t0.elapsed() < std::time::Duration::from_millis(1600), "{:?}", t0.elapsed());
+    assert!(p.measurements.is_empty(), "an interrupted measurement is no row, and not a wrong result");
+}
+
+/// UI-1: a long length is a larger part of the run than a short one.
+#[test]
+fn a_job_weighs_more_when_it_is_longer() {
+    use otfft_bench_core::run::job_weight;
+    let scope = Preset::Standard.scope(4);
+    let w = |n| job_weight(complex_jobs(&[n])[0], &scope);
+    assert!(w(1 << 22) > 20.0 * w(1 << 10));
 }

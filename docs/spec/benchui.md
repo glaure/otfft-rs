@@ -23,7 +23,7 @@ Rules
     bar, the time left as an estimate), and the results (UI-6). The window stays responsive while
     the measurement runs on its own thread (UI-5); cancel stops within one sample (about 2 ms plus
     one transform) and keeps the results so far.
-    **Built:** The window is `otfft-bench` without arguments (`bench-app/src/app.rs`, `egui`, D74): machine summary, the preset (Quick, Standard or Profile), *Start* and *Cancel*, a progress bar, the results as a chart (`egui_plot`, one line per library) and a table. Gaps: cancel stops between two lengths, not within one sample; the results appear when the run ends, not length by length; no time-left estimate. Frames are drawn without a window system in `the_window_draws_when_idle`, `a_run_reaches_results_and_the_review_then_a_saved_file` and `cancel_keeps_the_results_so_far`; the window was opened and looked at once, on Windows only.
+    **Built:** The window is `otfft-bench` without arguments (`bench-app/src/app.rs`, `egui`, D74): machine summary, the preset (Quick, Standard or Profile), *Start* and *Cancel*, a progress bar, the results as a chart (`egui_plot`, one line per library) and a table. Cancel is looked at before every sample; the interrupted measurement gives no row and the finished ones are kept (`cancel_stops_before_the_next_sample`, `a_set_flag_runs_nothing`, `a_cancel_stops_inside_a_job`, `a_cancelled_run_keeps_what_it_has`); planning (`FFTW_MEASURE` most of all) is not interrupted. The results appear length by length (`a_live_run_hands_out_the_rows_of_each_job`, `results_are_there_before_the_run_ends`). The bar and the time left go by an estimated cost per length (D83; `a_job_weighs_more_when_it_is_longer`, `the_time_left_follows_the_share_of_the_work`). Frames are drawn without a window system in `the_window_draws_when_idle`, `a_run_reaches_results_and_the_review_then_a_saved_file` and `cancel_keeps_the_results_so_far`; the window was opened and looked at once, on Windows only.
 *   **UI-2** `[built]` Three presets and a custom form. *Quick* (under 1 minute): complex forward,
     powers of two 2^4 to 2^20 in steps of two, `ComplexFft::new` only. *Standard* (a few minutes):
     complex and real, power-of-two lengths 2^4 to 2^22, a set of smooth lengths and a few primes, all
@@ -231,6 +231,7 @@ Decided
 *   D82: the Profile preset: every available instruction set, default-class rows, and thread rows measured unpinned (UI-2, UI-4).
 *   D81: FFTW is loaded at run time, found on the system or downloaded (Windows x86-64) with a pinned SHA-256, and timed like the others (UI-7, UI-23).
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
+*   D83: progress and time left go by an estimated cost per length (UI-1).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions
