@@ -100,7 +100,10 @@ jobs:
           if (Test-Path "$dir\otfft-bench.exe") { throw 'the uninstaller left the app behind' }
       - name: Smoke test, installed (Linux)
         if: runner.os == 'Linux'
-        run: dist/*.AppImage --appimage-extract-and-run run --preset quick --out profile.json
+        run: |
+          # unpack (no FUSE on the runner) and start the AppRun of the image; the runtime itself would parse the app's options
+          (cd dist && ./*.AppImage --appimage-extract > /dev/null)
+          dist/squashfs-root/AppRun run --preset quick --out profile.json
       - name: Smoke test, installed (macOS)
         if: runner.os == 'macOS'
         run: |
