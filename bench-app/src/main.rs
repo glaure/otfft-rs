@@ -1,0 +1,83 @@
+//! `otfft-bench`: the command line of the benchmark app (UI-16). The window comes next.
+//!
+//! ```text
+//! otfft-bench info
+//! otfft-bench run [--preset quick] [--out FILE]
+//! ```
+
+use otfft_bench_core::machine::MachineInfo;
+use otfft_bench_core::measure::SAMPLE_SECONDS;
+use otfft_bench_core::run::{Preset, run};
+use std::sync::atomic::AtomicBool;
+
+const USAGE: &str = "usage: otfft-bench info | run [--preset quick] [--out FILE]";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("info") => println!("{}", serde_json_pretty(&MachineInfo::detect())),
+        Some("run") => std::process::exit(run_command(&args[1..])),
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn serde_json_pretty(m: &MachineInfo) -> String {
+    format!(
+        "{}\n{} {}, {} logical CPUs, detected {}, available {}\nflags: {}",
+        m.cpu_brand,
+        m.os,
+        m.arch,
+        m.logical_cpus,
+        m.detected_isa,
+        m.available_isas.join(" "),
+        m.features.join(" ")
+    )
+}
+
+fn run_command(args: &[String]) -> i32 {
+    let mut preset = Preset::Quick;
+    let mut out: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.next()) {
+            ("--preset", Some(v)) => match Preset::from_name(v) {
+                Some(p) => preset = p,
+                None => {
+                    eprintln!("unknown preset {v:?} (only quick exists so far)");
+                    return 2;
+                }
+            },
+            ("--out", Some(v)) => out = Some(v.clone()),
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let profile = run(preset, &preset.lengths(), SAMPLE_SECONDS, &cancel, &mut |p| {
+        eprintln!("[{}/{}] N = {} ({})", p.done + 1, p.total, p.length, p.library);
+    });
+    let wrong = profile.measurements.iter().filter(|m| !m.correct).count();
+    let noisy = profile.measurements.iter().filter(|m| m.noisy).count();
+    if let Some(path) = out {
+        if let Err(e) = std::fs::write(&path, profile.to_json()) {
+            eprintln!("cannot write {path}: {e}");
+            return 1;
+        }
+        eprintln!("profile written to {path}");
+    } else {
+        print!("{}", profile.to_json());
+    }
+    if noisy > 0 {
+        eprintln!("{noisy} measurement(s) are noisy (samples differ by more than 10%)");
+    }
+    if wrong > 0 {
+        eprintln!("{wrong} wrong result(s)");
+        return 1;
+    }
+    0
+}

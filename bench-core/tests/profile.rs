@@ -1,0 +1,102 @@
+//! UI-19: the profile writer and reader, the privacy of the file, the check of results.
+
+use otfft_bench_core::machine::{MachineInfo, clean_brand};
+use otfft_bench_core::measure::{Samples, is_correct, measure_with, rel_error};
+use otfft_bench_core::profile::{Profile, ProfileError, VERSION};
+use otfft_bench_core::run::{Preset, run};
+use std::sync::atomic::AtomicBool;
+
+fn small_profile() -> Profile {
+    run(Preset::Quick, &[16, 64, 1000], 0.0005, &AtomicBool::new(false), &mut |_| {})
+}
+
+#[test]
+fn a_profile_round_trips_through_json() {
+    let p = small_profile();
+    assert_eq!(p.measurements.len(), 6, "two libraries, three lengths");
+    assert!(p.measurements.iter().all(|m| m.correct && m.samples_ns.len() == 7 && m.median_ns.is_some()));
+    let back = Profile::from_json(&p.to_json()).unwrap();
+    assert_eq!(back, p);
+}
+
+#[test]
+fn unknown_keys_are_ignored() {
+    let mut v: serde_json::Value = serde_json::from_str(&small_profile().to_json()).unwrap();
+    v["future_key"] = serde_json::json!({"a": 1});
+    v["machine"]["future_cache_sizes"] = serde_json::json!([32768]);
+    v["measurements"][0]["future"] = serde_json::json!(true);
+    assert!(Profile::from_json(&v.to_string()).is_ok());
+}
+
+#[test]
+fn another_version_or_format_is_refused_with_its_name() {
+    let mut v: serde_json::Value = serde_json::from_str(&small_profile().to_json()).unwrap();
+    v["version"] = serde_json::json!(2);
+    assert_eq!(Profile::from_json(&v.to_string()).unwrap_err(), ProfileError::WrongVersion(2));
+    assert!(Profile::from_json(&v.to_string()).unwrap_err().to_string().contains('2'));
+    v["version"] = serde_json::json!(VERSION);
+    v["format"] = serde_json::json!("something-else");
+    assert_eq!(Profile::from_json(&v.to_string()).unwrap_err(), ProfileError::WrongFormat("something-else".into()));
+    assert!(matches!(Profile::from_json("not json"), Err(ProfileError::Invalid(_))));
+    assert!(matches!(Profile::from_json("{}"), Err(ProfileError::WrongFormat(_))));
+}
+
+#[test]
+fn the_file_has_no_user_or_host_name_and_no_path() {
+    let text = small_profile().to_json();
+    for var in ["USERNAME", "USER", "LOGNAME", "COMPUTERNAME", "HOSTNAME", "USERPROFILE", "HOME"] {
+        if let Ok(value) = std::env::var(var) {
+            // short values (a user called "a") would match by accident
+            if value.len() >= 4 {
+                assert!(!text.contains(&value), "the profile contains {var} = {value}");
+            }
+        }
+    }
+    let cwd = std::env::current_dir().unwrap();
+    assert!(!text.contains(&cwd.to_string_lossy().replace('\\', "\\\\")), "the profile contains the working folder");
+}
+
+#[test]
+fn the_machine_summary_is_filled() {
+    let m = MachineInfo::detect();
+    assert!(m.logical_cpus >= 1);
+    assert!(!m.os.is_empty() && !m.arch.is_empty() && !m.cpu_brand.is_empty());
+    assert!(m.available_isas.contains(&m.detected_isa), "the detected set is available");
+    assert!(m.available_isas.contains(&"scalar".to_string()));
+    assert_eq!(clean_brand("  Intel(R)   Core(TM)  i7 "), "Intel(R) Core(TM) i7");
+}
+
+#[test]
+fn a_wrong_result_is_not_correct_and_a_right_one_is() {
+    let a = [(1.0, 2.0), (3.0, -4.0)];
+    let mut b = a;
+    assert!(is_correct(rel_error(a.iter().copied(), b.iter().copied())));
+    b[1].0 += 1e-3;
+    assert!(!is_correct(rel_error(a.iter().copied(), b.iter().copied())));
+    assert!(!is_correct(f64::NAN));
+}
+
+#[test]
+fn measure_gives_seven_sorted_samples_and_flags_noise() {
+    let mut x = 0u64;
+    let s = measure_with(|refill| if !refill { x = std::hint::black_box(x + 1) }, 0.0005);
+    assert_eq!(s.ns.len(), 7);
+    assert!(s.ns.windows(2).all(|w| w[0] <= w[1]));
+    assert!(s.median() > 0.0);
+    let quiet = Samples { ns: vec![100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0] };
+    let noisy = Samples { ns: vec![100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 150.0] };
+    assert!(!quiet.is_noisy() && noisy.is_noisy());
+}
+
+#[test]
+fn a_cancelled_run_keeps_what_it_has() {
+    let cancel = AtomicBool::new(false);
+    let mut seen = 0;
+    let p = run(Preset::Quick, &[16, 64, 256], 0.0005, &cancel, &mut |_| {
+        seen += 1;
+        if seen == 2 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert_eq!(p.measurements.len(), 4, "two lengths of three were measured");
+}

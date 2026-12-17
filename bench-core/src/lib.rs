@@ -1,0 +1,7 @@
+//! The measuring code, the machine summary and the profile file of the benchmark app
+//! (`docs/spec/benchui.md`). No window here: the app and its command line use this crate.
+
+pub mod machine;
+pub mod measure;
+pub mod profile;
+pub mod run;
