@@ -39,7 +39,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in
-            Linux) sudo apt-get update -qq && sudo apt-get install -y libfftw3-3 ;;
+            Linux) sudo apt-get update -qq && sudo apt-get install -y libfftw3-double3 ;;
             macOS) brew install fftw ;;
             Windows) cargo run --locked -q -p otfft-bench-app --bin otfft-bench-cli -- fetch-fftw --yes ;;
           esac
