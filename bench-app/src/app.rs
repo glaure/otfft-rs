@@ -2,7 +2,7 @@
 //! table (UI-6), and saving the profile after a review (UI-11, UI-12). The measuring runs on its own
 //! thread (`otfft-bench-core`); the window only draws and reads messages.
 
-use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
+use egui_plot::{Bar, BarChart, GridMark, HLine, Legend, Line, Plot, PlotPoints, Points};
 use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::fetch;
 use otfft_bench_core::machine::MachineInfo;
@@ -757,15 +757,16 @@ fn custom_form(ui: &mut egui::Ui, c: &mut Custom) {
     });
 }
 
-/// What the results area shows: the kind and whether each class gets a line in the chart.
+/// What the results area shows: the kind, lines or bars, and whether each class gets a line.
 pub struct View {
     kind: String,
     classes: bool,
+    bars: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { kind: "complex".to_string(), classes: false }
+        View { kind: "complex".to_string(), classes: false, bars: false }
     }
 }
 
@@ -818,7 +819,10 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
         for k in &kinds {
             ui.selectable_value(&mut view.kind, k.to_string(), *k);
         }
-        if has_classes {
+        ui.separator();
+        ui.selectable_value(&mut view.bars, false, "Lines");
+        ui.selectable_value(&mut view.bars, true, "Bars");
+        if has_classes && !view.bars {
             ui.checkbox(&mut view.classes, "a line for each class");
         }
     });
@@ -827,14 +831,22 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     let mut lengths: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind).map(|m| m.length).collect();
     lengths.sort_unstable();
     lengths.dedup();
+    let chart_note = if view.bars {
+        "Bars: time relative to otfft-rs at the same length; a bar above 1 is slower than otfft-rs."
+    } else {
+        "Dots: lengths that are not powers of two."
+    };
     ui.label(format!(
-        "One {kind} forward transform, one thread (lower is better). Ratio: the other library's time divided by otfft-rs's; above 1, otfft-rs is faster. Dots: lengths that are not powers of two."
+        "One {kind} forward transform, one thread (lower is better). Ratio: the other library's time divided by otfft-rs's; above 1, otfft-rs is faster. {chart_note}"
     ));
     let libs: Vec<&str> = ["otfft-rs", other].into_iter().chain(extras.iter().map(|(l, _)| *l)).collect();
     let mut classes: Vec<String> =
         p.measurements.iter().filter(|m| m.kind == kind).filter_map(|m| m.class.clone()).collect();
     classes.sort();
     classes.dedup();
+    if view.bars {
+        bar_plot(ui, p, &kind, &libs, &lengths);
+    } else {
     Plot::new("times").legend(Legend::default()).height(260.0).x_axis_label("log2 N").y_axis_label("log10 ns").show(ui, |plot| {
         let points = |lib: &str, class: Option<&str>, pow2: bool| -> Vec<[f64; 2]> {
             lengths
@@ -856,6 +868,7 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
             }
         }
     });
+    }
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("table").striped(true).show(ui, |ui| {
             ui.strong("N");
@@ -904,6 +917,47 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
         isa_table(ui, p, &kind, &lengths);
         thread_table(ui, p, &kind);
     });
+}
+
+/// For each library, its time divided by that of otfft-rs, as (index into `lengths`, ratio). A length where
+/// either has no correct measurement has no entry.
+fn relative_times(p: &Profile, kind: &str, libs: &[&str], lengths: &[usize]) -> Vec<Vec<(usize, f64)>> {
+    libs.iter()
+        .map(|lib| {
+            lengths
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &n)| Some((i, median(p, kind, lib, None, n)? / median(p, kind, "otfft-rs", None, n)?)))
+                .collect()
+        })
+        .collect()
+}
+
+/// One group of bars per length, one bar per library, with a line at otfft-rs's 1.
+fn bar_plot(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: &[usize]) {
+    let width = 0.8 / libs.len() as f64;
+    let names: Vec<String> = lengths
+        .iter()
+        .map(|n| if n.is_power_of_two() { format!("2^{}", n.ilog2()) } else { n.to_string() })
+        .collect();
+    let count = names.len();
+    Plot::new("bars")
+        .legend(Legend::default())
+        .height(260.0)
+        .x_axis_label("N")
+        .y_axis_label("time / otfft-rs")
+        .include_y(0.0)
+        // one mark per length, labelled with the length and not with its position
+        .x_grid_spacer(move |_| (0..count).map(|i| GridMark { value: i as f64, step_size: 1.0 }).collect())
+        .x_axis_formatter(move |mark, _| names.get(mark.value.round() as usize).cloned().unwrap_or_default())
+        .show(ui, |plot| {
+            for (j, (lib, times)) in libs.iter().zip(relative_times(p, kind, libs, lengths)).enumerate() {
+                let offset = (j as f64 - (libs.len() - 1) as f64 / 2.0) * width;
+                let bars = times.into_iter().map(|(i, r)| Bar::new(i as f64 + offset, r).width(width * 0.95)).collect();
+                plot.bar_chart(BarChart::new(*lib, bars));
+            }
+            plot.hline(HLine::new("", 1.0).color(egui::Color32::GRAY));
+        });
 }
 
 /// The fastest class per instruction set at the powers of two, for a profile that has more than one set.
@@ -1305,6 +1359,41 @@ mod tests {
             want("C++ OTFFT", 90.0, 55.0),
             want("FFTW", 80.0, 45.0),
         ]);
+    }
+
+    #[test]
+    fn the_bars_are_times_relative_to_otfft_rs_and_draw() {
+        let row = |library: &str, length: usize, ns: Option<f64>| Measurement {
+            kind: "complex".to_string(),
+            length,
+            library: library.to_string(),
+            isa: (library == "otfft-rs").then(|| MachineInfo::detect().detected_isa),
+            class: None,
+            threads: 1,
+            median_ns: ns,
+            noisy: false,
+            correct: ns.is_some(),
+            samples_ns: ns.map(|t| vec![t; 7]).unwrap_or_default(),
+        };
+        let rows = vec![
+            row("otfft-rs", 16, Some(100.0)),
+            row("rustfft", 16, Some(150.0)),
+            row("otfft-rs", 60, Some(400.0)),
+            row("rustfft", 60, Some(200.0)),
+            row("otfft-rs", 64, None),
+            row("rustfft", 64, Some(900.0)),
+        ];
+        let settings = Settings { preset: "quick".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false };
+        let p = Profile::new(MachineInfo::detect(), settings, Vec::new(), rows);
+        let got = relative_times(&p, "complex", &["otfft-rs", "rustfft"], &[16, 60, 64]);
+        assert_eq!(got, vec![vec![(0, 1.0), (1, 1.0)], vec![(0, 1.5), (1, 0.5)]], "no bars where otfft-rs has no time");
+
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.profile = Some(p);
+        app.view.bars = true;
+        frame(&mut app, &ctx);
+        assert!(app.view.bars);
     }
 
     #[test]

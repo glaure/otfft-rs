@@ -1282,3 +1282,9 @@ D86: thread rows for the classes, the instruction sets, the C++ OTFFT and FFTW
 *   **Decision:** at each thread count the benchmark app times `new`, with classes every class on the detected instruction set, with all instruction sets the default class on the others, and the C++ OTFFT (`otfft_c_complex_create_threads`) and FFTW (`fftw_plan_with_nthreads`) where they are loaded. Classes are not crossed with the other instruction sets. Once a threaded plan may exist, the code of the C++ library and of FFTW's threads stays loaded until the process ends.
 *   **Why:** UI-4. Crossing classes and sets would multiply the longest rows by the number of sets; with this selection a Profile run with both libraries took 16 minutes on a 24-thread machine (B54). OpenMP and FFTW keep worker threads waiting after a transform, and unloading their code crashes the process (seen as a SIGSEGV in the test of the C++ loader).
 *   **Limit:** complex only (`RealFft` has no `with_threads`); RustFFT has no threads; an FFTW without `libfftw3_threads` gives no threaded rows.
+
+D87: the bar chart of the benchmark app shows relative times
+------------------------------------------------------------
+*   **Decision:** the results can be shown as grouped bars, one group per length and one bar per library, with the height the library's median divided by that of otfft-rs and a line at 1. The line chart stays the default.
+*   **Why:** UI-6. The times of one run span about six orders of magnitude: bars of them are invisible at the short lengths on a linear axis, and on a logarithmic one their length means nothing. The ratio is also what the table shows.
+*   **Limit:** a length where otfft-rs has no correct time has no bars; the classes are in the line chart only.
