@@ -1,12 +1,16 @@
 //! UI-12: the file name, the subject and the mailto link of a profile.
 
 use otfft_bench_core::profile::Profile;
-use otfft_bench_core::run::{Preset, complex_jobs, run};
+use otfft_bench_core::run::{Options, Preset, complex_jobs, run};
 use otfft_bench_core::share::*;
 use std::sync::atomic::AtomicBool;
 
+fn quick() -> Options {
+    Options { sample_seconds: 0.0005, pin_and_raise: true }
+}
+
 fn profile() -> Profile {
-    let mut p = run(Preset::Quick, &complex_jobs(&[16]), 0.0005, &AtomicBool::new(false), &mut |_| {});
+    let mut p = run(Preset::Quick, &complex_jobs(&[16]), &quick(), &AtomicBool::new(false), &mut |_| {});
     p.machine.cpu_brand = "Intel(R) Core(TM) Ultra 7 268V".to_string();
     p
 }

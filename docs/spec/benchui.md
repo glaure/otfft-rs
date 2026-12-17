@@ -47,12 +47,15 @@ Rules
     for that CPU.
     **Built:** On the instruction set that `Isa::detect()` returns only: `new` (`class: None` in the profile) and each of the six classes (`class: Some`) at powers of two, complex and real. Missing: the other instruction sets the CPU can run (`Avx2Fma`, `Sse2`, `Scalar`), `with_threads`.
 *   **UI-5** `[built]` Honest measurement conditions: the app runs benchmarks one at a time, in a
-    release build, with no other work in the process, and records (does not change) the things that
-    spoil a number: AC or battery power, the power plan or governor where the OS says it, whether the
-    process was throttled (large spread between samples), the number of logical CPUs the process may
-    use. A run with a large spread (the 7 samples differ by more than 10%) is marked noisy and
-    offered again at the end. The app does not change the system's power settings or priority.
-    **Built:** For the noisy flag (spread over 10%, shown by the window and on stderr). The power, governor and throttling notes and the offer to repeat do not exist.
+    release build, with no other work in the process. By default (D76) the measuring thread pins itself to
+    the logical CPU it is on and raises its own priority for the length of the run, then puts both back;
+    nothing else is changed (not the process, other threads, other programs or the power settings), and the
+    window and the command line (`--no-pin`) can turn it off. It records the things that spoil a number:
+    whether it could pin and raise, the logical CPU used, AC or battery power, the power plan or governor
+    where the OS says it, the number of logical CPUs the process may use. A measurement whose 7 samples,
+    without the smallest and the largest, differ by more than 10% of the median is marked noisy and offered
+    again at the end.
+    **Built:** Windows: affinity mask and thread priority; Linux: `sched_setaffinity` (no priority: it needs a privilege); macOS: the user-interactive quality-of-service class (no pinning). Tested on Windows only (`windows_pins_to_one_cpu_and_gives_everything_back`, `the_guard_reports_what_it_did_and_a_transform_still_runs`; the Linux test `linux_pins_to_one_cpu_and_gives_the_affinity_back` runs in CI). The noisy rule: `measure_gives_seven_sorted_samples_and_flags_noise`; the profile keys: `the_profile_records_the_pinning_and_old_files_without_it_are_read`. The noisy flag is shown by the window and on stderr. Effect on one Windows machine: B52. Missing: the power, governor and throttling notes, which core kind (performance or efficiency) the CPU is, the offer to repeat.
 
 ### Comparison
 
@@ -89,7 +92,8 @@ Rules
     with `"format": "otfft-profile"` and a `"version": 1`. It holds: the machine summary (UI-9), the
     app and `otfft-rs` versions and git commit, the compiler and target triple, the preset and every
     setting, the libraries with versions (UI-7), and every measurement: kind, length, library, `Isa`,
-    class, threads, the 7 samples in ns, the median, the checked/wrong flag. A reader ignores unknown
+    class, threads, the 7 samples in ns, the median, the checked/wrong flag, the noisy flag, and
+    whether the thread was pinned (the CPU) and raised (UI-5). A reader ignores unknown
     keys (so version 1 can grow); a file with another `version` is refused with the version
     named.
     **Built:** Without the FFTW and C++ versions, which do not exist yet; the git commit is that of the build. (`a_profile_round_trips_through_json`, `unknown_keys_are_ignored`, `another_version_or_format_is_refused_with_its_name` in `bench-core/tests/profile.rs`)
@@ -212,6 +216,7 @@ Decided
 *   D73: the benchmark app is a workspace of `bench-core` and `bench-app` beside the library (UI-18).
 *   D74: the window is `egui` 0.38 with `egui_plot` 0.39, drawn by `App::show`, which tests call without a window system (UI-1, UI-19).
 *   D75: a profile row with `class: None` is what `new` gives; `class: Some` is one explicit class (UI-4).
+*   D76: the measuring thread pins itself and raises its priority by default; the noisy rule drops the smallest and the largest sample (UI-5).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

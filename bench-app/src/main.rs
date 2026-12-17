@@ -4,17 +4,16 @@
 //! ```text
 //! otfft-bench
 //! otfft-bench info
-//! otfft-bench run [--preset quick|standard] [--out FILE]
+//! otfft-bench run [--preset quick|standard] [--out FILE] [--no-pin]
 //! ```
 
 mod app;
 
 use otfft_bench_core::machine::MachineInfo;
-use otfft_bench_core::measure::SAMPLE_SECONDS;
-use otfft_bench_core::run::{Preset, run};
+use otfft_bench_core::run::{Options, Preset, run};
 use std::sync::atomic::AtomicBool;
 
-const USAGE: &str = "usage: otfft-bench info | run [--preset quick|standard] [--out FILE]";
+const USAGE: &str = "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -54,8 +53,13 @@ fn serde_json_pretty(m: &MachineInfo) -> String {
 fn run_command(args: &[String]) -> i32 {
     let mut preset = Preset::Quick;
     let mut out: Option<String> = None;
+    let mut options = Options::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        if a == "--no-pin" {
+            options.pin_and_raise = false;
+            continue;
+        }
         match (a.as_str(), it.next()) {
             ("--preset", Some(v)) => match Preset::from_name(v) {
                 Some(p) => preset = p,
@@ -72,7 +76,7 @@ fn run_command(args: &[String]) -> i32 {
         }
     }
     let cancel = AtomicBool::new(false);
-    let profile = run(preset, &preset.jobs(), SAMPLE_SECONDS, &cancel, &mut |p| {
+    let profile = run(preset, &preset.jobs(), &options, &cancel, &mut |p| {
         eprintln!("[{}/{}] {} N = {}", p.done + 1, p.total, p.kind, p.length);
     });
     let wrong = profile.measurements.iter().filter(|m| !m.correct).count();
@@ -85,6 +89,11 @@ fn run_command(args: &[String]) -> i32 {
         eprintln!("profile written to {path}");
     } else {
         print!("{}", profile.to_json());
+    }
+    match (profile.settings.pin_and_raise, profile.settings.pinned_cpu) {
+        (false, _) => eprintln!("not pinned, normal priority (--no-pin)"),
+        (true, Some(cpu)) => eprintln!("pinned to logical CPU {cpu}, priority raised: {}", profile.settings.priority_raised),
+        (true, None) => eprintln!("could not pin this thread; priority raised: {}", profile.settings.priority_raised),
     }
     if noisy > 0 {
         eprintln!("{noisy} measurement(s) are noisy (samples differ by more than 10%)");

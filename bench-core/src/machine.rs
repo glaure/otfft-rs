@@ -17,6 +17,7 @@ pub struct MachineInfo {
     pub available_isas: Vec<String>,
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! x86_flags {
     ($($f:tt),* $(,)?) => {{
         let mut v: Vec<String> = Vec::new();
