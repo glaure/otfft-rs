@@ -3,11 +3,11 @@
 use otfft_bench_core::machine::{MachineInfo, clean_brand};
 use otfft_bench_core::measure::{Samples, is_correct, measure_with, rel_error};
 use otfft_bench_core::profile::{Profile, ProfileError, VERSION};
-use otfft_bench_core::run::{Preset, run};
+use otfft_bench_core::run::{Job, Kind, Preset, complex_jobs, measure_job, run};
 use std::sync::atomic::AtomicBool;
 
 fn small_profile() -> Profile {
-    run(Preset::Quick, &[16, 64, 1000], 0.0005, &AtomicBool::new(false), &mut |_| {})
+    run(Preset::Quick, &complex_jobs(&[16, 64, 1000]), 0.0005, &AtomicBool::new(false), &mut |_| {})
 }
 
 #[test]
@@ -92,11 +92,67 @@ fn measure_gives_seven_sorted_samples_and_flags_noise() {
 fn a_cancelled_run_keeps_what_it_has() {
     let cancel = AtomicBool::new(false);
     let mut seen = 0;
-    let p = run(Preset::Quick, &[16, 64, 256], 0.0005, &cancel, &mut |_| {
+    let p = run(Preset::Quick, &complex_jobs(&[16, 64, 256]), 0.0005, &cancel, &mut |_| {
         seen += 1;
         if seen == 2 {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
     assert_eq!(p.measurements.len(), 4, "two lengths of three were measured");
+}
+
+fn rows(jobs: &[Job], classes: bool) -> Vec<otfft_bench_core::profile::Measurement> {
+    jobs.iter().flat_map(|&j| measure_job(j, classes, 0.0005)).collect()
+}
+
+#[test]
+fn a_complex_job_times_new_every_class_and_rustfft() {
+    let m = rows(&[Job { kind: Kind::Complex, length: 256 }], true);
+    assert!(m.iter().all(|r| r.correct && r.kind == "complex" && r.samples_ns.len() == 7));
+    let classes: Vec<&str> = m.iter().filter_map(|r| r.class.as_deref()).collect();
+    for c in ["Dif4", "Dif8", "Dif16", "Dit4", "Dit8", "Dit16"] {
+        assert!(classes.contains(&c), "{c} missing in {classes:?}");
+    }
+    assert_eq!(m.iter().filter(|r| r.library == "otfft-rs" && r.class.is_none()).count(), 1, "one `new` row");
+    assert_eq!(m.iter().filter(|r| r.library == "rustfft").count(), 1);
+    // every class runs on the instruction set that detect() returns
+    let isa = otfft_rs::isa_name(otfft_rs::Isa::detect());
+    assert!(m.iter().filter(|r| r.class.is_some()).all(|r| r.isa.as_deref() == Some(isa)));
+}
+
+#[test]
+fn smooth_and_prime_lengths_have_no_classes_and_are_right() {
+    let m = rows(&[Job { kind: Kind::Complex, length: 60 }, Job { kind: Kind::Complex, length: 101 }], true);
+    assert_eq!(m.len(), 4, "new and rustfft at each length");
+    assert!(m.iter().all(|r| r.correct && r.class.is_none()));
+}
+
+#[test]
+fn a_real_job_checks_against_realfft_and_times_the_classes() {
+    let m = rows(&[Job { kind: Kind::Real, length: 128 }, Job { kind: Kind::Real, length: 24 }], true);
+    assert!(m.iter().all(|r| r.correct && r.kind == "real"));
+    assert!(m.iter().any(|r| r.length == 128 && r.class.is_some()));
+    assert!(m.iter().all(|r| r.length != 24 || r.class.is_none()), "no classes for 24");
+    assert!(m.iter().any(|r| r.library == "realfft" && r.length == 24));
+}
+
+#[test]
+fn without_classes_a_job_has_only_new_and_the_other_library() {
+    let m = rows(&[Job { kind: Kind::Complex, length: 256 }, Job { kind: Kind::Real, length: 256 }], false);
+    assert_eq!(m.len(), 4);
+    assert!(m.iter().all(|r| r.class.is_none()));
+}
+
+#[test]
+fn the_standard_preset_has_the_lengths_of_the_spec() {
+    let jobs = Preset::Standard.jobs();
+    let has = |k: Kind, n: usize| jobs.contains(&Job { kind: k, length: n });
+    for k in 4..=22 {
+        assert!(has(Kind::Complex, 1 << k) && has(Kind::Real, 1 << k), "2^{k}");
+    }
+    assert!(has(Kind::Complex, 1_000_000) && has(Kind::Complex, 100_003) && has(Kind::Real, 20_014));
+    assert!(jobs.iter().filter(|j| j.kind == Kind::Real).all(|j| j.length % 2 == 0), "real lengths are even");
+    assert!(Preset::Standard.classes() && !Preset::Quick.classes());
+    assert_eq!(Preset::from_name("standard"), Some(Preset::Standard));
+    assert_eq!(Preset::Quick.jobs().len(), 9);
 }

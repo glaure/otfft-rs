@@ -7,9 +7,9 @@ that the user can send to us. The profiles are how we learn what `otfft-rs` does
 (README steps 4 and 8: the best class and instruction set differ between CPUs, D12). Installers are
 built for Windows, Linux and macOS.
 
-First steps built (D73, D74): the workspace, the measuring code, the machine summary, the profile file, a
-command line and a window for the *Quick* preset. The other presets, FFTW, the C++ library and the installers
-are not built: those rules stay `[planned]`. The measuring method is that of
+First steps built (D73, D74, D75): the workspace, the measuring code, the machine summary, the profile file, a
+command line and a window for the *Quick* and *Standard* presets. The *Profile* preset, FFTW, the C++ library and
+the installers are not built: those rules stay `[planned]`. The measuring method is that of
 `benches/four_way.rs` (B-series in `docs/benchmarks.md`), which is itself that of the C++ benchmark
 of the fork, so the numbers of the app and of `cargo bench` can be put next to each other.
 
@@ -31,20 +31,21 @@ Rules
     minutes): Standard plus every instruction set the CPU can run, every class and one to all
     threads (UI-4); this is what a profile file for us should come from. Custom: kinds, lengths,
     libraries, threads, repeats.
-    **Built:** *Quick* only. `a_cancelled_run_keeps_what_it_has` runs short lengths; the full Quick run is not a test.
+    **Built:** *Quick* and *Standard*. Standard is complex at 2^4 to 2^22, nine smooth lengths (12 to 10^6) and six primes (11 to 100003), and real at 2^4 to 2^22 and seven other even lengths (24 to 200006), with every class on `Isa::detect()` at the powers of two. The *Profile* preset (every instruction set, threads) and the custom form do not exist. (`the_standard_preset_has_the_lengths_of_the_spec`, `a_complex_job_times_new_every_class_and_rustfft`, `smooth_and_prime_lengths_have_no_classes_and_are_right`, `a_real_job_checks_against_realfft_and_times_the_classes`, `without_classes_a_job_has_only_new_and_the_other_library`)
 *   **UI-3** `[built]` The measuring method is that of `four_way`: one forward unnormalised
     transform, plan built beforehand, resident input (refilled every 64 runs where the transform is
     in place), the median of 7 samples of at least 2 ms, every result first checked against the
     reference (RustFFT, or FFTW for real input) and **dropped from the timing and marked wrong** if it
     differs by more than `1e-9 * N` in a bin (as TUN-5). The app and `four_way` share the
     measuring code (UI-18), so they cannot drift apart.
-    **Built:** For complex forward transforms against RustFFT (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`). Missing: the real transform, FFTW, and the **sharing** of the code with `four_way`: `bench-core/src/measure.rs` is a copy of the method for now.
-*   **UI-4** `[planned]` The app times what the library offers, not only what `new` chooses: for each
+    **Built:** Complex forward against RustFFT and real forward against `realfft` (N / 2 + 1 bins; otfft-rs writes N and the first half is compared), for `new` and for every class (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`, and the job tests of UI-2). Missing: FFTW, and the **sharing** of the code with `four_way`: `bench-core/src/measure.rs` is a copy of the method for now.
+*   **UI-4** `[built]` The app times what the library offers, not only what `new` chooses: for each
     length, every `Kernel` class (CFFT-12) on every `Isa` that `Isa::is_available` says the CPU
     can run (`Scalar`, `Sse2`, `Avx2`, `Avx2Fma` on x86-64, and later an AVX-512 set when `Isa` has one, with no change to the app or to the profile format; `Scalar`, `Neon` on AArch64), `ComplexFft::new`
     (what a caller gets), and `with_threads(t)` (CFFT-16) for the thread counts chosen. This is the
     data `ffttune` produces (TUN-5) and more, so a profile can be turned into a tuning table (TUN-1)
     for that CPU.
+    **Built:** On the instruction set that `Isa::detect()` returns only: `new` (`class: None` in the profile) and each of the six classes (`class: Some`) at powers of two, complex and real. Missing: the other instruction sets the CPU can run (`Avx2Fma`, `Sse2`, `Scalar`), `with_threads`.
 *   **UI-5** `[built]` Honest measurement conditions: the app runs benchmarks one at a time, in a
     release build, with no other work in the process, and records (does not change) the things that
     spoil a number: AC or battery power, the power plan or governor where the OS says it, whether the
@@ -59,7 +60,7 @@ Rules
     and the ratio to `otfft-rs`, by length, one line per library. A ratio above 1 means the other
     library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
     The wrong results of UI-3 are shown as such, not as a speed.
-    **Built:** For complex forward: a chart of the times (log10 ns against log2 N) and a table with the ratio `rustfft / otfft-rs`; wrong and noisy results are marked. Missing: the CSV export and the real kind.
+    **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. Missing: the CSV export. (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
 *   **UI-7** `[planned]` Comparison libraries are optional, each off until it is found, each marked
     in the window as *found (version)* or *not found (why)*:
     *   **RustFFT** and `realfft`: compiled into the app. Always available.
@@ -210,6 +211,7 @@ Decided
 *   D72: the C++ OTFFT comes from the artefacts of the C++ release, downloaded and loaded at run time (UI-7, UI-20 to UI-22).
 *   D73: the benchmark app is a workspace of `bench-core` and `bench-app` beside the library (UI-18).
 *   D74: the window is `egui` 0.38 with `egui_plot` 0.39, drawn by `App::show`, which tests call without a window system (UI-1, UI-19).
+*   D75: a profile row with `class: None` is what `new` gives; `class: Some` is one explicit class (UI-4).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

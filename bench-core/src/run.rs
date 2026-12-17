@@ -1,30 +1,93 @@
-//! Running a preset (UI-2): first step, the *Quick* preset (complex forward transforms of otfft-rs
-//! through `ComplexFft::new` and of RustFFT, powers of two).
+//! Running a preset (UI-2): a list of jobs, one per kind and length. Each job times otfft-rs
+//! (`ComplexFft::new` or `RealFft::new`, what a caller gets, `class: None`), optionally every class on
+//! the instruction set that `Isa::detect()` returns (`class: Some`, UI-4), and RustFFT or `realfft`.
+//! Every otfft-rs result is checked against RustFFT / `realfft` first and not timed when it is wrong (UI-3).
 
 use crate::machine::MachineInfo;
 use crate::measure::{self, Samples};
 use crate::profile::{Library, Measurement, Profile, Settings};
-use otfft_rs::{Complex, ComplexFft, Direction, Scale};
+use otfft_rs::{Complex, ComplexFft, Direction, Isa, Kernel, RealFft, Scale};
+use realfft::RealFftPlanner;
 use rustfft::{FftPlanner, num_complex::Complex64};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Complex,
+    Real,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Complex => "complex",
+            Kind::Real => "real",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Job {
+    pub kind: Kind,
+    pub length: usize,
+}
+
+/// Complex jobs for these lengths.
+pub fn complex_jobs(lengths: &[usize]) -> Vec<Job> {
+    lengths.iter().map(|&length| Job { kind: Kind::Complex, length }).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Quick,
+    Standard,
 }
+
+/// Smooth lengths (factors 2, 3, 5, 7: mixed radix), as `benches/other_lengths.rs`.
+const SMOOTH: [usize; 9] = [12, 60, 360, 1000, 5040, 10_080, 59_049, 100_000, 1_000_000];
+/// Lengths with a large prime factor (Bluestein).
+const PRIMES: [usize; 6] = [11, 13, 101, 1009, 10_007, 100_003];
+/// Even lengths that are not powers of two, for the real transform.
+const REAL_OTHER: [usize; 7] = [24, 120, 1000, 10_080, 100_000, 20_014, 200_006];
 
 impl Preset {
     pub fn name(self) -> &'static str {
         match self {
             Preset::Quick => "quick",
+            Preset::Standard => "standard",
         }
     }
     pub fn from_name(s: &str) -> Option<Preset> {
-        (s == "quick").then_some(Preset::Quick)
+        match s {
+            "quick" => Some(Preset::Quick),
+            "standard" => Some(Preset::Standard),
+            _ => None,
+        }
     }
-    /// 2^4 to 2^20 in steps of two (UI-2).
-    pub fn lengths(self) -> Vec<usize> {
-        (4..=20).step_by(2).map(|k| 1usize << k).collect()
+    pub fn description(self) -> &'static str {
+        match self {
+            Preset::Quick => "Quick: complex, powers of two 2^4 to 2^20 in steps of two",
+            Preset::Standard => "Standard: complex and real, 2^4 to 2^22, smooth lengths and primes, every class",
+        }
+    }
+    /// Whether every class of the detected instruction set is timed too (UI-4).
+    pub fn classes(self) -> bool {
+        self == Preset::Standard
+    }
+    /// The jobs of the preset (UI-2).
+    pub fn jobs(self) -> Vec<Job> {
+        match self {
+            Preset::Quick => complex_jobs(&(4..=20).step_by(2).map(|k| 1usize << k).collect::<Vec<_>>()),
+            Preset::Standard => {
+                let pow2: Vec<usize> = (4..=22).map(|k| 1usize << k).collect();
+                let mut jobs = complex_jobs(&pow2);
+                jobs.extend(complex_jobs(&SMOOTH));
+                jobs.extend(complex_jobs(&PRIMES));
+                jobs.extend(pow2.iter().map(|&length| Job { kind: Kind::Real, length }));
+                jobs.extend(REAL_OTHER.iter().map(|&length| Job { kind: Kind::Real, length }));
+                jobs
+            }
+        }
     }
 }
 
@@ -33,17 +96,24 @@ impl Preset {
 pub struct Progress {
     pub done: usize,
     pub total: usize,
-    pub library: &'static str,
+    pub kind: &'static str,
     pub length: usize,
 }
 
-fn measurement(library: &str, n: usize, isa: Option<String>, samples: Option<Samples>) -> Measurement {
+fn measurement(
+    kind: Kind,
+    library: &str,
+    n: usize,
+    isa: Option<String>,
+    class: Option<String>,
+    samples: Option<Samples>,
+) -> Measurement {
     Measurement {
-        kind: "complex".to_string(),
+        kind: kind.name().to_string(),
         length: n,
         library: library.to_string(),
         isa,
-        class: None,
+        class,
         threads: 1,
         median_ns: samples.as_ref().map(|s| s.median()),
         noisy: samples.as_ref().is_some_and(|s| s.is_noisy()),
@@ -52,9 +122,15 @@ fn measurement(library: &str, n: usize, isa: Option<String>, samples: Option<Sam
     }
 }
 
-/// Times otfft-rs and RustFFT for one length. The otfft-rs result is checked against RustFFT first
-/// and not timed when it is wrong (UI-3).
-pub fn complex_forward(n: usize, sample_seconds: f64) -> Vec<Measurement> {
+/// The classes that can be timed on `isa` at the power of two `n`.
+fn class_plans(n: usize, isa: Isa) -> Vec<(Kernel, ComplexFft)> {
+    if !n.is_power_of_two() {
+        return Vec::new();
+    }
+    Kernel::ALL.iter().filter_map(|&k| ComplexFft::with_kernel_isa(n, k, isa).ok().map(|f| (k, f))).collect()
+}
+
+fn complex_job(n: usize, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
     let src64: Vec<Complex64> = src.iter().map(|c| Complex64::new(c.re, c.im)).collect();
@@ -62,27 +138,34 @@ pub fn complex_forward(n: usize, sample_seconds: f64) -> Vec<Measurement> {
     let mut want = src64.clone();
     plan.process(&mut want);
 
-    let fft = ComplexFft::new(n).expect("length 1 or more");
-    let isa = otfft_rs::isa_name(fft.isa()).to_string();
-    let mut x = src.clone();
-    let mut w = vec![Complex::default(); fft.scratch_len()];
-    fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths");
-    let err = measure::rel_error(x.iter().map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
-    let ours = if measure::is_correct(err) {
-        Some(measure::measure_with(
-            |refill| {
-                if refill {
-                    x.copy_from_slice(&src)
-                } else {
-                    fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths")
-                }
-            },
-            sample_seconds,
-        ))
-    } else {
-        None
+    let time_ours = |fft: &ComplexFft, class: Option<String>| {
+        let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
+        let mut x = src.clone();
+        let mut w = vec![Complex::default(); fft.scratch_len()];
+        fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths");
+        let err = measure::rel_error(x.iter().map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
+        let samples = measure::is_correct(err).then(|| {
+            measure::measure_with(
+                |refill| {
+                    if refill {
+                        x.copy_from_slice(&src)
+                    } else {
+                        fft.process(&mut x, &mut w, Direction::Forward, Scale::None).expect("buffer lengths")
+                    }
+                },
+                sample_seconds,
+            )
+        });
+        measurement(Kind::Complex, "otfft-rs", n, isa, class, samples)
     };
 
+    let mut out = Vec::new();
+    out.push(time_ours(&ComplexFft::new(n).expect("length 1 or more"), None));
+    if classes {
+        for (k, fft) in class_plans(n, Isa::detect()) {
+            out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+        }
+    }
     let mut sc = vec![Complex64::new(0.0, 0.0); plan.get_inplace_scratch_len()];
     let mut z = src64.clone();
     let theirs = measure::measure_with(
@@ -95,33 +178,100 @@ pub fn complex_forward(n: usize, sample_seconds: f64) -> Vec<Measurement> {
         },
         sample_seconds,
     );
-    vec![measurement("otfft-rs", n, Some(isa), ours), measurement("rustfft", n, None, Some(theirs))]
+    out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
+    out
 }
 
-/// Runs the preset over `lengths`. `cancel` is looked at between measurements; the results so far are
-/// returned. `progress` is called before each length.
+fn real_job(n: usize, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
+    let x = measure::random(n);
+    let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+    let mut sc = rplan.make_scratch_vec();
+    let mut spectrum = rplan.make_output_vec();
+    let mut input = x.clone();
+    rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths");
+    let want = spectrum.clone();
+
+    let time_ours = |fft: &RealFft, class: Option<String>| {
+        let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
+        let mut y = vec![Complex::default(); n];
+        fft.fwd0(&x, &mut y);
+        // otfft-rs writes all N bins; the reference has N / 2 + 1 (the rest is the mirror)
+        let err = measure::rel_error(y.iter().take(n / 2 + 1).map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
+        let samples = measure::is_correct(err)
+            .then(|| measure::measure_with(|refill| if !refill { fft.fwd0(&x, &mut y) }, sample_seconds));
+        measurement(Kind::Real, "otfft-rs", n, isa, class, samples)
+    };
+
+    let mut out = Vec::new();
+    out.push(time_ours(&RealFft::new(n).expect("even length"), None));
+    if classes && n.is_power_of_two() {
+        for &k in Kernel::ALL {
+            if let Ok(fft) = RealFft::with_kernel_isa(n, k, Isa::detect()) {
+                out.push(time_ours(&fft, Some(otfft_rs::kernel_name(k))));
+            }
+        }
+    }
+    let theirs = measure::measure_with(
+        |refill| {
+            if refill {
+                input.copy_from_slice(&x)
+            } else {
+                rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths")
+            }
+        },
+        sample_seconds,
+    );
+    out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
+    out
+}
+
+/// Times one job.
+pub fn measure_job(job: Job, classes: bool, sample_seconds: f64) -> Vec<Measurement> {
+    match job.kind {
+        Kind::Complex => complex_job(job.length, classes, sample_seconds),
+        Kind::Real => real_job(job.length, classes, sample_seconds),
+    }
+}
+
+/// Runs `jobs`. `cancel` is looked at between jobs; the results so far are returned. `progress` is
+/// called before each job.
 pub fn run(
     preset: Preset,
-    lengths: &[usize],
+    jobs: &[Job],
     sample_seconds: f64,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Profile {
     let mut measurements = Vec::new();
-    for (i, &n) in lengths.iter().enumerate() {
+    for (i, &job) in jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        progress(Progress { done: i, total: lengths.len(), library: "otfft-rs, rustfft", length: n });
-        measurements.extend(complex_forward(n, sample_seconds));
+        progress(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length });
+        measurements.extend(measure_job(job, preset.classes(), sample_seconds));
+    }
+    let mut kinds: Vec<String> = Vec::new();
+    let mut lengths: Vec<usize> = Vec::new();
+    for j in jobs {
+        if !kinds.iter().any(|k| k == j.kind.name()) {
+            kinds.push(j.kind.name().to_string());
+        }
+        if !lengths.contains(&j.length) {
+            lengths.push(j.length);
+        }
+    }
+    lengths.sort_unstable();
+    let mut libraries = vec![
+        Library { name: "otfft-rs".to_string(), version: "0.0.1".to_string() },
+        Library { name: "rustfft".to_string(), version: "6.4.1".to_string() },
+    ];
+    if kinds.iter().any(|k| k == "real") {
+        libraries.push(Library { name: "realfft".to_string(), version: "3.5.1".to_string() });
     }
     Profile::new(
         MachineInfo::detect(),
-        Settings { preset: preset.name().to_string(), kinds: vec!["complex".to_string()], lengths: lengths.to_vec() },
-        vec![
-            Library { name: "otfft-rs".to_string(), version: "0.0.1".to_string() },
-            Library { name: "rustfft".to_string(), version: "6.4.1".to_string() },
-        ],
+        Settings { preset: preset.name().to_string(), kinds, lengths },
+        libraries,
         measurements,
     )
 }
