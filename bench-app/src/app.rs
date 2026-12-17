@@ -8,7 +8,8 @@ use otfft_bench_core::fetch;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile, Settings};
 use otfft_bench_core::fftw::{self, Fftw};
-use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, run_live};
+use otfft_bench_core::custom::Custom;
+use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, Scope, run_live_scoped};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +75,8 @@ fn time_left(estimate: Option<Duration>, elapsed: Duration) -> String {
 pub struct App {
     machine: MachineInfo,
     preset: Preset,
+    /// The form of the *Custom* preset (UI-2).
+    custom: Custom,
     /// Pin the measuring thread and raise its priority (D76); on by default.
     pin_and_raise: bool,
     /// The C++ OTFFT library to compare with, once loaded (UI-7, UI-20).
@@ -105,6 +108,7 @@ impl App {
         App {
             machine: MachineInfo::detect(),
             preset: Preset::Quick,
+            custom: Custom::default(),
             pin_and_raise: true,
             cpp: None,
             cpp_path: String::new(),
@@ -132,11 +136,27 @@ impl App {
 
     /// Starts a run on its own thread. `ctx` is woken when something arrives.
     pub fn start(&mut self, ctx: &egui::Context) {
-        let jobs = self.preset.jobs();
-        self.start_with(ctx, jobs, otfft_bench_core::measure::SAMPLE_SECONDS);
+        let (jobs, scope) = if self.preset == Preset::Custom {
+            match self.custom.plan() {
+                Ok(plan) => plan,
+                Err(e) => {
+                    self.message = e;
+                    return;
+                }
+            }
+        } else {
+            (self.preset.jobs(), self.preset.scope(self.machine.logical_cpus))
+        };
+        self.start_scoped(ctx, jobs, scope, otfft_bench_core::measure::SAMPLE_SECONDS);
     }
 
-    pub fn start_with(&mut self, ctx: &egui::Context, jobs: Vec<Job>, sample_seconds: f64) {
+    #[cfg(test)]
+    fn start_with(&mut self, ctx: &egui::Context, jobs: Vec<Job>, sample_seconds: f64) {
+        let scope = self.preset.scope(self.machine.logical_cpus);
+        self.start_scoped(ctx, jobs, scope, sample_seconds);
+    }
+
+    fn start_scoped(&mut self, ctx: &egui::Context, jobs: Vec<Job>, scope: Scope, sample_seconds: f64) {
         if self.running.is_some() {
             return;
         }
@@ -147,7 +167,7 @@ impl App {
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
-            let profile = run_live(preset, &jobs, &options, &cancel2, &mut |e| {
+            let profile = run_live_scoped(preset, &scope, &jobs, &options, &cancel2, &mut |e| {
                 let _ = progress_tx.send(match e {
                     Event::Started(p) => Msg::Progress(p),
                     Event::Measured(rows) => Msg::Measured(rows.to_vec()),
@@ -531,7 +551,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.is_running(), |ui| {
                 egui::ComboBox::from_label("Preset").selected_text(self.preset.description()).show_ui(ui, |ui| {
-                    for p in [Preset::Quick, Preset::Standard, Preset::Profile] {
+                    for p in [Preset::Quick, Preset::Standard, Preset::Profile, Preset::Custom] {
                         ui.selectable_value(&mut self.preset, p, p.description());
                     }
                 });
@@ -542,10 +562,16 @@ impl App {
                 if ui.button("Cancel").clicked() {
                     self.cancel();
                 }
-            } else if ui.button("Start").clicked() {
-                self.start(&ui.ctx().clone());
+            } else {
+                let ready = self.preset != Preset::Custom || self.custom.plan().is_ok();
+                if ui.add_enabled(ready, egui::Button::new("Start")).clicked() {
+                    self.start(&ui.ctx().clone());
+                }
             }
         });
+        if self.preset == Preset::Custom {
+            ui.add_enabled_ui(!self.is_running(), |ui| custom_form(ui, &mut self.custom));
+        }
         ui.add_enabled_ui(!self.is_running(), |ui| {
             ui.horizontal(|ui| {
                 ui.label("C++ OTFFT library (optional):");
@@ -691,6 +717,44 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+}
+
+/// The fields of a custom run (UI-2), with what is wrong with them underneath.
+fn custom_form(ui: &mut egui::Ui, c: &mut Custom) {
+    ui.group(|ui| {
+        egui::Grid::new("custom").num_columns(2).show(ui, |ui| {
+            ui.label("Transforms");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.complex, "complex");
+                ui.checkbox(&mut c.real, "real (even lengths)");
+            });
+            ui.end_row();
+            ui.label("Lengths");
+            ui.add(egui::TextEdit::singleline(&mut c.lengths).hint_text("16, 1000, 2^10..2^20").desired_width(320.0));
+            ui.end_row();
+            ui.label("otfft-rs");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.classes, "every class");
+                ui.checkbox(&mut c.all_isas, "every instruction set");
+            });
+            ui.end_row();
+            ui.label("Compare with");
+            ui.checkbox(&mut c.rustfft, "RustFFT / realfft").on_hover_text("Results are checked against them either way. C++ OTFFT and FFTW are chosen below.");
+            ui.end_row();
+            ui.label("Threads");
+            ui.add(egui::TextEdit::singleline(&mut c.threads).hint_text("none; or 2, 4 (complex, from 2^19)").desired_width(320.0));
+            ui.end_row();
+            ui.label("Samples");
+            let mut half = c.samples / 2;
+            ui.add(egui::Slider::new(&mut half, 1..=25).custom_formatter(|h, _| format!("{}", 2 * h as usize + 1)).custom_parser(|s| s.parse::<usize>().ok().map(|n| (n / 2) as f64)))
+                .on_hover_text("Samples per measurement; the result is their median.");
+            c.samples = 2 * half + 1;
+            ui.end_row();
+        });
+        if let Err(e) = c.plan() {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+    });
 }
 
 /// What the results area shows: the kind and whether each class gets a line in the chart.
@@ -1084,7 +1148,7 @@ mod tests {
         use otfft_bench_core::run::{Scope, run_scoped, thread_rows};
         let ctx = egui::Context::default();
         let mut app = App::new();
-        let scope = Scope { classes: true, all_isas: true, threads: Vec::new() };
+        let scope = Scope { classes: true, all_isas: true, ..Scope::default() };
         let options = Options { sample_seconds: 0.0005, pin_and_raise: false, cpp: None, fftw: None };
         let jobs = otfft_bench_core::run::complex_jobs(&[256, 1024]);
         let mut p = run_scoped(Preset::Profile, &scope, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
@@ -1135,6 +1199,32 @@ mod tests {
         assert_eq!(time_left(Some(s(120)), s(30)), "about 2 min left");
         assert_eq!(time_left(Some(s(120)), s(75)), "about 40 s left");
         assert_eq!(time_left(Some(s(120)), s(130)), "a few seconds left");
+    }
+
+    #[test]
+    fn a_custom_run_measures_what_the_form_says() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.preset = Preset::Custom;
+        app.pin_and_raise = false;
+        app.custom = Custom { lengths: "nonsense".to_string(), ..Custom::default() };
+        frame(&mut app, &ctx);
+        app.start(&ctx);
+        assert!(!app.is_running(), "a form with an error starts nothing");
+        app.custom = Custom { lengths: "16".to_string(), rustfft: false, samples: 3, ..Custom::default() };
+        frame(&mut app, &ctx);
+        app.start(&ctx);
+        let t0 = std::time::Instant::now();
+        while app.is_running() {
+            assert!(t0.elapsed().as_secs() < 30, "the run did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll();
+        }
+        let p = app.profile.clone().expect("a profile");
+        assert_eq!(p.settings.preset, "custom");
+        assert_eq!(p.measurements.len(), 1);
+        assert_eq!(p.measurements[0].samples_ns.len(), 3);
+        frame(&mut app, &ctx);
     }
 
     #[test]

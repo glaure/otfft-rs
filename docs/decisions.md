@@ -1264,3 +1264,9 @@ D83: progress and time left of the benchmark app go by estimated work
 *   **Decision:** each job gets a weight from its number of measurements and from `n log2 n` (`run::job_weight`). The progress bar shows the weight that is done, and the time left is the elapsed time scaled by the weight that is not.
 *   **Why:** UI-1. The lengths of a preset differ in cost by orders of magnitude, so "12 of 50 lengths" says little about the time left. Measuring first for a better estimate would make every run longer.
 *   **Limit:** the weights are rough and not calibrated per machine; the estimate corrects itself only as lengths finish.
+
+D84: a custom run is jobs and a scope, like a preset
+----------------------------------------------------
+*   **Decision:** the form of the window (`custom::Custom`) is checked and turned into jobs and a `run::Scope`, and runs through the same code as the presets. `Scope` gained `samples` (the repeats of UI-2: samples per measurement, odd and 3 or more) and `reference` (whether RustFFT and `realfft` are timed). The profile has `preset: "custom"` and no new keys.
+*   **Why:** UI-2 without a second measuring path. An odd count keeps the median a measured sample, and 3 is the least for which the noisy rule of D76 can drop the smallest and the largest. A result is checked against RustFFT or `realfft` whether they are timed or not (UI-3).
+*   **Limit:** another number of samples than 7 is not the method of UI-3, so such numbers should not be put next to those of `four_way`.

@@ -31,7 +31,7 @@ Rules
     minutes): Standard plus every instruction set the CPU can run, every class and one to all
     threads (UI-4); this is what a profile file for us should come from. Custom: kinds, lengths,
     libraries, threads, repeats.
-    **Built:** *Quick* and *Standard*. Standard is complex at 2^4 to 2^22, nine smooth lengths (12 to 10^6) and six primes (11 to 100003), and real at 2^4 to 2^22 and seven other even lengths (24 to 200006), with every class on `Isa::detect()` at the powers of two. The *Profile* preset has the jobs of Standard on every instruction set and with threads (UI-4, D82); the custom form does not exist. Run time of Profile: B53. (`the_profile_preset_has_the_jobs_of_standard_and_a_wider_scope` in `bench-core/tests/profile_preset.rs`) (`the_standard_preset_has_the_lengths_of_the_spec`, `a_complex_job_times_new_every_class_and_rustfft`, `smooth_and_prime_lengths_have_no_classes_and_are_right`, `a_real_job_checks_against_realfft_and_times_the_classes`, `without_classes_a_job_has_only_new_and_the_other_library`)
+    **Built:** *Quick* and *Standard*. Standard is complex at 2^4 to 2^22, nine smooth lengths (12 to 10^6) and six primes (11 to 100003), and real at 2^4 to 2^22 and seven other even lengths (24 to 200006), with every class on `Isa::detect()` at the powers of two. The *Profile* preset has the jobs of Standard on every instruction set and with threads (UI-4, D82). *Custom* is a form in the window (D84): kinds, lengths (`16, 1000, 2^10..2^20`, up to 2^26; the real transform gets the even ones), every class, every instruction set, RustFFT / `realfft` on or off (C++ OTFFT and FFTW keep their own switches, UI-7), thread counts and the number of samples; the command line has no custom run. (`bench-core/tests/custom.rs`, `a_custom_run_measures_what_the_form_says`) Run time of Profile: B53. (`the_profile_preset_has_the_jobs_of_standard_and_a_wider_scope` in `bench-core/tests/profile_preset.rs`) (`the_standard_preset_has_the_lengths_of_the_spec`, `a_complex_job_times_new_every_class_and_rustfft`, `smooth_and_prime_lengths_have_no_classes_and_are_right`, `a_real_job_checks_against_realfft_and_times_the_classes`, `without_classes_a_job_has_only_new_and_the_other_library`)
 *   **UI-3** `[built]` The measuring method is that of `four_way`: one forward unnormalised
     transform, plan built beforehand, resident input (refilled every 64 runs where the transform is
     in place), the median of 7 samples of at least 2 ms, every result first checked against the
@@ -232,6 +232,7 @@ Decided
 *   D81: FFTW is loaded at run time, found on the system or downloaded (Windows x86-64) with a pinned SHA-256, and timed like the others (UI-7, UI-23).
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
 *   D83: progress and time left go by an estimated cost per length (UI-1).
+*   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

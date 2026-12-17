@@ -50,7 +50,12 @@ pub fn measure_with<F: FnMut(bool)>(f: F, sample_seconds: f64) -> Samples {
 
 /// As `measure_with`, until `cancel` is set: it is looked at during the calibration and before every
 /// sample (UI-1). `None` when it was set; there are no samples then.
-pub fn measure_cancellable<F: FnMut(bool)>(mut f: F, sample_seconds: f64, cancel: &AtomicBool) -> Option<Samples> {
+pub fn measure_cancellable<F: FnMut(bool)>(f: F, sample_seconds: f64, cancel: &AtomicBool) -> Option<Samples> {
+    measure_samples(f, sample_seconds, SAMPLES, cancel)
+}
+
+/// As `measure_cancellable` with another number of samples, 3 or more (a custom run, UI-2).
+pub fn measure_samples<F: FnMut(bool)>(mut f: F, sample_seconds: f64, samples: usize, cancel: &AtomicBool) -> Option<Samples> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     if cancelled() {
         return None;
@@ -72,7 +77,7 @@ pub fn measure_cancellable<F: FnMut(bool)>(mut f: F, sample_seconds: f64, cancel
     }
     let per = t0.elapsed().as_secs_f64() / k as f64;
     let reps = ((sample_seconds / per).ceil() as usize).max(1);
-    let mut ns: Vec<f64> = (0..SAMPLES)
+    let mut ns: Vec<f64> = (0..samples)
         .map(|_| {
             if cancelled() {
                 return None;

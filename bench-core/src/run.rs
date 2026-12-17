@@ -26,13 +26,14 @@ pub struct Libs<'a> {
 #[derive(Clone, Copy)]
 struct Meter<'a> {
     sample_seconds: f64,
+    samples: usize,
     cancel: &'a AtomicBool,
 }
 
 impl Meter<'_> {
     /// `None` when the run was cancelled.
     fn time(&self, f: impl FnMut(bool)) -> Option<Samples> {
-        measure::measure_cancellable(f, self.sample_seconds, self.cancel)
+        measure::measure_samples(f, self.sample_seconds, self.samples, self.cancel)
     }
 }
 
@@ -76,6 +77,8 @@ pub enum Preset {
     Standard,
     /// Standard on every instruction set the CPU can run, and with several threads for the long lengths (UI-2, UI-4).
     Profile,
+    /// The jobs and the scope come from the form of the window (`custom::Custom`).
+    Custom,
 }
 
 /// Smooth lengths (factors 2, 3, 5, 7: mixed radix), as `benches/other_lengths.rs`.
@@ -91,6 +94,7 @@ impl Preset {
             Preset::Quick => "quick",
             Preset::Standard => "standard",
             Preset::Profile => "profile",
+            Preset::Custom => "custom",
         }
     }
     pub fn from_name(s: &str) -> Option<Preset> {
@@ -106,11 +110,12 @@ impl Preset {
             Preset::Quick => "Quick: complex, powers of two 2^4 to 2^20 in steps of two",
             Preset::Standard => "Standard: complex and real, 2^4 to 2^22, smooth lengths and primes, every class",
             Preset::Profile => "Profile: Standard on every instruction set of this CPU, and threads; for the file you send us",
+            Preset::Custom => "Custom: choose what to measure",
         }
     }
     /// Whether every class of the detected instruction set is timed too (UI-4).
     pub fn classes(self) -> bool {
-        self != Preset::Quick
+        matches!(self, Preset::Standard | Preset::Profile)
     }
     /// What the preset covers beyond the lengths: the classes, the instruction sets, the thread counts.
     /// `logical_cpus` is the number of logical CPUs of the machine.
@@ -119,11 +124,13 @@ impl Preset {
             classes: self.classes(),
             all_isas: self == Preset::Profile,
             threads: if self == Preset::Profile { thread_counts(logical_cpus) } else { Vec::new() },
+            ..Scope::default()
         }
     }
     /// The jobs of the preset (UI-2).
     pub fn jobs(self) -> Vec<Job> {
         match self {
+            Preset::Custom => Vec::new(),
             Preset::Quick => complex_jobs(&(4..=20).step_by(2).map(|k| 1usize << k).collect::<Vec<_>>()),
             Preset::Standard | Preset::Profile => {
                 let pow2: Vec<usize> = (4..=22).map(|k| 1usize << k).collect();
@@ -139,7 +146,7 @@ impl Preset {
 }
 
 /// What a run covers besides the lengths (UI-4).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     /// Every class on the instruction set(s), at powers of two.
     pub classes: bool,
@@ -147,6 +154,16 @@ pub struct Scope {
     pub all_isas: bool,
     /// Thread counts (2 or more) for complex plans of `ComplexFft::THREADS_MIN_LEN` and longer; empty for none.
     pub threads: Vec<usize>,
+    /// Time RustFFT and `realfft` too; they check the results either way.
+    pub reference: bool,
+    /// Samples per measurement.
+    pub samples: usize,
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Scope { classes: false, all_isas: false, threads: Vec::new(), reference: true, samples: measure::SAMPLES }
+    }
 }
 
 impl Scope {
@@ -193,10 +210,10 @@ pub enum Event<'a> {
 /// at the long lengths, about a dozen transforms of `n log2 n`; only the ratios between jobs matter.
 pub fn job_weight(job: Job, scope: &Scope) -> f64 {
     let n = job.length as f64;
-    let one = 0.018 + 12.0 * 2e-9 * n * n.max(2.0).log2();
+    let one = 0.0025 * scope.samples as f64 + 12.0 * 2e-9 * n * n.max(2.0).log2();
     let pow2 = job.length.is_power_of_two();
     let isas = scope.isas().len();
-    let mut rows = 2 + if job.kind == Kind::Complex { isas - 1 } else { 0 };
+    let mut rows = 1 + usize::from(scope.reference) + if job.kind == Kind::Complex { isas - 1 } else { 0 };
     if scope.classes && pow2 {
         rows += Kernel::ALL.len() * isas;
     }
@@ -264,7 +281,7 @@ fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: 
 /// `ComplexFft::THREADS_MIN_LEN` (UI-4). The threads run on their own CPUs, so the caller must not have pinned
 /// itself; a count for which the library makes no two-phase plan gives no row.
 pub fn thread_rows(n: usize, threads: &[usize], sample_seconds: f64) -> Vec<Measurement> {
-    timed_thread_rows(n, threads, Meter { sample_seconds, cancel: &NEVER })
+    timed_thread_rows(n, threads, Meter { sample_seconds, samples: measure::SAMPLES, cancel: &NEVER })
 }
 
 fn timed_thread_rows(n: usize, threads: &[usize], meter: Meter) -> Vec<Measurement> {
@@ -309,14 +326,16 @@ fn complex_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec
     }
     let mut sc = vec![Complex64::new(0.0, 0.0); plan.get_inplace_scratch_len()];
     let mut z = src64.clone();
-    let theirs = meter.time(|refill| {
-        if refill {
-            z.copy_from_slice(&src64)
-        } else {
-            plan.process_with_scratch(&mut z, &mut sc)
-        }
-    })?;
-    out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
+    if scope.reference {
+        let theirs = meter.time(|refill| {
+            if refill {
+                z.copy_from_slice(&src64)
+            } else {
+                plan.process_with_scratch(&mut z, &mut sc)
+            }
+        })?;
+        out.push(measurement(Kind::Complex, "rustfft", n, None, None, Some(theirs)));
+    }
     if let Some(cpp) = libs.cpp {
         out.extend(cpp_complex(cpp, n, &src, &want, meter));
     }
@@ -442,14 +461,16 @@ fn real_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Me
             }
         }
     }
-    let theirs = meter.time(|refill| {
-        if refill {
-            input.copy_from_slice(&x)
-        } else {
-            rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths")
-        }
-    })?;
-    out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
+    if scope.reference {
+        let theirs = meter.time(|refill| {
+            if refill {
+                input.copy_from_slice(&x)
+            } else {
+                rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths")
+            }
+        })?;
+        out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
+    }
     if let Some(cpp) = libs.cpp {
         out.extend(cpp_real(cpp, n, &x, &want, meter));
     }
@@ -467,7 +488,7 @@ pub fn measure_job(job: Job, classes: bool, sample_seconds: f64, libs: &Libs) ->
 /// Times one job with a scope (instruction sets, classes). The thread rows are made by [`thread_rows`].
 pub fn measure_scoped(job: Job, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let mut out = Vec::new();
-    timed_job(job, scope, Meter { sample_seconds, cancel: &NEVER }, libs, &mut out);
+    timed_job(job, scope, Meter { sample_seconds, samples: scope.samples, cancel: &NEVER }, libs, &mut out);
     out
 }
 
@@ -509,6 +530,18 @@ pub fn run_live(
     run_events(preset, &scope, jobs, options, cancel, events)
 }
 
+/// [`run_live`] with a scope other than the preset's: a custom run (UI-2).
+pub fn run_live_scoped(
+    preset: Preset,
+    scope: &Scope,
+    jobs: &[Job],
+    options: &Options,
+    cancel: &AtomicBool,
+    events: &mut dyn FnMut(Event),
+) -> Profile {
+    run_events(preset, scope, jobs, options, cancel, events)
+}
+
 /// Runs `jobs`. `cancel` is looked at before every sample; the results so far are returned. `progress` is
 /// called before each job. With `options.pin_and_raise` the calling thread is pinned and raised for
 /// the length of the call, and put back after.
@@ -547,7 +580,7 @@ fn run_events(
     cancel: &AtomicBool,
     events: &mut dyn FnMut(Event),
 ) -> Profile {
-    let meter = Meter { sample_seconds: options.sample_seconds, cancel };
+    let meter = Meter { sample_seconds: options.sample_seconds, samples: scope.samples, cancel };
     let weights: Vec<f64> = jobs.iter().map(|&j| job_weight(j, scope)).collect();
     let total_weight: f64 = weights.iter().sum();
     let machine = MachineInfo::detect();
