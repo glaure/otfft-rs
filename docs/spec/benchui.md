@@ -35,10 +35,11 @@ Rules
 *   **UI-3** `[built]` The measuring method is that of `four_way`: one forward unnormalised
     transform, plan built beforehand, resident input (refilled every 64 runs where the transform is
     in place), the median of 7 samples of at least 2 ms, every result first checked against the
-    reference (RustFFT, or FFTW for real input) and **dropped from the timing and marked wrong** if it
-    differs by more than `1e-9 * N` in a bin (as TUN-5). The app and `four_way` share the
+    reference (RustFFT, or `realfft` for real input) and **dropped from the timing and marked wrong** if
+    its relative error over all bins (root of the summed squared differences, divided by that of the
+    reference) is `1e-9` or more. The app and `four_way` share the
     measuring code (UI-18), so they cannot drift apart.
-    **Built:** Complex forward against RustFFT and real forward against `realfft` (N / 2 + 1 bins; otfft-rs writes N and the first half is compared), for `new` and for every class (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`, and the job tests of UI-2). Missing: FFTW, and the **sharing** of the code with `four_way`: `bench-core/src/measure.rs` is a copy of the method for now.
+    **Built:** Complex forward against RustFFT and real forward against `realfft` (N / 2 + 1 bins; otfft-rs writes N and the first half is compared), for `new` and for every class (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`, and the job tests of UI-2); FFTW and C++ OTFFT are checked against the same reference (UI-7). The timing loop, the input data and the error measure are in `bench-measure/`, which the app and `four_way` both use (D85; `the_input_is_the_same_in_every_version`). `four_way` checks its real transforms against FFTW and stops at a wrong result instead of marking it.
 *   **UI-4** `[built]` The app times what the library offers, not only what `new` chooses: for each
     length, every `Kernel` class (CFFT-12) on every `Isa` that `Isa::is_available` says the CPU
     can run (`Scalar`, `Sse2`, `Avx2`, `Avx2Fma` on x86-64, and later an AVX-512 set when `Isa` has one, with no change to the app or to the profile format; `Scalar`, `Neon` on AArch64), `ComplexFft::new`
@@ -200,9 +201,9 @@ Rules
 *   **UI-18** `[built]` The app is a separate crate in a Cargo workspace (`bench-app/`), so the
     library keeps no dependencies (AGENTS.md rule 3, BLD-2) and `cargo test` at the root stays as
     fast. The measuring code the app and `benches/four_way.rs` share lives in a small crate of its
-    own that depends on `otfft-rs` and on the comparison libraries and is not published
+    own that has no dependencies and is not published
     (`publish = false`, BLD-4). The app uses `egui`/`eframe` (D66) and a JSON library.
-    **Built:** `bench-core/` (measuring, machine, profile, share; depends on `otfft-rs` and `rustfft`) and `bench-app/` (binary `otfft-bench`, `egui`) are members of the workspace in the root `Cargo.toml`. The sharing with `benches/four_way.rs` is not done.
+    **Built:** `bench-core/` (measuring, machine, profile, share; depends on `otfft-rs` and `rustfft`) and `bench-app/` (binary `otfft-bench`, `egui`) are members of the workspace in the root `Cargo.toml`, as is `bench-measure/`, a dependency of `bench-core` and a dev-dependency of the library for `four_way` (D85).
 *   **UI-19** `[built]` Tests: the measuring code against the direct sum (a wrong transform is
     flagged, UI-3), the profile writer and reader round trip, a profile with unknown keys is read, one
     with another version is refused, a profile has none of the fields of UI-11 (checked on the
@@ -233,6 +234,7 @@ Decided
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
 *   D83: progress and time left go by an estimated cost per length (UI-1).
 *   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).
+*   D85: the measuring method is a crate without dependencies, shared by the app and `four_way` (UI-3, UI-18).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

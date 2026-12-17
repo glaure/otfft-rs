@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 otfft-rs = { path = ".." }
+otfft-bench-measure = { path = "../bench-measure" }
 rustfft = "6.4.1"
 realfft = "3.5.1"
 serde = { version = "1", features = ["derive"] }

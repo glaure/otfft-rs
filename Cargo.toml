@@ -10,7 +10,7 @@ publish = false
 [workspace]
 # The benchmark app (docs/spec/benchui.md, UI-18): its own crates, so the library keeps no dependencies.
 # `cargo test` at the root still tests only this package; CI adds `--workspace`.
-members = ["bench-core", "bench-app"]
+members = ["bench-measure", "bench-core", "bench-app"]
 
 [dependencies]
 
@@ -20,6 +20,8 @@ fftw = []
 
 [dev-dependencies]
 criterion = "0.8.2"
+# the measuring method of `benches/four_way.rs`, shared with the benchmark app (D85); no dependencies
+otfft-bench-measure = { path = "bench-measure" }
 realfft = "3.5.1"
 rustfft = "6.4.1"
 

@@ -1,5 +1,6 @@
-//! The measuring method of `benches/four_way.rs` (the C++ benchmark's method, UI-3): the input is
-//! refilled every `REFILL` runs, 7 samples of at least 2 ms each.
+//! The measuring method of `benches/four_way.rs` and of the benchmark app (UI-3, D85), which is that
+//! of the C++ benchmark of the fork: the input is refilled every `REFILL` runs, 7 samples of at least
+//! 2 ms each. Both use this crate; a change here changes what the numbers in `docs/benchmarks.md` mean.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -152,6 +153,12 @@ mod tests {
         );
         assert!(r.is_none());
         assert_eq!(samples_begun, 1);
+    }
+
+    /// The input data is part of the method: other numbers would make old and new results differ.
+    #[test]
+    fn the_input_is_the_same_in_every_version() {
+        assert_eq!(random(3), [0.719588241561633, -0.21139732328732652, -0.03882425190101646]);
     }
 
     #[test]
