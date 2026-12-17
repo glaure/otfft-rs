@@ -65,7 +65,7 @@ Rules
     and the ratio to `otfft-rs`, by length, one line per library. A ratio above 1 means the other
     library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
     The wrong results of UI-3 are shown as such, not as a speed.
-    **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. Missing: the CSV export. (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
+    **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. *Bars* instead of *Lines* shows the same medians as grouped bars per length, each library's time divided by that of otfft-rs (D87; `the_bars_are_times_relative_to_otfft_rs_and_draw`). Missing: the CSV export. (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
 *   **UI-7** `[built]` Comparison libraries are optional, each off until it is found, each marked
     in the window as *found (version)* or *not found (why)*:
     *   **RustFFT** and `realfft`: compiled into the app. Always available.
@@ -235,6 +235,7 @@ Decided
 *   D83: progress and time left go by an estimated cost per length (UI-1).
 *   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).
 *   D85: the measuring method is a crate without dependencies, shared by the app and `four_way` (UI-3, UI-18).
+*   D87: the bar chart shows times relative to otfft-rs (UI-6).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

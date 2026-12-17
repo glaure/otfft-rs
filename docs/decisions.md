@@ -1276,3 +1276,9 @@ D85: the measuring method is a crate of its own
 *   **Decision:** the timing loop, the random input and the error measure moved from `bench-core` to `bench-measure` (`otfft-bench-measure`, no dependencies, `publish = false`). `bench-core` re-exports it as `measure`; the library has it as a dev-dependency, and `benches/four_way.rs` uses it instead of its own copy.
 *   **Why:** UI-3 and UI-18: the numbers of the app and of `four_way` are put next to each other, so they must be taken the same way. A dev-dependency on `bench-core` would have brought serde, ureq and zip into `cargo test` at the root. The two copies were the same when they were merged, so the method did not change.
 *   **Limit:** what is around the loop stays separate: the plans, the pinning of the app (D76), and the reference of the real transforms (`realfft` in the app, FFTW in `four_way`).
+
+D87: the bar chart of the benchmark app shows relative times
+------------------------------------------------------------
+*   **Decision:** the results can be shown as grouped bars, one group per length and one bar per library, with the height the library's median divided by that of otfft-rs and a line at 1. The line chart stays the default.
+*   **Why:** UI-6. The times of one run span about six orders of magnitude: bars of them are invisible at the short lengths on a linear axis, and on a logarithmic one their length means nothing. The ratio is also what the table shows.
+*   **Limit:** a length where otfft-rs has no correct time has no bars; the classes are in the line chart only.
