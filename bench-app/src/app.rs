@@ -34,6 +34,8 @@ pub struct App {
     /// What the user typed as the path of that library.
     cpp_path: String,
     cpp_message: String,
+    /// The file dialog, open on its own thread so the window keeps drawing.
+    picking: Option<Receiver<Option<PathBuf>>>,
     running: Option<Running>,
     profile: Option<Profile>,
     view: View,
@@ -54,6 +56,7 @@ impl App {
             cpp: None,
             cpp_path: String::new(),
             cpp_message: String::new(),
+            picking: None,
             running: None,
             profile: None,
             view: View::default(),
@@ -187,7 +190,34 @@ impl App {
         }
     }
 
+    /// Opens the file dialog for the library (UI-21: *Choose file...*).
+    fn choose_cpp(&mut self) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let file = rfd::FileDialog::new()
+                .set_title("C++ OTFFT library (otfft_c)")
+                .add_filter("shared library", &["dll", "so", "dylib"])
+                .add_filter("all files", &["*"])
+                .pick_file();
+            let _ = tx.send(file);
+        });
+        self.picking = Some(rx);
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.picking {
+            match rx.try_recv() {
+                Ok(file) => {
+                    self.picking = None;
+                    if let Some(f) = file {
+                        self.cpp_path = f.display().to_string();
+                        self.load_cpp();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(_) => self.picking = None,
+            }
+        }
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.is_running(), |ui| {
                 egui::ComboBox::from_label("Preset").selected_text(self.preset.description()).show_ui(ui, |ui| {
@@ -210,6 +240,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("C++ OTFFT library (optional):");
                 ui.add(egui::TextEdit::singleline(&mut self.cpp_path).hint_text("path to otfft_c .dll / .so / .dylib").desired_width(320.0));
+                if ui.add_enabled(self.picking.is_none(), egui::Button::new("Choose file...")).clicked() {
+                    self.choose_cpp();
+                }
                 if ui.button("Load").clicked() {
                     self.load_cpp();
                 }
