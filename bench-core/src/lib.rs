@@ -2,6 +2,7 @@
 //! (`docs/spec/benchui.md`). No window here: the app and its command line use this crate.
 
 pub mod cpp;
+pub mod fetch;
 pub mod machine;
 pub mod measure;
 pub mod profile;

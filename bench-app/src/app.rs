@@ -4,6 +4,7 @@
 
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use otfft_bench_core::cpp::Cpp;
+use otfft_bench_core::fetch;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile};
 use otfft_bench_core::run::{CPP, Job, Options, Preset, Progress, run};
@@ -16,6 +17,22 @@ use std::sync::Arc;
 enum Msg {
     Progress(Progress),
     Done(Box<Profile>),
+}
+
+/// Answers of the thread that talks to the release page of the C++ project (UI-21).
+enum FetchMsg {
+    Plan(Result<fetch::Plan, String>),
+    Done(Result<PathBuf, String>),
+}
+
+/// The *Get C++ OTFFT* window: what it is doing and what it found.
+#[derive(Default)]
+struct Get {
+    open: bool,
+    prerelease: bool,
+    rx: Option<Receiver<FetchMsg>>,
+    plan: Option<fetch::Plan>,
+    status: String,
 }
 
 struct Running {
@@ -36,6 +53,7 @@ pub struct App {
     cpp_message: String,
     /// The file dialog, open on its own thread so the window keeps drawing.
     picking: Option<Receiver<Option<PathBuf>>>,
+    get: Get,
     running: Option<Running>,
     profile: Option<Profile>,
     view: View,
@@ -57,6 +75,7 @@ impl App {
             cpp_path: String::new(),
             cpp_message: String::new(),
             picking: None,
+            get: Get::default(),
             running: None,
             profile: None,
             view: View::default(),
@@ -174,6 +193,7 @@ impl App {
             }
         });
         self.review_window(ui.ctx());
+        self.get_window(ui.ctx());
     }
 
     /// Loads the library at `cpp_path`, or says why not (UI-22).
@@ -187,6 +207,120 @@ impl App {
                 self.cpp = None;
                 self.cpp_message = e.to_string();
             }
+        }
+    }
+
+    /// Looks at the release page for a library for this system (UI-21): the list of releases and one manifest.
+    fn look_up(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let prerelease = self.get.prerelease;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let (os, arch) = fetch::this_system();
+            let _ = tx.send(FetchMsg::Plan(fetch::plan(&fetch::Web, os, arch, prerelease).map_err(|e| e.to_string())));
+            ctx.request_repaint();
+        });
+        self.get.rx = Some(rx);
+        self.get.plan = None;
+        self.get.status = "Looking at the release page...".to_string();
+    }
+
+    /// Downloads the files of the plan the user has seen, after they pressed *Download*.
+    fn download(&mut self, ctx: &egui::Context) {
+        let Some(plan) = self.get.plan.clone() else { return };
+        let Some(dir) = fetch::data_dir() else {
+            self.get.status = "No data folder found for this user.".to_string();
+            return;
+        };
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = fetch::download(&fetch::Web, &plan, &dir, &mut |_, _| {}).map_err(|e| e.to_string());
+            let _ = tx.send(FetchMsg::Done(r));
+            ctx.request_repaint();
+        });
+        self.get.rx = Some(rx);
+        self.get.status = "Downloading and checking the files...".to_string();
+    }
+
+    fn poll_get(&mut self) {
+        let Some(rx) = &self.get.rx else { return };
+        let Ok(msg) = rx.try_recv() else { return };
+        self.get.rx = None;
+        match msg {
+            FetchMsg::Plan(Ok(p)) => {
+                self.get.status.clear();
+                self.get.plan = Some(p);
+            }
+            FetchMsg::Plan(Err(e)) => self.get.status = e,
+            FetchMsg::Done(Ok(path)) => {
+                self.cpp_path = path.display().to_string();
+                self.load_cpp();
+                self.get.status = self.cpp_message.clone();
+                self.get.plan = None;
+                if self.cpp.is_some() {
+                    self.get.open = false;
+                }
+            }
+            FetchMsg::Done(Err(e)) => self.get.status = e,
+        }
+    }
+
+    fn get_window(&mut self, ctx: &egui::Context) {
+        self.poll_get();
+        if !self.get.open {
+            return;
+        }
+        let busy = self.get.rx.is_some();
+        let (mut look, mut download, mut close) = (false, false, false);
+        egui::Window::new("Get C++ OTFFT").collapsible(false).default_width(560.0).show(ctx, |ui| {
+            ui.label(format!(
+                "This looks at https://github.com/{}/releases for the library file that the C++ project publishes for your system. Only file names are requested; nothing about you or this machine is sent.",
+                fetch::REPOSITORY
+            ));
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.checkbox(&mut self.get.prerelease, "Include pre-releases")
+                    .on_hover_text("The C++ project has published only pre-releases of the C library so far.");
+                if ui.button("Look at the release page").clicked() {
+                    look = true;
+                }
+            });
+            if let Some(p) = &self.get.plan {
+                ui.separator();
+                ui.label(format!(
+                    "C++ OTFFT {}, release {}{}. {:.1} MB in {} files, stored in {}:",
+                    p.library_version,
+                    p.tag,
+                    if p.prerelease { " (pre-release)" } else { "" },
+                    p.total_size() as f64 / 1e6,
+                    p.files.len(),
+                    fetch::data_dir().map_or_else(|| "?".to_string(), |d| d.join("cpp").join(&p.tag).display().to_string())
+                ));
+                for f in &p.files {
+                    ui.label(format!("{}   {} bytes   {}", f.install_name, f.size, f.url));
+                }
+                ui.label("Each file is checked against the SHA-256 and the size in the release's manifest and is not stored if it differs. Nothing is run before that.");
+                ui.add_enabled_ui(!busy, |ui| {
+                    if ui.button("Download").clicked() {
+                        download = true;
+                    }
+                });
+            }
+            if !self.get.status.is_empty() {
+                ui.label(&self.get.status);
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        if look {
+            self.look_up(ctx);
+        }
+        if download {
+            self.download(ctx);
+        }
+        if close {
+            self.get.open = false;
         }
     }
 
@@ -242,6 +376,9 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.cpp_path).hint_text("path to otfft_c .dll / .so / .dylib").desired_width(320.0));
                 if ui.add_enabled(self.picking.is_none(), egui::Button::new("Choose file...")).clicked() {
                     self.choose_cpp();
+                }
+                if ui.button("Get C++ OTFFT...").clicked() {
+                    self.get.open = true;
                 }
                 if ui.button("Load").clicked() {
                     self.load_cpp();
@@ -598,6 +735,39 @@ mod tests {
         assert!(app.cpp.is_none());
         assert!(app.cpp_message.contains("cannot load"), "{}", app.cpp_message);
         frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn the_get_window_shows_a_plan_and_an_error_and_a_download_that_fails_loads_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.get.open = true;
+        frame(&mut app, &ctx);
+        let plan = fetch::Plan {
+            tag: "v1".to_string(),
+            prerelease: true,
+            library_version: "1.0".to_string(),
+            files: vec![fetch::File {
+                name: "lib.dll".to_string(),
+                install_name: "otfft_c.dll".to_string(),
+                role: "library".to_string(),
+                sha256: "00".to_string(),
+                size: 10,
+                url: "https://example.invalid/lib.dll".to_string(),
+            }],
+        };
+        let (tx, rx) = channel();
+        tx.send(FetchMsg::Plan(Ok(plan))).unwrap();
+        app.get.rx = Some(rx);
+        frame(&mut app, &ctx);
+        assert!(app.get.plan.is_some() && app.get.rx.is_none());
+        let (tx, rx) = channel();
+        tx.send(FetchMsg::Done(Err("otfft_c.dll: the SHA-256 differs from the manifest, not stored".to_string()))).unwrap();
+        app.get.rx = Some(rx);
+        frame(&mut app, &ctx);
+        assert!(app.cpp.is_none());
+        assert!(app.get.status.contains("not stored"));
+        assert!(app.get.open, "the window stays open to show why");
     }
 
     #[test]

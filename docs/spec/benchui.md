@@ -161,7 +161,7 @@ Rules
     NEON comparison on Linux and on Intel Macs waits for it. Needs on the user's machine: `libgomp.so.1` on
     Linux, `VCOMP140.DLL` and the Visual C++ runtime on Windows (the app says so when the load fails).
     The Windows file was loaded and run (UI-22); the Linux and macOS files only in CI (Linux) or not yet (macOS).
-*   **UI-21** `[planned]` *Get C++ OTFFT* in the window downloads the manifest and the file for this system
+*   **UI-21** `[built]` *Get C++ OTFFT* in the window downloads the manifest and the file for this system
     from the release page of the C++ repository, after the user has seen the URL, the version and the
     size and agreed. The file is chosen from `manifest.json` by `os` and `arch` and `role` (never by its
     name), the runtime and licence files of the same target come with it, all are stored under their
@@ -172,6 +172,7 @@ Rules
     machine or the user (no identifier, no query beyond the file names). Without network, or with a file
     the user already has, *Choose file...* does the same offline. The app says which version it used, and
     the profile records it (UI-10). The command line has `otfft-bench fetch-cpp` for the same.
+    **Built:** `bench-core/src/fetch.rs` (D80). The window's *Get C++ OTFFT...* opens a window that says what it will look at and asks nothing of the machine: *Look at the release page* reads the list of releases (`api.github.com/repos/DEWETRON/otfft/releases`) and the `manifest.json` of the newest release that has one (a draft or a release without a manifest is skipped; pre-releases only with the check box), then shows version, release, size, the URL of every file and the folder; *Download* fetches the files, which are checked in memory against the manifest's SHA-256 and size, written under a temporary name and renamed to the `install_name` in `<data folder>/cpp/<tag>/` (`%LOCALAPPDATA%\otfft-bench`, `~/Library/Application Support/otfft-bench`, `$XDG_DATA_HOME` or `~/.local/share/otfft-bench`). A file that is there and matches is not fetched again; one that was changed is. The library is then loaded (UI-22). The files chosen are `library`, `runtime` and `license` for this `os` and `arch` (and `all`), by field, never by name; the `.pdb` (100 MB) is left out; a file name with a path in it, a manifest of another schema, tag or ABI version is refused. `otfft-bench fetch-cpp [--prerelease] [--yes]` shows the same and asks `[y/N]` unless `--yes`. Tests: `bench-core/tests/fetch.rs` (canned answers: release choice, files per system, refusals, the requests, a stored file is a checked file, a wrong hash or size leaves nothing, a changed file is fetched again) and `the_get_window_shows_a_plan_and_an_error_and_a_download_that_fails_loads_nothing`. Run for real on 2026-12-17 on Windows x86-64 against `v11.6.0-rc3` (18 MB, verified, loaded, a quick run with it). Known: the lookup itself is the consent step (the window text says what it reads before the button); the app says the version in the window message and the profile has it; no progress bar for a file; TLS roots are those of the `webpki-roots` crate; the Linux and macOS downloads were not run.
 *   **UI-22** `[built]` The C interface is called through a thin loader in the app (one `unsafe` module
     with the invariant stated and tested, AGENTS.md rule 4). A library whose interface version the app does
     not know is refused with both versions named, not called.
@@ -224,6 +225,7 @@ Decided
 *   D76: the measuring thread pins itself and raises its priority by default; the noisy rule drops the smallest and the largest sample (UI-5).
 *   D77: installers: Inno Setup, AppImage plus tar.gz, universal dmg, one workflow, `cargo about` for the licence texts (UI-14).
 *   D78: on Windows a release `otfft-bench.exe` is a window program with no console; `otfft-bench-cli.exe` is the console program (UI-16).
+*   D80: the C++ OTFFT is downloaded by the app from the release page, checked against the manifest's SHA-256, in two steps (UI-21).
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 

@@ -1,0 +1,173 @@
+{
+  "schema": 1,
+  "library": "otfft_c",
+  "tag": "v11.6.0-rc3",
+  "prerelease": true,
+  "library_version": "11.6",
+  "abi_version": 1,
+  "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+  "files": [
+    {
+      "name": "libotfft_c-linux-x86_64.so",
+      "install_name": "libotfft_c.so",
+      "role": "library",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "os": "linux",
+      "arch": "x86_64",
+      "target": "linux-x86_64",
+      "backends": [
+        "sse2",
+        "avx",
+        "avx2",
+        "avx512"
+      ],
+      "compiler": "GNU 15.2.0",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "avx512_cpu_flags": [
+        "avx2",
+        "fma",
+        "avx512f",
+        "avx512dq",
+        "avx512vl"
+      ],
+      "requires": [
+        "libc.so.6",
+        "libgcc_s.so.1",
+        "libgomp.so.1",
+        "libm.so.6",
+        "libstdc++.so.6"
+      ],
+      "sha256": "1ad042fc20d3554b2bcb3a76c9e5d2ae49fed592ddd75294adf51da8092a561f",
+      "size": 19966336
+    },
+    {
+      "name": "libotfft_c-macos-aarch64.dylib",
+      "install_name": "libotfft_c.dylib",
+      "role": "library",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "os": "macos",
+      "arch": "aarch64",
+      "target": "macos-aarch64",
+      "backends": [
+        "neon"
+      ],
+      "compiler": "AppleClang 17.0.0.17000013",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "requires": [
+        "libomp.dylib"
+      ],
+      "min_os": "15.0",
+      "sha256": "4d8ccb90bb6717127722cb4e20a6a3e8031dac522e7e8e9e6072f786c92491e2",
+      "size": 4835840
+    },
+    {
+      "name": "libomp-macos-aarch64.dylib",
+      "install_name": "libomp.dylib",
+      "role": "runtime",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "os": "macos",
+      "arch": "aarch64",
+      "target": "macos-aarch64",
+      "backends": [],
+      "compiler": "",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "min_os": "15.0",
+      "origin": "LLVM OpenMP 23.1.7 (Homebrew)",
+      "sha256": "26be7131939f30af8661c5e0257f1fbfd5ef31a0c966b728dc5dea6ebb12ed45",
+      "size": 744000
+    },
+    {
+      "name": "LICENSE-libomp.txt",
+      "install_name": "LICENSE-libomp.txt",
+      "role": "license",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "os": "macos",
+      "arch": "aarch64",
+      "target": "macos-aarch64",
+      "backends": [],
+      "compiler": "",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "sha256": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4",
+      "size": 19741
+    },
+    {
+      "name": "otfft_c-windows-x86_64.dll",
+      "install_name": "otfft_c.dll",
+      "role": "library",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "os": "windows",
+      "arch": "x86_64",
+      "target": "windows-x86_64",
+      "backends": [
+        "sse2",
+        "avx",
+        "avx2",
+        "avx512"
+      ],
+      "compiler": "MSVC 19.52.37032.0",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "avx512_cpu_flags": [
+        "avx2",
+        "fma",
+        "avx512f",
+        "avx512dq",
+        "avx512vl"
+      ],
+      "requires": [
+        "MSVCP140.dll",
+        "VCOMP140.DLL",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll"
+      ],
+      "sha256": "8d22bd36f87b93129e14751aed96bc3a471df1c4e539bd53375c192c0bb108ee",
+      "size": 17993216
+    },
+    {
+      "name": "otfft_c-windows-x86_64.pdb",
+      "install_name": "otfft_c.pdb",
+      "role": "symbols",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "os": "windows",
+      "arch": "x86_64",
+      "target": "windows-x86_64",
+      "backends": [
+        "sse2",
+        "avx",
+        "avx2",
+        "avx512"
+      ],
+      "compiler": "MSVC 19.52.37032.0",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "avx512_cpu_flags": [
+        "avx2",
+        "fma",
+        "avx512f",
+        "avx512dq",
+        "avx512vl"
+      ],
+      "sha256": "86f253986729404a2a8e04203239b44c8494a600c5d1720560dbb941f3be2421",
+      "size": 102313984
+    },
+    {
+      "name": "LICENSE.txt",
+      "install_name": "LICENSE.txt",
+      "role": "license",
+      "target": "all",
+      "os": "all",
+      "arch": "all",
+      "library_version": "11.6",
+      "abi_version": 1,
+      "backends": [],
+      "compiler": "",
+      "git_commit": "b38da1fb773ee7c4657889c66f0b6d9d5e1cf31c",
+      "sha256": "7ef6e3f0ec5bb851209f8f8e80022feb8d07770d4b4114d673758b19bd8adad4",
+      "size": 1573
+    }
+  ]
+}

@@ -2,12 +2,14 @@
 //! runs it when given arguments) and `otfft-bench-cli`, the console program for Windows (D78).
 
 use otfft_bench_core::cpp::Cpp;
+use otfft_bench_core::fetch;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::run::{Options, Preset, run};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub const USAGE: &str = "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin] [--cpp-lib FILE]";
+pub const USAGE: &str =
+    "usage: otfft-bench info | run [--preset quick|standard] [--out FILE] [--no-pin] [--cpp-lib FILE] | fetch-cpp [--prerelease] [--yes]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -18,6 +20,7 @@ pub fn main(args: &[String]) -> i32 {
             0
         }
         Some("run") => run_command(&args[1..]),
+        Some("fetch-cpp") => fetch_command(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -101,4 +104,66 @@ fn run_command(args: &[String]) -> i32 {
         return 1;
     }
     0
+}
+
+/// `fetch-cpp`: shows what would be downloaded from the release page of the C++ project and, after a
+/// yes (`--yes`, or typed), downloads it into the app's data folder (UI-21). Prints the path of the library.
+fn fetch_command(args: &[String]) -> i32 {
+    let mut prerelease = false;
+    let mut yes = false;
+    for a in args {
+        match a.as_str() {
+            "--prerelease" => prerelease = true,
+            "--yes" => yes = true,
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let (os, arch) = fetch::this_system();
+    let plan = match fetch::plan(&fetch::Web, os, arch, prerelease) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    eprintln!(
+        "C++ OTFFT {} ({}) for {os} {arch}, {:.1} MB:",
+        plan.library_version,
+        if plan.prerelease { format!("pre-release {}", plan.tag) } else { plan.tag.clone() },
+        plan.total_size() as f64 / 1e6
+    );
+    for f in &plan.files {
+        eprintln!("  {} ({} bytes)  {}", f.install_name, f.size, f.url);
+    }
+    let Some(dir) = fetch::data_dir() else {
+        eprintln!("no data folder found for this user");
+        return 1;
+    };
+    eprintln!("into {}", dir.join("cpp").join(&plan.tag).display());
+    if !yes {
+        eprint!("Download? [y/N] ");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            eprintln!("not downloaded");
+            return 1;
+        }
+    }
+    match fetch::download(&fetch::Web, &plan, &dir, &mut |i, name| {
+        if !name.is_empty() {
+            eprintln!("[{}/{}] {name}", i + 1, plan.files.len());
+        }
+    }) {
+        Ok(path) => {
+            println!("{}", path.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }

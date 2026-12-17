@@ -13,3 +13,5 @@ realfft = "3.5.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 libloading = "0.8"
+ureq = "3.6.0"
+sha2 = "0.11.3"
