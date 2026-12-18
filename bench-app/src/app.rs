@@ -12,7 +12,7 @@ use otfft_bench_core::fetch;
 use otfft_bench_core::fftw::{self, Fftw};
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile, Settings};
-use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, Scope, run_live_scoped};
+use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, Scope, noisy_jobs, replace_noisy, run_live_scoped};
 use otfft_bench_core::share;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,8 +64,13 @@ struct Running {
     started: Instant,
     /// How long the whole run will take, estimated when the last length began.
     estimate: Option<Duration>,
-    /// The measurements of the lengths that are finished, to show while the run goes.
+    /// The measurements of the lengths that are finished, to show while the run goes. When the run
+    /// repeats noisy rows, the profile being repaired.
     partial: Profile,
+    /// The run measures the noisy rows of `partial` again (UI-5).
+    repeat: bool,
+    /// The rows replaced so far by a repeat.
+    replaced: usize,
 }
 
 /// The duration of the whole run, from the time that `fraction` of its work took. Nothing before some work is done.
@@ -120,6 +125,8 @@ pub struct App {
     fftw_message: Note,
     fftw_get: GetFftw,
     running: Option<Running>,
+    /// The scope and options of the last run, for repeating its noisy rows (UI-5).
+    last_run: Option<(Scope, Options)>,
     profile: Option<Profile>,
     view: View,
     cancelled: bool,
@@ -148,6 +155,7 @@ impl App {
             fftw_message: Note::new(Tone::Info, "Not loaded."),
             fftw_get: GetFftw::default(),
             running: None,
+            last_run: None,
             profile: None,
             view: View::default(),
             cancelled: false,
@@ -175,28 +183,53 @@ impl App {
         } else {
             (self.preset.jobs(), self.preset.scope(self.machine.logical_cpus))
         };
-        self.start_scoped(ctx, jobs, scope, otfft_bench_core::measure::SAMPLE_SECONDS);
+        let options = self.options(otfft_bench_core::measure::SAMPLE_SECONDS);
+        self.start_scoped(ctx, jobs, scope, options, None);
     }
 
     #[cfg(test)]
     fn start_with(&mut self, ctx: &egui::Context, jobs: Vec<Job>, sample_seconds: f64) {
         let scope = self.preset.scope(self.machine.logical_cpus);
-        self.start_scoped(ctx, jobs, scope, sample_seconds);
+        let options = self.options(sample_seconds);
+        self.start_scoped(ctx, jobs, scope, options, None);
     }
 
-    fn start_scoped(&mut self, ctx: &egui::Context, jobs: Vec<Job>, scope: Scope, sample_seconds: f64) {
-        if self.running.is_some() {
-            return;
-        }
-        let (tx, rx) = channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
-        let options = Options {
+    /// The options the window's settings stand for.
+    fn options(&self, sample_seconds: f64) -> Options {
+        Options {
             sample_seconds,
             pin_and_raise: self.pin_and_raise,
             cpp: self.cpp.clone().filter(|_| self.use_cpp),
             fftw: self.fftw.clone().filter(|_| self.use_fftw),
-        };
+        }
+    }
+
+    /// The number of noisy rows the results have, and so whether a repeat can be offered (UI-5).
+    fn noisy_rows(&self) -> usize {
+        match (&self.profile, &self.last_run) {
+            (Some(p), Some(_)) if !self.is_running() => p.measurements.iter().filter(|m| m.noisy).count(),
+            _ => 0,
+        }
+    }
+
+    /// Measures the lengths with a noisy row again, with the scope and options of the last run, and puts
+    /// the new rows in place of the noisy ones (UI-5).
+    pub fn repeat_noisy(&mut self, ctx: &egui::Context) {
+        let (Some(p), Some((scope, options))) = (self.profile.clone(), self.last_run.clone()) else { return };
+        let jobs = noisy_jobs(&p);
+        if !jobs.is_empty() {
+            self.start_scoped(ctx, jobs, scope, options, Some(p));
+        }
+    }
+
+    fn start_scoped(&mut self, ctx: &egui::Context, jobs: Vec<Job>, scope: Scope, options: Options, repeat_of: Option<Profile>) {
+        if self.running.is_some() {
+            return;
+        }
+        self.last_run = Some((scope.clone(), options.clone()));
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
@@ -219,8 +252,9 @@ impl App {
             priority_raised: false,
             power: Default::default(),
         };
-        let partial = Profile::new(self.machine.clone(), settings, Vec::new(), Vec::new());
-        self.running = Some(Running { rx, cancel, progress: None, started: Instant::now(), estimate: None, partial });
+        let repeat = repeat_of.is_some();
+        let partial = repeat_of.unwrap_or_else(|| Profile::new(self.machine.clone(), settings, Vec::new(), Vec::new()));
+        self.running = Some(Running { rx, cancel, progress: None, started: Instant::now(), estimate: None, partial, repeat, replaced: 0 });
         self.profile = None;
         self.saved = None;
         self.review = None;
@@ -245,15 +279,25 @@ impl App {
                     r.estimate = estimate_total(r.started.elapsed(), p.fraction).or(r.estimate);
                     r.progress = Some(p);
                 }
+                Msg::Measured(rows) if r.repeat => r.replaced += replace_noisy(&mut r.partial, &rows),
                 Msg::Measured(rows) => r.partial.measurements.extend(rows),
                 Msg::Done(p) => done = Some(*p),
             }
         }
         if let Some(p) = done {
-            self.running = None;
+            let r = self.running.take().expect("a run was going");
+            let p = if r.repeat { r.partial } else { p };
             let wrong = p.measurements.iter().filter(|m| !m.correct).count();
             let noisy = p.measurements.iter().filter(|m| m.noisy).count();
             self.message = match (self.cancelled, wrong, noisy) {
+                _ if r.repeat => Note::new(
+                    if noisy > 0 { Tone::Warn } else { Tone::Ok },
+                    format!(
+                        "{}{} measured again, {noisy} still noisy.",
+                        if self.cancelled { "Repeat cancelled: " } else { "Repeated: " },
+                        r.replaced
+                    ),
+                ),
                 (true, _, _) => Note::new(Tone::Warn, "Cancelled: the results so far are kept."),
                 (_, w, _) if w > 0 => Note::new(Tone::Error, format!("Done: {w} wrong result(s), marked in the table.")),
                 (_, _, n) if n > 0 => Note::new(Tone::Warn, format!("Done: {n} noisy measurement(s), marked in the table.")),
@@ -708,6 +752,16 @@ impl App {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             self.message.show(ui);
+            let noisy = self.noisy_rows();
+            if noisy > 0
+                && ui
+                    .button(format!("Repeat {noisy} noisy"))
+                    .on_hover_text("Measures the lengths with a noisy row again, with the same settings, and puts the new rows in place of the noisy ones.")
+                    .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.repeat_noisy(&ctx);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can_save = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !self.is_running();
                 if style::primary(ui, can_save, "Save profile...") {
@@ -1365,6 +1419,49 @@ mod tests {
         app.view.classes = true;
         frame(&mut app, &ctx);
         app.view.kind = "real".to_string();
+        frame(&mut app, &ctx);
+    }
+
+    /// UI-5: after a run with noisy rows the window offers to repeat them, and only they are replaced.
+    #[test]
+    fn noisy_rows_can_be_repeated_from_the_window() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        let wait = |app: &mut App| {
+            let t0 = std::time::Instant::now();
+            while app.is_running() {
+                assert!(t0.elapsed().as_secs() < 30, "the run did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.poll();
+            }
+        };
+        app.start_with(&ctx, complex_jobs(&[16, 64]), 0.0005);
+        wait(&mut app);
+        let mut p = app.profile.take().unwrap();
+        for m in &mut p.measurements {
+            m.noisy = m.length == 64 && m.library == "otfft-rs";
+            if m.noisy {
+                m.samples_ns = vec![1.0; 7];
+            }
+        }
+        let before = p.clone();
+        app.profile = Some(p);
+        assert_eq!(app.noisy_rows(), 1);
+        frame(&mut app, &ctx);
+        app.repeat_noisy(&ctx);
+        assert!(app.is_running());
+        frame(&mut app, &ctx);
+        wait(&mut app);
+        let after = app.profile.clone().unwrap();
+        assert_eq!(after.measurements.len(), before.measurements.len());
+        for (old, now) in before.measurements.iter().zip(&after.measurements) {
+            if old.noisy {
+                assert_ne!(old.samples_ns, now.samples_ns, "the noisy row was measured again");
+            } else {
+                assert_eq!(old, now, "the other rows are kept");
+            }
+        }
+        assert!(app.message.contains("1 measured again"), "{}", &*app.message);
         frame(&mut app, &ctx);
     }
 

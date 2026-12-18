@@ -265,3 +265,31 @@ fn a_job_weighs_more_when_it_is_longer() {
     let w = |n| job_weight(complex_jobs(&[n])[0], &scope);
     assert!(w(1 << 22) > 20.0 * w(1 << 10));
 }
+
+/// UI-5: the noisy rows are measured again and only they are replaced.
+#[test]
+fn noisy_rows_are_measured_again_and_only_they_are_replaced() {
+    use otfft_bench_core::run::{noisy_jobs, replace_noisy};
+    let jobs = complex_jobs(&[16, 64, 256]);
+    let mut p = run(Preset::Quick, &jobs, &quick(), &AtomicBool::new(false), &mut |_| {});
+    for m in &mut p.measurements {
+        m.noisy = false;
+    }
+    // the otfft-rs row at 64 and both rows at 256 are noisy
+    for m in p.measurements.iter_mut().filter(|m| (m.length == 64 && m.library == "otfft-rs") || m.length == 256) {
+        m.noisy = true;
+        m.samples_ns = vec![1.0; 7];
+    }
+    let before = p.clone();
+    let again = noisy_jobs(&p);
+    assert_eq!(again.iter().map(|j| j.length).collect::<Vec<_>>(), [64, 256]);
+    let fresh = run(Preset::Quick, &again, &quick(), &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(replace_noisy(&mut p, &fresh.measurements), 3, "the rustfft row at 64 was not noisy");
+    for (old, now) in before.measurements.iter().zip(&p.measurements) {
+        if old.noisy {
+            assert_ne!(old.samples_ns, now.samples_ns, "{} {} was measured again", old.library, old.length);
+        } else {
+            assert_eq!(old, now, "a row that was not noisy is kept");
+        }
+    }
+}
