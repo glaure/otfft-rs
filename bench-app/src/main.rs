@@ -16,6 +16,7 @@
 mod app;
 mod cli;
 mod clock;
+mod settings;
 mod style;
 #[cfg(windows)]
 mod console;
@@ -39,6 +40,10 @@ fn main() {
     };
     if let Err(e) = eframe::run_native("otfft-bench", options, Box::new(|cc| {
         style::apply(&cc.egui_ctx);
+        // the theme chosen last time (UI-25, D104)
+        if let Some(theme) = settings::path().as_deref().and_then(settings::load_theme) {
+            cc.egui_ctx.set_theme(theme);
+        }
         let mut app = app::App::new();
         app.find_fftw();
         Ok(Box::new(app))
