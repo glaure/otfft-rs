@@ -19,6 +19,8 @@
 //! `TwoPhase::run`.
 
 use crate::pool::Pool;
+#[cfg(target_arch = "x86_64")]
+use crate::Isa;
 use crate::{Complex, ComplexFft, Kernel};
 
 /// The data of a threaded plan: the shape and the plans of the two tiles.
@@ -160,6 +162,8 @@ impl TwoPhase {
         // start at the column `o` (`o1` in `y`, `o2` in `x`) that puts every row of the buffer on a line. Below
         // 2^21 one thread puts the rows 16 bytes past a line, where plain stores were fastest; several
         // threads keep the strips at column 0 (B65).
+        #[cfg(target_arch = "x86_64")]
+        let avx = matches!(self.plan_r.isa, Isa::Avx2 | Isa::Avx2Fma);
         let stream = cfg!(target_arch = "x86_64") && n >= STREAM_MIN && c.is_multiple_of(4);
         let (o1, o2) = if stream || self.threads == 1 { (grid(y.as_ptr(), c, stream), grid(x.as_ptr(), c, stream)) } else { (0, 0) };
 
@@ -215,11 +219,24 @@ impl TwoPhase {
                     let k = (a + b) & (m - 1);
                     // SAFETY: `(k + 1) r <= m r = n`; `y` is not written in phase 2.
                     let row = unsafe { yp.slice(k * r, r) };
-                    for (ri, v) in row.iter().enumerate() {
-                        let e = ri * k;
-                        let tw = hi[e >> logm] * lo[e & (m - 1)];
-                        let tw = if inverse { tw.conj() } else { tw };
-                        t1r[b + c * ri] = *v * tw;
+                    let out = &mut t1r[b..];
+                    #[cfg(target_arch = "x86_64")]
+                    if avx {
+                        // SAFETY: `avx` holds only for a plan whose instruction set is `Avx2` or `Avx2Fma`,
+                        // which `with_kernel_isa` gives a plan only after `is_x86_feature_detected!("avx2")`.
+                        unsafe {
+                            if inverse {
+                                twiddle_column_avx::<true>(row, k, hi, lo, logm, out, c);
+                            } else {
+                                twiddle_column_avx::<false>(row, k, hi, lo, logm, out, c);
+                            }
+                        }
+                        continue;
+                    }
+                    if inverse {
+                        twiddle_column::<true>(row, k, hi, lo, logm, out, c);
+                    } else {
+                        twiddle_column::<false>(row, k, hi, lo, logm, out, c);
                     }
                 }
                 self.plan_r.stockham_pow2(t1r, t2r, inverse, None, r, None);
@@ -239,6 +256,73 @@ impl TwoPhase {
             fence(stream);
         };
         self.pool.run(&work);
+    }
+}
+
+/// Phase 2's gather of one column `k` of a strip: `out[c ri] = row[ri] W^(ri k)` for every `ri` of `row`, with
+/// `W^e = hi[e >> logm] lo[e mod m]` (`m = lo.len()`, a power of two) and its conjugate for the inverse (D113).
+/// The exponent grows by `k` from one value to the next instead of being multiplied out; `ri k < r m = n`, so
+/// `e >> logm < r = hi.len()`.
+#[inline(always)]
+fn twiddle_column<const INV: bool>(row: &[Complex], k: usize, hi: &[Complex], lo: &[Complex], logm: u32, out: &mut [Complex], c: usize) {
+    let mask = lo.len() - 1;
+    let mut e = 0;
+    for (v, o) in row.iter().zip(out.iter_mut().step_by(c)) {
+        let tw = hi[e >> logm] * lo[e & mask];
+        *o = *v * if INV { tw.conj() } else { tw };
+        e += k;
+    }
+}
+
+/// `twiddle_column` with AVX: two values of `row` at a time (D113).
+///
+/// # Safety
+/// The CPU must have AVX2 (`is_x86_feature_detected!("avx2")`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn twiddle_column_avx<const INV: bool>(row: &[Complex], k: usize, hi: &[Complex], lo: &[Complex], logm: u32, out: &mut [Complex], c: usize) {
+    use std::arch::x86_64::*;
+    let r = row.len();
+    // the values `out[c ri]`, `ri < r`, must lie in `out`
+    assert!(r == 0 || c * (r - 1) < out.len(), "twiddle_column_avx: out too short");
+    let mask = lo.len() - 1;
+    // `a b` for two complex values in each of `a` and `b`: re = ar br - ai bi, im = ai br + ar bi
+    #[inline(always)]
+    fn mul(a: __m256d, b: __m256d) -> __m256d {
+        // SAFETY: only called from `twiddle_column_avx`, which has AVX2
+        unsafe {
+            let br = _mm256_movedup_pd(b);
+            let bi = _mm256_permute_pd(b, 0xF);
+            _mm256_addsub_pd(_mm256_mul_pd(a, br), _mm256_mul_pd(_mm256_permute_pd(a, 0x5), bi))
+        }
+    }
+    let conj = _mm256_set_pd(-0.0, 0.0, -0.0, 0.0);
+    let (hp, lp, rp, op) = (hi.as_ptr() as *const f64, lo.as_ptr() as *const f64, row.as_ptr() as *const f64, out.as_mut_ptr() as *mut f64);
+    let mut e = 0;
+    let mut ri = 0;
+    while ri + 2 <= r {
+        let (e0, e1) = (e, e + k);
+        // the indices into `hi` and `lo` are checked as in `twiddle_column`: `e1 >> logm < r = hi.len()`
+        debug_assert!(e1 >> logm < hi.len());
+        // SAFETY: `e0 < e1 = (ri + 1) k < r m`, so `e >> logm < hi.len()`; `e & mask < lo.len()`;
+        // `ri + 1 < r = row.len()`; `c (ri + 1) < out.len()` by the assertion above.
+        unsafe {
+            let h = _mm256_set_m128d(_mm_loadu_pd(hp.add(2 * (e1 >> logm))), _mm_loadu_pd(hp.add(2 * (e0 >> logm))));
+            let l = _mm256_set_m128d(_mm_loadu_pd(lp.add(2 * (e1 & mask))), _mm_loadu_pd(lp.add(2 * (e0 & mask))));
+            let mut w = mul(l, h);
+            if INV {
+                w = _mm256_xor_pd(w, conj);
+            }
+            let v = mul(_mm256_loadu_pd(rp.add(2 * ri)), w);
+            _mm_storeu_pd(op.add(2 * c * ri), _mm256_castpd256_pd128(v));
+            _mm_storeu_pd(op.add(2 * c * (ri + 1)), _mm256_extractf128_pd(v, 1));
+        }
+        e += 2 * k;
+        ri += 2;
+    }
+    if ri < r {
+        let tw = hi[e >> logm] * lo[e & mask];
+        out[c * ri] = row[ri] * if INV { tw.conj() } else { tw };
     }
 }
 
@@ -325,6 +409,49 @@ mod tests {
             let chosen = ComplexFft::with_kernel_isa(1 << log2, Kernel::Dit8, plan.isa).unwrap().with_threads_from(2, 0);
             let tp = chosen.threaded.as_ref().expect("two-phase");
             assert!(tp.plan_m.kernel == Kernel::Dit8 && tp.plan_r.kernel == Kernel::Dit8, "2^{log2}");
+        }
+    }
+
+    /// D113: the AVX version of phase 2's twiddle column gives the values of the scalar one, in both directions,
+    /// for odd and even row lengths, every strip width and exponents that wrap around `lo`.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_avx_twiddle_column_is_the_scalar_one() {
+        use super::{twiddle_column, twiddle_column_avx};
+        use crate::Complex;
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let (logm, m, r) = (5u32, 32usize, 8usize);
+        let n = m * r;
+        let w = |e: usize| {
+            let t = -2.0 * std::f64::consts::PI * e as f64 / n as f64;
+            Complex::new(t.cos(), t.sin())
+        };
+        let lo: Vec<Complex> = (0..m).map(w).collect();
+        let hi: Vec<Complex> = (0..r).map(|j| w(j * m)).collect();
+        for len in [0usize, 1, 2, 3, 7, 8] {
+            let row: Vec<Complex> = (0..len).map(|i| Complex::new(0.3 + i as f64, 1.0 - 0.7 * i as f64)).collect();
+            for c in [1usize, 4, 8] {
+                for k in [0usize, 1, 5, 31] {
+                    for inv in [false, true] {
+                        let mut a = vec![Complex::new(9.0, 9.0); c * r];
+                        let mut b = a.clone();
+                        if inv {
+                            twiddle_column::<true>(&row, k, &hi, &lo, logm, &mut a, c);
+                            // SAFETY: AVX2 was detected above.
+                            unsafe { twiddle_column_avx::<true>(&row, k, &hi, &lo, logm, &mut b, c) };
+                        } else {
+                            twiddle_column::<false>(&row, k, &hi, &lo, logm, &mut a, c);
+                            // SAFETY: AVX2 was detected above.
+                            unsafe { twiddle_column_avx::<false>(&row, k, &hi, &lo, logm, &mut b, c) };
+                        }
+                        for (x, y) in a.iter().zip(&b) {
+                            assert!((x.re - y.re).abs() < 1e-14 && (x.im - y.im).abs() < 1e-14, "len {len} c {c} k {k} inv {inv}");
+                        }
+                    }
+                }
+            }
         }
     }
 

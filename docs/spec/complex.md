@@ -65,7 +65,10 @@ Rules
     2^12, 2^20 and 2^21 against the plain plan and sample bins against the direct sum;
     `a_streamed_row_is_the_plain_row` and `the_strips_start_where_the_rows_fall_on_the_line` in `src/threads.rs`).
     Speed: 0.65x to 0.90x of the earlier time from 2^21 on 1, 4 and 12 threads; 2^19 and 2^20 with a buffer 16 bytes
-    past a line within the noise, with a buffer on a line on one thread 0.73x at 2^19 and 0.76x at 2^20 (B65). The pool is tested in `src/pool.rs` (every index once per call,
+    past a line within the noise, with a buffer on a line on one thread 0.73x at 2^19 and 0.76x at 2^20 (B65).
+    Phase 2's twiddle factors two at a time with AVX2 (D113): one thread 0.85x to 0.93x of the earlier time at 2^19
+    to 2^22, the real FFT forward 0.92x from 2^21, 4 threads 0.84x to 0.99x (B66;
+    `the_avx_twiddle_column_is_the_scalar_one` in `src/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,

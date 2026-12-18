@@ -1971,3 +1971,25 @@ B65: strips placed by the buffers' address, non-temporal stores from 2^21 (D112)
     The runs of one build differ by up to about 3% at 2^19 and 2^20 on 1 and 4 threads, and by up to about 15% on 12 threads and at 2^22 (for example 11.70 to 14.34 ms at 2^22 on 12 threads @16, after), so ratios within 0.95 to 1.05 are noise. The real FFT at 2^21 was 1.01x to 1.02x in all three runs.
 *   **Also seen** (the same example before this layout, one thread, both phases streamed with the strips at `o = 0`): 18.16 ms at 2^20 against 12.30, 32.27 at 2^21 against 25.91, 72.71 at 2^22 against 61.79; only phase 2 streamed: 15.8, 29.5 and 68.6 ms (two runs each).
 *   **Not claimed:** other machines; the inverse transform; AArch64.
+
+B66: phase 2's twiddle factors with AVX2 (D113)
+------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** the scratch example of B65 (not kept) on 1 and 4 threads: `ComplexFft::new(n).with_threads_from(t, 0)` `process` forward with `Scale::Length`, both buffers 16 bytes past a 64-byte line (`@16`) and on a line (`@64`); from 2^21 also `RealFft::new(n).with_threads(t)` `process_fwd`; median of 21 calls; built before (`main` at 024d143) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, ms; the ratio is after / before):
+
+    | N | threads | complex @16 before | after | ratio | complex @64 before | after | ratio | real fwd before | after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 1 | 4.97 | 4.24 | 0.85 | 5.17 | 4.40 | 0.85 | | | |
+    | 2^19 | 4 | 2.54 | 2.47 | 0.97 | 2.32 | 2.18 | 0.94 | | | |
+    | 2^20 | 1 | 12.38 | 11.47 | 0.93 | 12.49 | 11.22 | 0.90 | | | |
+    | 2^20 | 4 | 3.76 | 3.14 | 0.84 | 3.16 | 3.10 | 0.98 | | | |
+    | 2^21 | 1 | 23.54 | 20.57 | 0.87 | 22.70 | 20.49 | 0.90 | 15.70 | 14.44 | 0.92 |
+    | 2^21 | 4 | 8.78 | 8.59 | 0.98 | 8.82 | 8.53 | 0.97 | 5.86 | 5.67 | 0.97 |
+    | 2^22 | 1 | 50.61 | 44.83 | 0.89 | 49.98 | 44.13 | 0.88 | 29.74 | 27.42 | 0.92 |
+    | 2^22 | 4 | 17.90 | 17.68 | 0.99 | 17.97 | 17.55 | 0.98 | 14.17 | 14.03 | 0.99 |
+
+    Ratios within 0.95 to 1.05 are noise (B65).
+*   **Also seen** (the same example, the scalar changes only, without AVX2; three runs): one thread 0.94x to 0.99x, 4 threads 0.92x to 1.01x.
+*   **Not claimed:** other machines; 12 and 24 threads; the inverse transform.
