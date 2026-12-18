@@ -1847,3 +1847,27 @@ B61: the split steps of the real FFT on the kept threads (D109)
 
     The forward on 4 threads at 2^21: 7.90 to 7.94 ms before, 8.37 to 8.45 ms after, so that loss is not noise; at 2^22 the runs overlap more (21.2 to 22.5 and 22.7 to 23.8 ms).
 *   **Not claimed:** other machines; the cause of the loss on 4 threads.
+
+B62: the kept threads on cores chosen across the cache groups (D110)
+--------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores in 4 groups of 3 that share 16 MB of L3, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** the scratch examples of B60 and B61 (not kept): the complex transform and the real forward transform on 1, 4, 12 and 24 threads, and the real forward and inverse on 4, 12 and 24, median of 31 calls; built before (D109) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, ms; the ratio is after / before):
+
+    | N | threads | complex before | after | ratio | real fwd before | after | ratio | real inv before | after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 4 | 2.37 | 2.52 | 1.06 | | | | | | |
+    | 2^19 | 12 | 1.63 | 1.69 | 1.03 | | | | | | |
+    | 2^20 | 4 | 5.99 | 3.96 | 0.66 | 3.51 | 2.67 | 0.76 | 5.53 | 4.78 | 0.86 |
+    | 2^20 | 12 | 2.43 | 2.10 | 0.87 | 2.07 | 2.09 | 1.01 | 3.99 | 4.09 | 1.03 |
+    | 2^20 | 24 | 2.45 | 2.44 | 1.00 | 2.12 | 2.09 | 0.99 | 4.00 | 3.98 | 1.00 |
+    | 2^21 | 4 | 15.95 | 12.22 | 0.77 | 8.38 | 6.33 | 0.76 | 13.26 | 10.28 | 0.78 |
+    | 2^21 | 12 | 7.44 | 7.58 | 1.02 | 4.48 | 4.35 | 0.97 | 8.88 | 8.96 | 1.01 |
+    | 2^21 | 24 | 9.04 | 9.24 | 1.02 | 5.26 | 5.02 | 0.95 | 10.01 | 9.85 | 0.98 |
+    | 2^22 | 4 | | | | 22.89 | 17.75 | 0.78 | 31.32 | 25.98 | 0.83 |
+    | 2^22 | 12 | | | | 13.18 | 13.37 | 1.02 | 21.40 | 22.42 | 1.05 |
+
+    The real forward of the complex example (first table of the run) agrees: 0.79x at 2^20 and 0.74x at 2^21 on 4 threads. On 12 and 24 threads the runs of one build overlap those of the other (for example 2.31 to 2.54 and 1.86 to 2.26 ms at 2^20 on 12); one thread is the same code (0.98x to 1.01x).
+*   **Also seen:** the first try, the chosen cores also handed out across the groups (three runs each, same examples): 4 threads as above (0.65x to 0.89x), but 1.08x to 1.16x on 12 and 24 threads at 2^19 and 2^20.
+*   **Not claimed:** other machines, Windows (only compiled); why 2^19 on 4 threads prefers one group (likely its 8 MB fitting one L3).
