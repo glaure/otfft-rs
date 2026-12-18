@@ -62,6 +62,7 @@ fn cpu(_: &mut Facts) {}
 
 /// Family, model and stepping from CPUID leaf 1 `eax`, with the extended family and model as the vendors
 /// define them (extended family for family 15, extended model for families 6 and 15).
+#[cfg(any(target_arch = "x86_64", test))]
 pub fn x86_signature(eax: u32) -> (u32, u32, u32) {
     let stepping = eax & 0xf;
     let base_model = (eax >> 4) & 0xf;
@@ -72,6 +73,7 @@ pub fn x86_signature(eax: u32) -> (u32, u32, u32) {
 }
 
 /// The designer of an Arm core from the implementer byte of `MIDR_EL1` (bits 31 to 24).
+#[cfg(any(target_os = "linux", test))]
 pub fn arm_implementer(midr: u64) -> String {
     let code = (midr >> 24) & 0xff;
     match code {
@@ -89,6 +91,7 @@ pub fn arm_implementer(midr: u64) -> String {
 }
 
 /// The number of CPUs in a Linux CPU list such as `0-2,12-14`.
+#[cfg(any(target_os = "linux", test))]
 pub fn cpu_list_count(list: &str) -> Option<usize> {
     let mut n = 0;
     for part in list.trim().split(',').filter(|p| !p.is_empty()) {
@@ -107,6 +110,7 @@ pub fn cpu_list_count(list: &str) -> Option<usize> {
 }
 
 /// A size as Linux writes it for a cache: `32K`, `16384K`, `1M`, or bytes.
+#[cfg(any(target_os = "linux", test))]
 pub fn size_text(s: &str) -> Option<u64> {
     let s = s.trim();
     let (digits, unit) = match s.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
@@ -124,6 +128,7 @@ pub fn size_text(s: &str) -> Option<u64> {
 }
 
 /// The total memory from `/proc/meminfo` text, in bytes.
+#[cfg(any(target_os = "linux", test))]
 pub fn meminfo_total(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
@@ -131,6 +136,7 @@ pub fn meminfo_total(text: &str) -> Option<u64> {
 }
 
 /// `PRETTY_NAME` from `/etc/os-release` text, without its quotes.
+#[cfg(any(target_os = "linux", test))]
 pub fn os_release_name(text: &str) -> Option<String> {
     let line = text.lines().find(|l| l.starts_with("PRETTY_NAME="))?;
     let v = line["PRETTY_NAME=".len()..].trim().trim_matches('"').trim();
@@ -138,6 +144,7 @@ pub fn os_release_name(text: &str) -> Option<String> {
 }
 
 /// The cache kind of a Linux `type` file.
+#[cfg(any(target_os = "linux", test))]
 pub fn linux_cache_kind(s: &str) -> Option<&'static str> {
     match s.trim() {
         "Data" => Some("data"),
