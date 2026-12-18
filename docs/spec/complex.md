@@ -41,8 +41,8 @@ Rules
     two of 4 or more, and `t = 0` stay the plain plan. `with_threads_from(t, min_len)` makes it for any
     `t >= 1` and length from `min_len`; `threads()` returns `t` (1 for a plain plan) and `is_two_phase()`
     tells the two apart. The transform splits `N = R M` into `R` transforms of length `M` and `M` of
-    length `R`, run in tiles of a few strips that stay in the cache with the stages of the plan's class and
-    instruction set, the twiddle factors and the scale applied between them; the strips go to `t` threads
+    length `R`, run in tiles of a few strips that stay in the cache with the stages of the plan's instruction set
+    and class (a plan of `new`: the class `new` picks for the tile length, D111), the twiddle factors and the scale applied between them; the strips go to `t` threads
     (`std::thread::scope`, no dependency, D48; both phases in one scope with a barrier between them and shared pointers to the data, D107; the threads are
     kept with the plan, started on its first call, and on Linux and Windows each runs on a core of its own inside the
     CPUs the caller may use, D108; the cores are chosen one from each group that shares the last cache in turn and
@@ -55,7 +55,9 @@ Rules
     1.27x at 2^22; below 2^19 it loses. One scope for both phases (D107): 0.87x to 0.88x of the earlier time at 2^19 and
     2^20 on 12 threads, 0.98x at 2^21 (B59). Kept threads on their own cores (D108): 0.64x at 2^20 and 0.80x at 2^21 on
     12 threads, 0.62x to 0.97x on 4 and 0.68x to 0.89x on 24 (B60); cores chosen across the cache groups (D110): 0.66x to 0.77x of
-    that on 4 threads from 2^20, 1.06x at 2^19, 12 and 24 threads within the noise (B62). The pool is tested in `src/pool.rs` (every index once per call,
+    that on 4 threads from 2^20, 1.06x at 2^19, 12 and 24 threads within the noise (B62). Tiles of a plan of `new` with the class of their length (D111): one thread
+    0.85x to 0.91x of the earlier time at 2^20 to 2^22, 4 threads 0.81x to 0.92x, 12 and 24 threads within the noise
+    (B64; `the_tiles_of_a_new_plan_take_the_class_of_their_length` in `src/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,
