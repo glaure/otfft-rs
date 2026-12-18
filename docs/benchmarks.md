@@ -1871,3 +1871,52 @@ B62: the kept threads on cores chosen across the cache groups (D110)
     The real forward of the complex example (first table of the run) agrees: 0.79x at 2^20 and 0.74x at 2^21 on 4 threads. On 12 and 24 threads the runs of one build overlap those of the other (for example 2.31 to 2.54 and 1.86 to 2.26 ms at 2^20 on 12); one thread is the same code (0.98x to 1.01x).
 *   **Also seen:** the first try, the chosen cores also handed out across the groups (three runs each, same examples): 4 threads as above (0.65x to 0.89x), but 1.08x to 1.16x on 12 and 24 threads at 2^19 and 2^20.
 *   **Not claimed:** other machines, Windows (only compiled); why 2^19 on 4 threads prefers one group (likely its 8 MB fitting one L3).
+
+B63: otfft-rs, the C++ OTFFT and FFTW on 1 to 24 threads after D107 to D110
+----------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, `main` at 8b9a29a (D110). C++ OTFFT `v11.6.0-rc3` (`libotfft_c.so`, the release's Linux build, backend `AUTO`), FFTW `fftw-3.3.10-sse2-avx` with `libfftw3_threads`.
+*   **Command:** a scratch example (not kept) calling `otfft_bench_core::run::measure_scoped` for one thread and `thread_rows` / `real_thread_rows` with both libraries loaded for 4, 12 and 24 threads, 50 ms samples, 7 samples each; forward (`fwd0`, FFTW r2c for the real transform), results checked against RustFFT and `realfft`; two runs. None wrong; 8 of 168 rows flagged noisy (UI-5).
+*   **Result** (mean of the two medians, ms; the ratios are otfft-rs / the other library):
+
+    Complex transform:
+
+    | N | threads | otfft-rs | C++ OTFFT | FFTW | / C++ | / FFTW |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 1 | 5.04 | 4.44 | 4.95 | 1.14 | 1.02 |
+    | 2^19 | 4 | 2.51 | 1.62 | 1.67 | 1.55 | 1.51 |
+    | 2^19 | 12 | 1.53 | 1.30 | 1.21 | 1.18 | 1.27 |
+    | 2^19 | 24 | 1.64 | 1.29 | 1.06 | 1.27 | 1.55 |
+    | 2^20 | 1 | 16.14 | 9.15 | 12.19 | 1.76 | 1.32 |
+    | 2^20 | 4 | 4.03 | 2.68 | 3.89 | 1.50 | 1.04 |
+    | 2^20 | 12 | 2.01 | 1.68 | 3.65 | 1.19 | 0.55 |
+    | 2^20 | 24 | 2.31 | 1.90 | 3.33 | 1.21 | 0.69 |
+    | 2^21 | 1 | 30.66 | 18.79 | 26.17 | 1.63 | 1.17 |
+    | 2^21 | 4 | 12.20 | 7.21 | 9.50 | 1.69 | 1.28 |
+    | 2^21 | 12 | 7.90 | 5.61 | 7.45 | 1.41 | 1.06 |
+    | 2^21 | 24 | 8.90 | 5.70 | 7.54 | 1.56 | 1.18 |
+    | 2^22 | 1 | 71.31 | 38.72 | 53.88 | 1.84 | 1.32 |
+    | 2^22 | 4 | 29.97 | 14.34 | 20.54 | 2.09 | 1.46 |
+    | 2^22 | 12 | 22.48 | 11.42 | 18.72 | 1.97 | 1.20 |
+    | 2^22 | 24 | 22.23 | 10.97 | 20.06 | 2.03 | 1.11 |
+
+    Real transform (otfft-rs and the C++ OTFFT write N bins, FFTW N/2 + 1, RFFT-1):
+
+    | N | threads | otfft-rs | C++ OTFFT | FFTW | / C++ | / FFTW |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^20 | 1 | 7.68 | 5.08 | 4.33 | 1.51 | 1.77 |
+    | 2^20 | 4 | 2.55 | 2.21 | 2.26 | 1.16 | 1.13 |
+    | 2^20 | 12 | 1.93 | 1.81 | 2.13 | 1.06 | 0.90 |
+    | 2^20 | 24 | 2.03 | 1.63 | 2.01 | 1.25 | 1.01 |
+    | 2^21 | 1 | 18.41 | 12.08 | 10.17 | 1.52 | 1.81 |
+    | 2^21 | 4 | 6.17 | 4.98 | 6.06 | 1.24 | 1.02 |
+    | 2^21 | 12 | 4.29 | 4.11 | 5.87 | 1.04 | 0.73 |
+    | 2^21 | 24 | 5.07 | 4.15 | 5.61 | 1.22 | 0.90 |
+    | 2^22 | 1 | 36.65 | 25.25 | 23.67 | 1.45 | 1.55 |
+    | 2^22 | 4 | 17.67 | 12.26 | 14.01 | 1.44 | 1.26 |
+    | 2^22 | 12 | 13.63 | 10.07 | 12.36 | 1.35 | 1.10 |
+    | 2^22 | 24 | 14.41 | 10.16 | 13.08 | 1.42 | 1.10 |
+
+    The two runs differ by up to 28% in a cell (the real transform at 2^22 on 4 threads) and by under 10% in most, so the ratios hold to about 0.1 to 0.2.
+*   **Seen:** on 12 threads the real transform takes 1.04x to 1.06x of the C++ OTFFT's time at 2^20 and 2^21 (B57, before D106 to D110: 2.1x at 2^20). On one thread otfft-rs takes 1.45x to 1.84x of the C++ time from 2^20, and at 2^22 about 2x on every thread count, so the gap there is in the one-thread transform, not in the threads.
+*   **Not claimed:** other machines; the inverse transform; why the C++ library is faster on one thread from 2^20.
