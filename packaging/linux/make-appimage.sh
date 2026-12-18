@@ -26,8 +26,10 @@ exec "$here/usr/bin/otfft-bench" "$@"
 RUN
 chmod +x "$dist/AppDir/AppRun"
 
-tool="$dist/appimagetool-$arch.AppImage"
+# the tool goes to target/, not dist/: everything in dist/ is a package that the release uploads
+tool="$root/target/tools/appimagetool-$arch.AppImage"
 if [ ! -x "$tool" ]; then
+  mkdir -p "$(dirname "$tool")"
   curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
   chmod +x "$tool"
 fi
