@@ -76,7 +76,7 @@ Rules
         release artefact (UI-20), loaded at run time. The app downloads it on the user's request (UI-21)
         or uses a copy the user points to; this repository builds no C++.
     A library that is not available costs nothing and does not stop the run.
-    **Built (RustFFT, `realfft`, C++ OTFFT, FFTW):** the C++ library is loaded from a path (UI-22) and timed in place, forward, without scale, on one thread (`otfft_c_*_create_threads` with 1 thread, backend `AUTO`, which never picks AVX-512), as `fwd0` of otfft-rs; its result is checked against RustFFT or `realfft` like ours and its rows have `library: "otfft-cpp"`, the backend it used as `isa`, and its version in `libraries`. A length the library has no plan for gives no row. The window has a *C++ OTFFT library* line (path, *Choose file...* with a file dialog, *Load*, *Don't use*, the message) and the results get a line, a column and a ratio for it; the command line has `--cpp-lib FILE`. FFTW (UI-23) is loaded from its own `fftw_*` functions, planned with `FFTW_MEASURE` without a time limit, out of place (it keeps its input), one thread, no scale; complex gives `n` bins, real `n / 2 + 1` (r2c), both compared with RustFFT or `realfft` first; its rows have `library: "fftw"`, no `isa` (FFTW does not say), and its version text (for example `fftw-3.3.5-sse2-avx`, which names the SIMD code it has) in `libraries`. The window has an *FFTW* line (found message, *Use it*, *Get FFTW...*, *Choose file...*) and a line, a column and a ratio for it; the command line has `--fftw` (look for one) and `--fftw-lib FILE`. Missing: the *found / not found* marks for RustFFT, more than one thread count. FFTW's planning with `FFTW_MEASURE` can take a long time for the longest lengths and cannot be cancelled while it runs.
+    **Built (RustFFT, `realfft`, C++ OTFFT, FFTW):** the C++ library is loaded from a path (UI-22) and timed in place, forward, without scale, on one thread (`otfft_c_*_create_threads` with 1 thread, backend `AUTO`, which never picks AVX-512), as `fwd0` of otfft-rs; its result is checked against RustFFT or `realfft` like ours and its rows have `library: "otfft-cpp"`, the backend it used as `isa`, and its version in `libraries`. A length the library has no plan for gives no row. The window has a *C++ OTFFT* row under *Compare with* (UI-24: *Use*, *Get...*, *Choose file...*, the message) and the results get a line, a column and a ratio for it; the command line has `--cpp-lib FILE`. FFTW (UI-23) is loaded from its own `fftw_*` functions, planned with `FFTW_MEASURE` without a time limit, out of place (it keeps its input), one thread, no scale; complex gives `n` bins, real `n / 2 + 1` (r2c), both compared with RustFFT or `realfft` first; its rows have `library: "fftw"`, no `isa` (FFTW does not say), and its version text (for example `fftw-3.3.5-sse2-avx`, which names the SIMD code it has) in `libraries`. The window has an *FFTW* row of the same form and a line, a column and a ratio for it; the command line has `--fftw` (look for one) and `--fftw-lib FILE`. Missing: the *found / not found* marks for RustFFT, more than one thread count. FFTW's planning with `FFTW_MEASURE` can take a long time for the longest lengths and cannot be cancelled while it runs.
 *   **UI-8** `[planned]` A comparison is only between numbers from one run on one machine, as in
     AGENTS.md rule 9. The window and the exports never put in numbers from another machine, and the
     profile (UI-10) has every library's version next to its numbers.
@@ -211,6 +211,25 @@ Rules
     reads and `with_tuning` uses (TUN-1, TUN-4). The window itself is tested by hand, plus the
     headless start of UI-15.
     **Built:** The measuring check, the profile round trip, unknown keys, another version, the privacy of the file and the window's state changes are tested. `profile-to-tuning` and the headless start of UI-15 are open.
+*   **UI-24** `[built]` One design for the whole window (D88). Layout: the machine in a header line (the CPU
+    flags on hover), the run and the libraries to compare with in a panel on the left, the results in the
+    middle, the last message and the profile actions in a status bar. Every library has one name and one
+    colour wherever it appears: charts, legends and table headers (otfft-rs blue, RustFFT and `realfft`
+    orange, C++ OTFFT aqua, FFTW yellow; the first four slots of the dataviz guidance's categorical palette,
+    checked for colour-blind separation on egui's light and dark surfaces). States are status icons in
+    fixed colours (ok, warning, error) next to text in the text colour, never colour alone and never a
+    library's colour. Times carry a unit with three significant digits (`812 ns`, `12.3 µs`), ratios
+    and speed-ups are written `1.23×`, lengths from 2^10 up as `2^k`; the chart axes use the same
+    formats. The libraries are rows of one form (name and version, *Use*, *Get...*, *Choose file...*, the
+    message); every dialog has the same width and place, the facts as a two-column list, and its buttons
+    at the bottom right, the main action first. The file dialogs run on their own thread for both
+    libraries. The window follows the system's light or dark theme.
+    **Built:** `bench-app/src/style.rs` holds the names, colours, formats and building blocks, and the window
+    uses only those (`times_keep_three_digits_and_change_unit`, `lengths_are_powers_from_two_to_the_ten`,
+    `every_library_of_a_profile_has_one_name_and_one_colour`, `a_status_colour_is_never_a_library_colour`,
+    `the_style_applies_to_both_themes`, `the_window_draws_in_the_light_and_the_dark_theme`,
+    `a_finished_run_says_how_it_went_in_the_status_bar`, `a_library_that_is_loaded_can_be_left_out_of_the_run`).
+    Looked at by hand on Linux (GNOME, Wayland) only. Missing: a typed path for the C++ library (only the file dialog and *Get...*), texture for print or forced colours.
 
 Decided
 -------
@@ -237,6 +256,7 @@ Decided
 *   D85: the measuring method is a crate without dependencies, shared by the app and `four_way` (UI-3, UI-18).
 *   D86: thread rows for classes, instruction sets, C++ OTFFT and FFTW (UI-4).
 *   D87: the bar chart shows times relative to otfft-rs (UI-6).
+*   D88: one design for the window: layout, library names and colours, status icons, formats (UI-24).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

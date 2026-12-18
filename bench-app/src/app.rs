@@ -1,20 +1,23 @@
-//! The window (UI-1): machine summary, preset, start and cancel, progress, results as a chart and a
-//! table (UI-6), and saving the profile after a review (UI-11, UI-12). The measuring runs on its own
-//! thread (`otfft-bench-core`); the window only draws and reads messages.
+//! The window (UI-1): the machine in a header, the run and the libraries to compare with on the left, the
+//! results as a chart and tables in the middle (UI-6), and saving and sending the profile in the status
+//! bar (UI-11, UI-12). The measuring runs on its own thread (`otfft-bench-core`); the window only draws
+//! and reads messages. Every part is drawn with the pieces of `style` (UI-24).
 
-use egui_plot::{Bar, BarChart, GridMark, HLine, Legend, Line, Plot, PlotPoints, Points};
+use crate::style::{self, Note, Tone, hint, lib_color, lib_name, section, status};
+use egui::RichText;
+use egui_plot::{Bar, BarChart, GridMark, HLine, HoverPosition, Legend, Line, Plot, PlotPoints, Points};
 use otfft_bench_core::cpp::Cpp;
+use otfft_bench_core::custom::Custom;
 use otfft_bench_core::fetch;
+use otfft_bench_core::fftw::{self, Fftw};
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile, Settings};
-use otfft_bench_core::fftw::{self, Fftw};
-use otfft_bench_core::custom::Custom;
 use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, Scope, run_live_scoped};
 use otfft_bench_core::share;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 enum Msg {
@@ -29,22 +32,29 @@ enum FetchMsg {
     Done(Result<PathBuf, String>),
 }
 
-/// The *Get C++ OTFFT* window: what it is doing and what it found.
-/// The *Get FFTW* window (UI-23).
+/// The *Get FFTW* dialog (UI-23).
 #[derive(Default)]
 struct GetFftw {
     open: bool,
     rx: Option<Receiver<Result<PathBuf, String>>>,
-    status: String,
+    status: Note,
 }
 
+/// The *Get C++ OTFFT* dialog (UI-21): what it is doing and what it found.
 #[derive(Default)]
 struct Get {
     open: bool,
     prerelease: bool,
     rx: Option<Receiver<FetchMsg>>,
     plan: Option<fetch::Plan>,
-    status: String,
+    status: Note,
+}
+
+/// Which library a file dialog is choosing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Cpp,
+    Fftw,
 }
 
 struct Running {
@@ -72,6 +82,22 @@ fn time_left(estimate: Option<Duration>, elapsed: Duration) -> String {
     }
 }
 
+/// The short name of a preset, for the list.
+fn preset_title(p: Preset) -> &'static str {
+    match p {
+        Preset::Quick => "Quick",
+        Preset::Standard => "Standard",
+        Preset::Profile => "Profile",
+        Preset::Custom => "Custom",
+    }
+}
+
+/// What a preset covers: its description without the name in front.
+fn preset_detail(p: Preset) -> &'static str {
+    let d = p.description();
+    d.split_once(": ").map_or(d, |(_, rest)| rest)
+}
+
 pub struct App {
     machine: MachineInfo,
     preset: Preset,
@@ -79,18 +105,19 @@ pub struct App {
     custom: Custom,
     /// Pin the measuring thread and raise its priority (D76); on by default.
     pin_and_raise: bool,
-    /// The C++ OTFFT library to compare with, once loaded (UI-7, UI-20).
+    /// The C++ OTFFT library to compare with, once loaded (UI-7, UI-20), and whether it is used.
     cpp: Option<Arc<Cpp>>,
-    /// What the user typed as the path of that library.
+    use_cpp: bool,
+    /// The path the library is loaded from.
     cpp_path: String,
-    cpp_message: String,
+    cpp_message: Note,
     /// The file dialog, open on its own thread so the window keeps drawing.
-    picking: Option<Receiver<Option<PathBuf>>>,
+    picking: Option<(Pick, Receiver<Option<PathBuf>>)>,
     get: Get,
     /// FFTW, if one was found or chosen (UI-7, UI-23), whether it is used, and what to tell the user.
     fftw: Option<Arc<Fftw>>,
     use_fftw: bool,
-    fftw_message: String,
+    fftw_message: Note,
     fftw_get: GetFftw,
     running: Option<Running>,
     profile: Option<Profile>,
@@ -100,7 +127,7 @@ pub struct App {
     review: Option<String>,
     save_path: String,
     saved: Option<PathBuf>,
-    message: String,
+    message: Note,
 }
 
 impl App {
@@ -111,13 +138,14 @@ impl App {
             custom: Custom::default(),
             pin_and_raise: true,
             cpp: None,
+            use_cpp: true,
             cpp_path: String::new(),
-            cpp_message: String::new(),
+            cpp_message: Note::new(Tone::Info, "Not loaded."),
             picking: None,
             get: Get::default(),
             fftw: None,
             use_fftw: true,
-            fftw_message: String::new(),
+            fftw_message: Note::new(Tone::Info, "Not loaded."),
             fftw_get: GetFftw::default(),
             running: None,
             profile: None,
@@ -126,7 +154,7 @@ impl App {
             review: None,
             save_path: String::new(),
             saved: None,
-            message: String::new(),
+            message: Note::default(),
         }
     }
 
@@ -140,7 +168,7 @@ impl App {
             match self.custom.plan() {
                 Ok(plan) => plan,
                 Err(e) => {
-                    self.message = e;
+                    self.message = Note::new(Tone::Error, e);
                     return;
                 }
             }
@@ -163,7 +191,12 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (preset, ctx2, cancel2) = (self.preset, ctx.clone(), cancel.clone());
-        let options = Options { sample_seconds, pin_and_raise: self.pin_and_raise, cpp: self.cpp.clone(), fftw: self.fftw.clone().filter(|_| self.use_fftw) };
+        let options = Options {
+            sample_seconds,
+            pin_and_raise: self.pin_and_raise,
+            cpp: self.cpp.clone().filter(|_| self.use_cpp),
+            fftw: self.fftw.clone().filter(|_| self.use_fftw),
+        };
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let ctx3 = ctx2.clone();
@@ -217,6 +250,14 @@ impl App {
         }
         if let Some(p) = done {
             self.running = None;
+            let wrong = p.measurements.iter().filter(|m| !m.correct).count();
+            let noisy = p.measurements.iter().filter(|m| m.noisy).count();
+            self.message = match (self.cancelled, wrong, noisy) {
+                (true, _, _) => Note::new(Tone::Warn, "Cancelled: the results so far are kept."),
+                (_, w, _) if w > 0 => Note::new(Tone::Error, format!("Done: {w} wrong result(s), marked in the table.")),
+                (_, _, n) if n > 0 => Note::new(Tone::Warn, format!("Done: {n} noisy measurement(s), marked in the table.")),
+                _ => Note::new(Tone::Ok, format!("Done: {} measurements, all correct.", p.measurements.len())),
+            };
             self.profile = Some(p);
         }
     }
@@ -236,38 +277,35 @@ impl App {
         match std::fs::write(&self.save_path, text) {
             Ok(()) => {
                 self.saved = Some(PathBuf::from(&self.save_path));
-                self.message = format!("Saved {}", self.save_path);
+                self.message = Note::new(Tone::Ok, format!("Saved {}", self.save_path));
             }
-            Err(e) => self.message = format!("Cannot write {}: {e}", self.save_path),
+            Err(e) => self.message = Note::new(Tone::Error, format!("Cannot write {}: {e}", self.save_path)),
         }
     }
 
     /// The whole window, drawn into `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll();
-        egui::Panel::top("summary").show(ui, |ui| {
-            ui.heading("otfft-bench");
-            ui.label(format!(
-                "{}  |  {} {}  |  {} logical CPUs  |  otfft-rs uses {}",
-                self.machine.cpu_brand,
-                self.machine.os,
-                self.machine.arch,
-                self.machine.logical_cpus,
-                self.machine.detected_isa
-            ));
-            ui.label(format!("Flags: {}", self.machine.features.join(" ")));
+        self.poll_picking(ui.ctx());
+        egui::Panel::top("header").show(ui, |ui| self.header(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("setup").resizable(true).default_size(340.0).min_size(300.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                self.run_section(ui);
+                self.libraries_section(ui);
+            });
         });
-        egui::Panel::bottom("save").show(ui, |ui| self.save_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
-            self.controls(ui);
-            ui.separator();
             let partial = self.running.as_ref().map(|r| &r.partial).filter(|p| !p.measurements.is_empty());
             if let Some(p) = self.profile.as_ref().or(partial).cloned() {
                 results(ui, &p, &mut self.view);
-            } else if self.is_running() {
-                ui.label("The results appear here as each length is finished.");
             } else {
-                ui.label("No results yet. Press Start.");
+                let text = if self.is_running() {
+                    "The results appear here as each length is finished."
+                } else {
+                    "No results yet. Choose a preset and press Start."
+                };
+                ui.centered_and_justified(|ui| hint(ui, text));
             }
         });
         self.review_window(ui.ctx());
@@ -275,17 +313,165 @@ impl App {
         self.fftw_window(ui.ctx());
     }
 
+    /// The machine, in one line: what the numbers belong to.
+    fn header(&self, ui: &mut egui::Ui) {
+        let m = &self.machine;
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.heading("otfft-bench");
+            ui.separator();
+            ui.label(&m.cpu_brand);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} {}  ·  {} logical CPUs  ·  otfft-rs uses {}",
+                        m.os, m.arch, m.logical_cpus, m.detected_isa
+                    ))
+                    .weak(),
+                )
+                .on_hover_text(format!("CPU flags: {}", m.features.join(" ")));
+            });
+        });
+        ui.add_space(2.0);
+    }
+
+    /// What to run, start and cancel, and the progress.
+    fn run_section(&mut self, ui: &mut egui::Ui) {
+        let running = self.is_running();
+        section(ui, "Run", |ui| {
+            ui.add_enabled_ui(!running, |ui| {
+                egui::ComboBox::from_id_salt("preset")
+                    .selected_text(preset_title(self.preset))
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for p in [Preset::Quick, Preset::Standard, Preset::Profile, Preset::Custom] {
+                            ui.selectable_value(&mut self.preset, p, preset_title(p)).on_hover_text(preset_detail(p));
+                        }
+                    });
+                hint(ui, preset_detail(self.preset));
+                if self.preset == Preset::Custom {
+                    custom_form(ui, &mut self.custom);
+                }
+                ui.checkbox(&mut self.pin_and_raise, "Pin to one CPU and raise priority")
+                    .on_hover_text("Steadier numbers: the measuring thread stays on one core and runs at higher priority. Only that thread is changed, and only during the run.");
+            });
+            ui.add_space(4.0);
+            if let Some(r) = &self.running {
+                let (frac, now) = match &r.progress {
+                    Some(p) => (
+                        p.fraction as f32,
+                        format!("{} N = {}  ·  {} of {}", style::kind_name(p.kind), style::length(p.length), p.done + 1, p.total),
+                    ),
+                    None => (0.0, "Starting".to_string()),
+                };
+                ui.add(egui::ProgressBar::new(frac).show_percentage());
+                hint(ui, &now);
+                if self.cancelled {
+                    status(ui, Tone::Warn, "Cancelling: stops before the next sample.");
+                } else {
+                    hint(ui, &time_left(r.estimate, r.started.elapsed()));
+                }
+                // the time left counts down between two lengths
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+                if ui.add_enabled(!self.cancelled, egui::Button::new("Cancel")).clicked() {
+                    self.cancel();
+                }
+            } else {
+                let plan = (self.preset == Preset::Custom).then(|| self.custom.plan());
+                if style::primary(ui, !matches!(plan, Some(Err(_))), "Start") {
+                    self.start(&ui.ctx().clone());
+                }
+            }
+        });
+    }
+
+    /// The libraries that are timed next to otfft-rs, each in a row of the same form (UI-7).
+    fn libraries_section(&mut self, ui: &mut egui::Ui) {
+        let running = self.is_running();
+        let (mut get_cpp, mut get_fftw, mut pick) = (false, false, None);
+        section(ui, "Compare with", |ui| {
+            ui.add_enabled_ui(!running, |ui| {
+                library_header(ui, "rustfft", "RustFFT and realfft", "built in");
+                status(ui, Tone::Ok, "Always loaded: every result is checked against it.");
+                ui.separator();
+
+                let version = self.cpp.as_ref().map(|c| c.version().to_string());
+                library_header(ui, CPP, lib_name(CPP), version.as_deref().unwrap_or("not loaded"));
+                let action = library_actions(ui, version.is_some(), &mut self.use_cpp, self.picking.is_none());
+                get_cpp = action == Some(LibAction::Get);
+                if action == Some(LibAction::Choose) {
+                    pick = Some(Pick::Cpp);
+                }
+                self.cpp_message.show(ui);
+                ui.separator();
+
+                let version = self.fftw.as_ref().map(|f| f.short_version().to_string());
+                library_header(ui, FFTW, lib_name(FFTW), version.as_deref().unwrap_or("not loaded"));
+                let action = library_actions(ui, version.is_some(), &mut self.use_fftw, self.picking.is_none());
+                get_fftw = action == Some(LibAction::Get);
+                if action == Some(LibAction::Choose) {
+                    pick = Some(Pick::Fftw);
+                }
+                self.fftw_message.show(ui);
+            });
+        });
+        self.get.open |= get_cpp;
+        self.fftw_get.open |= get_fftw;
+        if let Some(p) = pick {
+            self.choose_file(p);
+        }
+    }
+
+    /// Opens the file dialog for a library (UI-21, UI-23: *Choose file...*) on its own thread.
+    fn choose_file(&mut self, pick: Pick) {
+        let (tx, rx) = channel();
+        let title = match pick {
+            Pick::Cpp => "C++ OTFFT library (otfft_c)",
+            Pick::Fftw => "FFTW 3 library (libfftw3)",
+        };
+        std::thread::spawn(move || {
+            let file = rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter("shared library", &["dll", "so", "dylib"])
+                .add_filter("all files", &["*"])
+                .pick_file();
+            let _ = tx.send(file);
+        });
+        self.picking = Some((pick, rx));
+    }
+
+    fn poll_picking(&mut self, ctx: &egui::Context) {
+        let Some((pick, rx)) = &self.picking else { return };
+        match rx.try_recv() {
+            Ok(file) => {
+                let pick = *pick;
+                self.picking = None;
+                match (pick, file) {
+                    (Pick::Cpp, Some(f)) => {
+                        self.cpp_path = f.display().to_string();
+                        self.load_cpp();
+                    }
+                    (Pick::Fftw, Some(f)) => self.load_fftw_file(&f),
+                    (_, None) => {}
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(_) => self.picking = None,
+        }
+    }
+
     /// Looks for an FFTW on this system (a copy this app downloaded, then the system's), as the window opens
     /// and when the user presses *Look again*.
     pub fn find_fftw(&mut self) {
         match Fftw::find() {
             Some(f) => {
-                self.fftw_message = format!("FFTW {} found: it is timed next to the others.", f.version());
+                self.fftw_message = Note::new(Tone::Ok, format!("Found {}.", f.version()));
                 self.fftw = Some(Arc::new(f));
+                self.use_fftw = true;
             }
             None => {
                 self.fftw = None;
-                self.fftw_message = "FFTW not found.".to_string();
+                self.fftw_message = Note::new(Tone::Info, "Not found on this system.");
             }
         }
     }
@@ -293,17 +479,18 @@ impl App {
     fn load_fftw_file(&mut self, path: &std::path::Path) {
         match Fftw::load(path) {
             Ok(f) => {
-                self.fftw_message = format!("FFTW {} loaded.", f.version());
+                self.fftw_message = Note::new(Tone::Ok, format!("Loaded {}.", f.version()));
                 self.fftw = Some(Arc::new(f));
+                self.use_fftw = true;
             }
-            Err(e) => self.fftw_message = e.to_string(),
+            Err(e) => self.fftw_message = Note::new(Tone::Error, e.to_string()),
         }
     }
 
     fn download_fftw(&mut self, ctx: &egui::Context) {
         let Some(archive) = fftw::archive_for(std::env::consts::OS, std::env::consts::ARCH) else { return };
         let Some(dir) = fetch::data_dir() else {
-            self.fftw_get.status = "No data folder found for this user.".to_string();
+            self.fftw_get.status = Note::new(Tone::Error, "No data folder found for this user.");
             return;
         };
         let (tx, rx) = channel();
@@ -313,72 +500,66 @@ impl App {
             ctx.request_repaint();
         });
         self.fftw_get.rx = Some(rx);
-        self.fftw_get.status = "Downloading and checking the archive...".to_string();
+        self.fftw_get.status = Note::new(Tone::Info, "Downloading and checking the archive...");
     }
 
     fn fftw_window(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.fftw_get.rx
-            && let Ok(r) = rx.try_recv() {
-                self.fftw_get.rx = None;
-                match r {
-                    Ok(path) => {
-                        self.load_fftw_file(&path);
-                        self.fftw_get.status = self.fftw_message.clone();
-                        if self.fftw.is_some() {
-                            self.fftw_get.open = false;
-                        }
+            && let Ok(r) = rx.try_recv()
+        {
+            self.fftw_get.rx = None;
+            match r {
+                Ok(path) => {
+                    self.load_fftw_file(&path);
+                    self.fftw_get.status = self.fftw_message.clone();
+                    if self.fftw.is_some() {
+                        self.fftw_get.open = false;
                     }
-                    Err(e) => self.fftw_get.status = e,
                 }
+                Err(e) => self.fftw_get.status = Note::new(Tone::Error, e),
             }
+        }
         if !self.fftw_get.open {
             return;
         }
         let busy = self.fftw_get.rx.is_some();
         let (mut download, mut again, mut close) = (false, false, false);
         let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-        egui::Window::new("Get FFTW").collapsible(false).default_width(560.0).show(ctx, |ui| {
-            ui.label("FFTW is free software under the GPL. It is not part of this program and is never shipped with it; you get it yourself, and the program only loads it.");
-            match fftw::archive_for(os, arch) {
+        style::dialog("Get FFTW").show(ctx, |ui| {
+            ui.label("FFTW is free software under the GPL. It is not part of this program and is never shipped with it: you get it yourself, and the program only loads it.");
+            let archive = fftw::archive_for(os, arch);
+            match archive {
                 Some(a) => {
-                    ui.label(format!(
-                        "fftw.org publishes ready-made 64-bit DLLs for Windows: FFTW {}, {:.1} MB, built long ago (no AVX2 code), so FFTW may look slower here than a current build.",
-                        a.version,
-                        a.size as f64 / 1e6
-                    ));
-                    ui.label(a.url);
-                    ui.label(format!(
-                        "The archive is checked against a SHA-256 kept in this program and refused if it differs; {} and the licence text are unpacked into {}.",
-                        a.library,
-                        fetch::data_dir().map_or_else(|| "?".to_string(), |d| d.join("fftw").join(a.version).display().to_string())
-                    ));
-                    ui.add_enabled_ui(!busy, |ui| {
-                        if ui.button("Download").clicked() {
-                            download = true;
-                        }
-                    });
+                    ui.label("fftw.org publishes ready-made 64-bit DLLs for Windows. They were built long ago, without AVX2 code, so FFTW may look slower here than a current build.");
+                    details(ui, "fftw_details", &[
+                        ("Version", a.version.to_string()),
+                        ("Size", format!("{:.1} MB", a.size as f64 / 1e6)),
+                        ("From", a.url.to_string()),
+                        ("Into", fetch::data_dir().map_or_else(|| "?".to_string(), |d| d.join("fftw").join(a.version).display().to_string())),
+                    ]);
+                    hint(ui, &format!("The archive is checked against a SHA-256 kept in this program and refused if it differs. Only {} and the licence text are unpacked.", a.library));
                 }
                 None => {
-                    ui.label("fftw.org has no program files for this system. Install FFTW with your package manager, then press Look again (the program runs no installer and asks for no administrator rights):");
+                    ui.label("fftw.org has no program files for this system. Install FFTW with your package manager, then press Look again. This program runs no installer and asks for no administrator rights.");
                     for c in fftw::install_commands(os) {
                         ui.horizontal(|ui| {
                             ui.monospace(*c);
-                            if ui.button("Copy").clicked() {
+                            if ui.small_button("Copy").clicked() {
                                 ui.ctx().copy_text(c.to_string());
                             }
                         });
                     }
-                    if ui.button("Look again").clicked() {
-                        again = true;
-                    }
                 }
             }
-            if !self.fftw_get.status.is_empty() {
-                ui.label(&self.fftw_get.status);
-            }
-            if ui.button("Close").clicked() {
-                close = true;
-            }
+            self.fftw_get.status.show(ui);
+            style::footer(ui, |ui| {
+                if archive.is_some() {
+                    download = style::primary(ui, !busy, "Download");
+                } else {
+                    again = style::primary(ui, true, "Look again");
+                }
+                close = ui.button("Close").clicked();
+            });
         });
         if download {
             self.download_fftw(ctx);
@@ -396,12 +577,13 @@ impl App {
     fn load_cpp(&mut self) {
         match Cpp::load(std::path::Path::new(self.cpp_path.trim())) {
             Ok(c) => {
-                self.cpp_message = format!("C++ OTFFT {} loaded: it is timed next to the others.", c.version());
+                self.cpp_message = Note::new(Tone::Ok, format!("Loaded from {}.", self.cpp_path.trim()));
                 self.cpp = Some(Arc::new(c));
+                self.use_cpp = true;
             }
             Err(e) => {
                 self.cpp = None;
-                self.cpp_message = e.to_string();
+                self.cpp_message = Note::new(Tone::Error, e.to_string());
             }
         }
     }
@@ -418,14 +600,14 @@ impl App {
         });
         self.get.rx = Some(rx);
         self.get.plan = None;
-        self.get.status = "Looking at the release page...".to_string();
+        self.get.status = Note::new(Tone::Info, "Looking at the release page...");
     }
 
     /// Downloads the files of the plan the user has seen, after they pressed *Download*.
     fn download(&mut self, ctx: &egui::Context) {
         let Some(plan) = self.get.plan.clone() else { return };
         let Some(dir) = fetch::data_dir() else {
-            self.get.status = "No data folder found for this user.".to_string();
+            self.get.status = Note::new(Tone::Error, "No data folder found for this user.");
             return;
         };
         let (tx, rx) = channel();
@@ -436,7 +618,7 @@ impl App {
             ctx.request_repaint();
         });
         self.get.rx = Some(rx);
-        self.get.status = "Downloading and checking the files...".to_string();
+        self.get.status = Note::new(Tone::Info, "Downloading and checking the files...");
     }
 
     fn poll_get(&mut self) {
@@ -448,7 +630,7 @@ impl App {
                 self.get.status.clear();
                 self.get.plan = Some(p);
             }
-            FetchMsg::Plan(Err(e)) => self.get.status = e,
+            FetchMsg::Plan(Err(e)) => self.get.status = Note::new(Tone::Error, e),
             FetchMsg::Done(Ok(path)) => {
                 self.cpp_path = path.display().to_string();
                 self.load_cpp();
@@ -458,7 +640,7 @@ impl App {
                     self.get.open = false;
                 }
             }
-            FetchMsg::Done(Err(e)) => self.get.status = e,
+            FetchMsg::Done(Err(e)) => self.get.status = Note::new(Tone::Error, e),
         }
     }
 
@@ -469,7 +651,7 @@ impl App {
         }
         let busy = self.get.rx.is_some();
         let (mut look, mut download, mut close) = (false, false, false);
-        egui::Window::new("Get C++ OTFFT").collapsible(false).default_width(560.0).show(ctx, |ui| {
+        style::dialog("Get C++ OTFFT").show(ctx, |ui| {
             ui.label(format!(
                 "This looks at https://github.com/{}/releases for the library file that the C++ project publishes for your system. Only file names are requested; nothing about you or this machine is sent.",
                 fetch::REPOSITORY
@@ -477,37 +659,32 @@ impl App {
             ui.add_enabled_ui(!busy, |ui| {
                 ui.checkbox(&mut self.get.prerelease, "Include pre-releases")
                     .on_hover_text("The C++ project has published only pre-releases of the C library so far.");
-                if ui.button("Look at the release page").clicked() {
-                    look = true;
-                }
             });
             if let Some(p) = &self.get.plan {
                 ui.separator();
-                ui.label(format!(
-                    "C++ OTFFT {}, release {}{}. {:.1} MB in {} files, stored in {}:",
-                    p.library_version,
-                    p.tag,
-                    if p.prerelease { " (pre-release)" } else { "" },
-                    p.total_size() as f64 / 1e6,
-                    p.files.len(),
-                    fetch::data_dir().map_or_else(|| "?".to_string(), |d| d.join("cpp").join(&p.tag).display().to_string())
-                ));
-                for f in &p.files {
-                    ui.label(format!("{}   {} bytes   {}", f.install_name, f.size, f.url));
-                }
-                ui.label("Each file is checked against the SHA-256 and the size in the release's manifest and is not stored if it differs. Nothing is run before that.");
-                ui.add_enabled_ui(!busy, |ui| {
-                    if ui.button("Download").clicked() {
-                        download = true;
+                let release = format!("{}{}", p.tag, if p.prerelease { " (pre-release)" } else { "" });
+                details(ui, "cpp_details", &[
+                    ("Version", p.library_version.clone()),
+                    ("Release", release),
+                    ("Size", format!("{:.1} MB in {} files", p.total_size() as f64 / 1e6, p.files.len())),
+                    ("Into", fetch::data_dir().map_or_else(|| "?".to_string(), |d| d.join("cpp").join(&p.tag).display().to_string())),
+                ]);
+                egui::CollapsingHeader::new("Files").show(ui, |ui| {
+                    for f in &p.files {
+                        ui.monospace(format!("{}  {} bytes", f.install_name, f.size)).on_hover_text(&f.url);
                     }
                 });
+                hint(ui, "Each file is checked against the SHA-256 and the size in the release's manifest and is not stored if it differs. Nothing is run before that.");
             }
-            if !self.get.status.is_empty() {
-                ui.label(&self.get.status);
-            }
-            if ui.button("Close").clicked() {
-                close = true;
-            }
+            self.get.status.show(ui);
+            style::footer(ui, |ui| {
+                if self.get.plan.is_some() {
+                    download = style::primary(ui, !busy, "Download");
+                } else {
+                    look = style::primary(ui, !busy, "Look at the release page");
+                }
+                close = ui.button("Close").clicked();
+            });
         });
         if look {
             self.look_up(ctx);
@@ -520,182 +697,71 @@ impl App {
         }
     }
 
-    /// Opens the file dialog for the library (UI-21: *Choose file...*).
-    fn choose_cpp(&mut self) {
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let file = rfd::FileDialog::new()
-                .set_title("C++ OTFFT library (otfft_c)")
-                .add_filter("shared library", &["dll", "so", "dylib"])
-                .add_filter("all files", &["*"])
-                .pick_file();
-            let _ = tx.send(file);
-        });
-        self.picking = Some(rx);
-    }
-
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        if let Some(rx) = &self.picking {
-            match rx.try_recv() {
-                Ok(file) => {
-                    self.picking = None;
-                    if let Some(f) = file {
-                        self.cpp_path = f.display().to_string();
-                        self.load_cpp();
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)),
-                Err(_) => self.picking = None,
-            }
-        }
+    /// The last message on the left; saving and sending the profile on the right (UI-11, UI-12).
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!self.is_running(), |ui| {
-                egui::ComboBox::from_label("Preset").selected_text(self.preset.description()).show_ui(ui, |ui| {
-                    for p in [Preset::Quick, Preset::Standard, Preset::Profile, Preset::Custom] {
-                        ui.selectable_value(&mut self.preset, p, p.description());
-                    }
-                });
-                ui.checkbox(&mut self.pin_and_raise, "Pin to one CPU and raise priority")
-                    .on_hover_text("Steadier numbers: the measuring thread stays on one core and runs at higher priority. Only that thread is changed, and only during the run.");
-            });
-            if self.is_running() {
-                if ui.button("Cancel").clicked() {
-                    self.cancel();
+            self.message.show(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_save = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !self.is_running();
+                if style::primary(ui, can_save, "Save profile...") {
+                    self.open_review();
                 }
-            } else {
-                let ready = self.preset != Preset::Custom || self.custom.plan().is_ok();
-                if ui.add_enabled(ready, egui::Button::new("Start")).clicked() {
-                    self.start(&ui.ctx().clone());
-                }
-            }
-        });
-        if self.preset == Preset::Custom {
-            ui.add_enabled_ui(!self.is_running(), |ui| custom_form(ui, &mut self.custom));
-        }
-        ui.add_enabled_ui(!self.is_running(), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("C++ OTFFT library (optional):");
-                ui.add(egui::TextEdit::singleline(&mut self.cpp_path).hint_text("path to otfft_c .dll / .so / .dylib").desired_width(320.0));
-                if ui.add_enabled(self.picking.is_none(), egui::Button::new("Choose file...")).clicked() {
-                    self.choose_cpp();
-                }
-                if ui.button("Get C++ OTFFT...").clicked() {
-                    self.get.open = true;
-                }
-                if ui.button("Load").clicked() {
-                    self.load_cpp();
-                }
-                if self.cpp.is_some() && ui.button("Don't use").clicked() {
-                    self.cpp = None;
-                    self.cpp_message = "C++ OTFFT is not used.".to_string();
-                }
-            });
-        });
-        if !self.cpp_message.is_empty() {
-            ui.label(&self.cpp_message);
-        }
-        ui.add_enabled_ui(!self.is_running(), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("FFTW (optional):");
-                if self.fftw.is_some() {
-                    ui.checkbox(&mut self.use_fftw, "Use it");
-                }
-                if ui.button("Get FFTW...").clicked() {
-                    self.fftw_get.open = true;
-                }
-                if ui.button("Choose file...").clicked()
-                    && let Some(f) = rfd::FileDialog::new()
-                        .set_title("FFTW 3 library (libfftw3)")
-                        .add_filter("shared library", &["dll", "so", "dylib"])
-                        .pick_file()
-                    {
-                        self.load_fftw_file(&f);
-                    }
-                ui.label(&self.fftw_message);
-            });
-        });
-        if let Some(r) = &self.running {
-            let (frac, text) = match &r.progress {
-                Some(p) => (p.fraction as f32, format!("{} N = {}, {} of {}, {}", p.kind, p.length, p.done + 1, p.total, time_left(r.estimate, r.started.elapsed()))),
-                None => (0.0, "starting".to_string()),
-            };
-            let text = if self.cancelled { format!("cancelling... {text}") } else { text };
-            ui.add(egui::ProgressBar::new(frac).text(text));
-            // the time left counts down between two lengths
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
-        } else if self.cancelled && self.profile.is_some() {
-            ui.label("Cancelled: the results so far are kept.");
-        }
-    }
-
-    fn save_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let can = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !self.is_running();
-            if ui.add_enabled(can, egui::Button::new("Save profile...")).clicked() {
-                self.open_review();
-            }
-            let mut can_send = false;
-            if let Some(p) = &self.profile {
-                can_send = self.saved.is_some();
+                let Some(p) = &self.profile else { return };
                 let subject = share::mail_subject(p);
-                let name = self.saved.as_ref().and_then(|s| s.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if ui.add_enabled(can_send, egui::Button::new("Show file")).clicked()
-                    && let Some(path) = &self.saved
+                let saved = self.saved.clone();
+                let address = share::profile_address();
+                let send = ui
+                    .add_enabled(saved.is_some() && address.is_some(), egui::Button::new("Send by e-mail"))
+                    .on_disabled_hover_text(if address.is_none() { "This build has no profile address." } else { "Save the profile first." });
+                if send.clicked()
+                    && let (Some(addr), Some(path)) = (address, &saved)
+                {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    open_url(&share::mailto(addr, &subject, &share::mail_body(&name)));
+                    self.message = Note::new(Tone::Info, "Your mail program opens: attach the saved file and send.");
+                }
+                if ui.add_enabled(saved.is_some(), egui::Button::new("Show file")).clicked()
+                    && let Some(path) = &saved
                 {
                     show_file(path);
                 }
-                match share::profile_address() {
-                    Some(addr) => {
-                        if ui.add_enabled(can_send, egui::Button::new("Send by e-mail")).clicked() {
-                            open_url(&share::mailto(addr, &subject, &share::mail_body(&name)));
-                            self.message = "Your mail program opens: attach the saved file and send.".to_string();
-                        }
-                    }
-                    None => {
-                        ui.label("(no profile address in this build)");
-                    }
-                }
-                if ui.button("Copy subject").clicked() {
-                    ui.ctx().copy_text(subject);
-                }
-                if let Some(addr) = share::profile_address()
+                if let Some(addr) = address
                     && ui.button("Copy address").clicked()
                 {
                     ui.ctx().copy_text(addr.to_string());
                 }
-            }
-            let _ = can_send;
-            ui.label(&self.message);
+                if ui.button("Copy subject").clicked() {
+                    ui.ctx().copy_text(subject);
+                }
+            });
         });
+        ui.add_space(2.0);
     }
 
     /// What will be written, shown before anything is (UI-11).
     fn review_window(&mut self, ctx: &egui::Context) {
         let Some(text) = self.review.clone() else { return };
         let (mut save, mut cancel) = (false, false);
-        egui::Window::new("Save profile").collapsible(false).default_width(560.0).show(ctx, |ui| {
+        style::dialog("Save profile").show(ctx, |ui| {
             ui.label("This is exactly what will be written. It holds the CPU, the system and the timings; no user name, host name or path.");
             if let Some(p) = &self.profile {
-                ui.label(format!(
-                    "{} measurements, {} bytes. Machine: {}, {} {}.",
-                    p.measurements.len(),
-                    text.len(),
-                    p.machine.cpu_brand,
-                    p.machine.os,
-                    p.machine.arch
-                ));
+                details(ui, "review_details", &[
+                    ("Machine", format!("{}, {} {}", p.machine.cpu_brand, p.machine.os, p.machine.arch)),
+                    ("Contents", format!("{} measurements, {} bytes", p.measurements.len(), text.len())),
+                ]);
             }
             ui.horizontal(|ui| {
-                ui.label("File:");
-                ui.add(egui::TextEdit::singleline(&mut self.save_path).desired_width(420.0));
+                ui.label("File");
+                ui.add(egui::TextEdit::singleline(&mut self.save_path).desired_width(f32::INFINITY));
             });
             egui::CollapsingHeader::new("Show the whole file").show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).wrap_mode(egui::TextWrapMode::Extend));
+                    ui.add(egui::Label::new(RichText::new(&text).monospace()).wrap_mode(egui::TextWrapMode::Extend));
                 });
             });
-            ui.horizontal(|ui| {
-                save = ui.button("Save").clicked();
+            style::footer(ui, |ui| {
+                save = style::primary(ui, true, "Save");
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -719,42 +785,87 @@ impl eframe::App for App {
     }
 }
 
-/// The fields of a custom run (UI-2), with what is wrong with them underneath.
-fn custom_form(ui: &mut egui::Ui, c: &mut Custom) {
-    ui.group(|ui| {
-        egui::Grid::new("custom").num_columns(2).show(ui, |ui| {
-            ui.label("Transforms");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut c.complex, "complex");
-                ui.checkbox(&mut c.real, "real (even lengths)");
-            });
-            ui.end_row();
-            ui.label("Lengths");
-            ui.add(egui::TextEdit::singleline(&mut c.lengths).hint_text("16, 1000, 2^10..2^20").desired_width(320.0));
-            ui.end_row();
-            ui.label("otfft-rs");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut c.classes, "every class");
-                ui.checkbox(&mut c.all_isas, "every instruction set");
-            });
-            ui.end_row();
-            ui.label("Compare with");
-            ui.checkbox(&mut c.rustfft, "RustFFT / realfft").on_hover_text("Results are checked against them either way. C++ OTFFT and FFTW are chosen below.");
-            ui.end_row();
-            ui.label("Threads");
-            ui.add(egui::TextEdit::singleline(&mut c.threads).hint_text("none; or 2, 4 (complex, from 2^19)").desired_width(320.0));
-            ui.end_row();
-            ui.label("Samples");
-            let mut half = c.samples / 2;
-            ui.add(egui::Slider::new(&mut half, 1..=25).custom_formatter(|h, _| format!("{}", 2 * h as usize + 1)).custom_parser(|s| s.parse::<usize>().ok().map(|n| (n / 2) as f64)))
-                .on_hover_text("Samples per measurement; the result is their median.");
-            c.samples = 2 * half + 1;
-            ui.end_row();
-        });
-        if let Err(e) = c.plan() {
-            ui.colored_label(ui.visuals().error_fg_color, e);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibAction {
+    Get,
+    Choose,
+}
+
+/// The first line of a library row: its colour, its name, and its version or state at the right.
+fn library_header(ui: &mut egui::Ui, id: &str, name: &str, state: &str) {
+    ui.horizontal(|ui| {
+        style::swatch(ui, id);
+        ui.label(RichText::new(name).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| hint(ui, state));
+    });
+}
+
+/// The second line of a library row: whether to use it, and where to get it.
+fn library_actions(ui: &mut egui::Ui, loaded: bool, use_it: &mut bool, can_pick: bool) -> Option<LibAction> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.add_enabled(loaded, egui::Checkbox::new(use_it, "Use"));
+        if ui.button("Get...").clicked() {
+            action = Some(LibAction::Get);
+        }
+        if ui.add_enabled(can_pick, egui::Button::new("Choose file...")).clicked() {
+            action = Some(LibAction::Choose);
         }
     });
+    action
+}
+
+/// Label and value pairs in two columns, for the facts of a dialog.
+fn details(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
+    egui::Grid::new(id).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+        for (label, value) in rows {
+            hint(ui, label);
+            ui.add(egui::Label::new(value.as_str()).wrap());
+            ui.end_row();
+        }
+    });
+}
+
+/// The fields of a custom run (UI-2), with what is wrong with them underneath.
+fn custom_form(ui: &mut egui::Ui, c: &mut Custom) {
+    egui::Grid::new("custom").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        ui.label("Transforms");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut c.complex, "complex");
+            ui.checkbox(&mut c.real, "real");
+        })
+        .response
+        .on_hover_text("The real transform gets the even lengths.");
+        ui.end_row();
+        ui.label("Lengths");
+        ui.add(egui::TextEdit::singleline(&mut c.lengths).hint_text("16, 1000, 2^10..2^20").desired_width(f32::INFINITY));
+        ui.end_row();
+        ui.label("otfft-rs");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut c.classes, "every class");
+            ui.checkbox(&mut c.all_isas, "every instruction set");
+        });
+        ui.end_row();
+        ui.label("RustFFT");
+        ui.checkbox(&mut c.rustfft, "time it").on_hover_text("Results are checked against it either way. C++ OTFFT and FFTW are chosen under Compare with.");
+        ui.end_row();
+        ui.label("Threads");
+        ui.add(egui::TextEdit::singleline(&mut c.threads).hint_text("none, or 2, 4 (from 2^19)").desired_width(f32::INFINITY));
+        ui.end_row();
+        ui.label("Samples");
+        let mut half = c.samples / 2;
+        ui.add(
+            egui::Slider::new(&mut half, 1..=25)
+                .custom_formatter(|h, _| format!("{}", 2 * h as usize + 1))
+                .custom_parser(|s| s.parse::<usize>().ok().map(|n| (n / 2) as f64)),
+        )
+        .on_hover_text("Samples per measurement; the result is their median.");
+        c.samples = 2 * half + 1;
+        ui.end_row();
+    });
+    if let Err(e) = c.plan() {
+        status(ui, Tone::Error, &e);
+    }
 }
 
 /// What the results area shows: the kind, lines or bars, and whether each class gets a line.
@@ -796,12 +907,43 @@ fn fastest_class<'a>(p: &'a Profile, kind: &str, n: usize) -> Option<(&'a str, f
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-fn cell(p: &Profile, kind: &str, lib: &str, n: usize, ui: &mut egui::Ui) {
+/// A number in a table: monospace, so the columns line up.
+fn number(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).monospace());
+}
+
+/// A missing value in a table.
+fn none(ui: &mut egui::Ui) {
+    ui.label(RichText::new("–").weak());
+}
+
+/// The time of a library at a length, with the marks of UI-3 and UI-5 as status icons.
+fn time_cell(p: &Profile, kind: &str, lib: &str, n: usize, ui: &mut egui::Ui) {
+    let dark = ui.visuals().dark_mode;
     match find(p, kind, lib, None, n) {
-        Some(m) if !m.correct => ui.colored_label(egui::Color32::RED, "wrong result"),
-        Some(m) => ui.label(format!("{:.0}{}", m.median_ns.unwrap_or(0.0), if m.noisy { " (noisy)" } else { "" })),
-        None => ui.label("-"),
-    };
+        Some(m) if !m.correct => {
+            ui.label(RichText::new(format!("{} wrong", Tone::Error.icon())).color(Tone::Error.color(dark)))
+                .on_hover_text("The result differed from the reference and was not timed.");
+        }
+        Some(m) => {
+            ui.horizontal(|ui| {
+                number(ui, &style::time(m.median_ns.unwrap_or(0.0)));
+                if m.noisy {
+                    ui.label(RichText::new(Tone::Warn.icon()).color(Tone::Warn.color(dark)))
+                        .on_hover_text("Noisy: the samples differ by more than 10% of the median.");
+                }
+            });
+        }
+        None => none(ui),
+    }
+}
+
+/// A table header: the library's colour and name.
+fn lib_heading(ui: &mut egui::Ui, id: &str) {
+    ui.horizontal(|ui| {
+        style::swatch(ui, id);
+        ui.strong(lib_name(id));
+    });
 }
 
 fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
@@ -810,113 +952,96 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     if !kinds.contains(&view.kind.as_str()) {
         view.kind = kinds.first().map_or("complex", |k| *k).to_string();
     }
-    let extras: Vec<(&str, &str)> = [(CPP, "C++ OTFFT"), (FFTW, "FFTW")]
-        .into_iter()
-        .filter(|(lib, _)| p.measurements.iter().any(|m| m.library == *lib))
-        .collect();
     let has_classes = p.measurements.iter().any(|m| m.class.is_some());
     ui.horizontal(|ui| {
         for k in &kinds {
-            ui.selectable_value(&mut view.kind, k.to_string(), *k);
+            ui.selectable_value(&mut view.kind, k.to_string(), style::kind_name(k));
         }
         ui.separator();
         ui.selectable_value(&mut view.bars, false, "Lines");
         ui.selectable_value(&mut view.bars, true, "Bars");
         if has_classes && !view.bars {
+            ui.separator();
             ui.checkbox(&mut view.classes, "a line for each class");
         }
     });
     let kind = view.kind.clone();
     let other = if kind == "real" { "realfft" } else { "rustfft" };
+    let libs: Vec<&str> = ["otfft-rs", other, CPP, FFTW]
+        .into_iter()
+        .filter(|lib| p.measurements.iter().any(|m| m.kind == kind && m.library == *lib))
+        .collect();
     let mut lengths: Vec<usize> = p.measurements.iter().filter(|m| m.kind == kind).map(|m| m.length).collect();
     lengths.sort_unstable();
     lengths.dedup();
-    let chart_note = if view.bars {
-        "Bars: time relative to otfft-rs at the same length; a bar above 1 is slower than otfft-rs."
-    } else {
-        "Dots: lengths that are not powers of two."
-    };
-    ui.label(format!(
-        "One {kind} forward transform, one thread (lower is better). Ratio: the other library's time divided by otfft-rs's; above 1, otfft-rs is faster. {chart_note}"
-    ));
-    let libs: Vec<&str> = ["otfft-rs", other].into_iter().chain(extras.iter().map(|(l, _)| *l)).collect();
-    let mut classes: Vec<String> =
-        p.measurements.iter().filter(|m| m.kind == kind).filter_map(|m| m.class.clone()).collect();
-    classes.sort();
-    classes.dedup();
+    hint(
+        ui,
+        &if view.bars {
+            format!("{} forward transform, one thread: time relative to otfft-rs at each length. Above 1 is slower than otfft-rs.", style::kind_name(&kind))
+        } else {
+            format!("{} forward transform, one thread: time per transform, lower is better. Dots: lengths that are not powers of two.", style::kind_name(&kind))
+        },
+    );
     if view.bars {
         bar_plot(ui, p, &kind, &libs, &lengths);
     } else {
-    Plot::new("times").legend(Legend::default()).height(260.0).x_axis_label("log2 N").y_axis_label("log10 ns").show(ui, |plot| {
-        let points = |lib: &str, class: Option<&str>, pow2: bool| -> Vec<[f64; 2]> {
-            lengths
-                .iter()
-                .filter(|n| n.is_power_of_two() == pow2)
-                .filter_map(|&n| median(p, &kind, lib, class, n).map(|t| [(n as f64).log2(), t.log10()]))
-                .collect()
-        };
-        for lib in libs.iter().copied() {
-            plot.line(Line::new(lib, PlotPoints::from(points(lib, None, true))));
-            let dots = points(lib, None, false);
-            if !dots.is_empty() {
-                plot.points(Points::new(format!("{lib} (other lengths)"), PlotPoints::from(dots)).radius(3.0));
-            }
-        }
-        if view.classes {
-            for c in &classes {
-                plot.line(Line::new(format!("otfft-rs {c}"), PlotPoints::from(points("otfft-rs", Some(c), true))));
-            }
-        }
-    });
+        line_plot(ui, p, &kind, &libs, &lengths, view.classes);
     }
+    ui.add_space(4.0);
     egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::Grid::new("table").striped(true).show(ui, |ui| {
-            ui.strong("N");
-            ui.strong("otfft-rs (ns)");
-            ui.strong(format!("{other} (ns)"));
-            ui.strong(format!("{other} / otfft-rs"));
-            for (_, label) in &extras {
-                ui.strong(format!("{label} (ns)"));
-                ui.strong(format!("{label} / otfft-rs"));
-            }
-            if has_classes {
-                ui.strong("fastest class");
-                ui.strong("(ns)");
-            }
-            ui.end_row();
-            for &n in &lengths {
-                ui.label(n.to_string());
-                cell(p, &kind, "otfft-rs", n, ui);
-                cell(p, &kind, other, n, ui);
-                match (median(p, &kind, other, None, n), median(p, &kind, "otfft-rs", None, n)) {
-                    (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
-                    _ => ui.label("-"),
-                };
-                for (lib, _) in &extras {
-                    cell(p, &kind, lib, n, ui);
-                    match (median(p, &kind, lib, None, n), median(p, &kind, "otfft-rs", None, n)) {
-                        (Some(a), Some(b)) => ui.label(format!("{:.2}", a / b)),
-                        _ => ui.label("-"),
-                    };
-                }
-                if has_classes {
-                    match fastest_class(p, &kind, n) {
-                        Some((c, t)) => {
-                            ui.label(c);
-                            ui.label(format!("{t:.0}"));
-                        }
-                        None => {
-                            ui.label("-");
-                            ui.label("-");
-                        }
-                    }
-                }
-                ui.end_row();
-            }
-        });
+        main_table(ui, p, &kind, &libs, &lengths, has_classes);
         isa_table(ui, p, &kind, &lengths);
         thread_table(ui, p, &kind);
     });
+}
+
+/// Times per length, one line per library, on logarithmic axes labelled in lengths and times.
+fn line_plot(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: &[usize], classes: bool) {
+    let dark = ui.visuals().dark_mode;
+    let mut class_names: Vec<String> =
+        p.measurements.iter().filter(|m| m.kind == kind).filter_map(|m| m.class.clone()).collect();
+    class_names.sort();
+    class_names.dedup();
+    Plot::new("times")
+        .legend(Legend::default())
+        .height(style::CHART_HEIGHT)
+        .x_axis_label("N")
+        .y_axis_label("time per transform")
+        .x_axis_formatter(|m, _| if m.value.fract() == 0.0 && m.value >= 0.0 { style::length(1usize << m.value as u32) } else { String::new() })
+        .y_axis_formatter(|m, _| style::time(10f64.powf(m.value)))
+        .label_formatter(|pos| match pos {
+            HoverPosition::NearDataPoint { plot_name, position, .. } => Some(format!(
+                "{plot_name}\nN = {}\n{}",
+                style::length(2f64.powf(position.x).round() as usize),
+                style::time(10f64.powf(position.y))
+            )),
+            HoverPosition::Elsewhere { .. } => None,
+        })
+        .show(ui, |plot| {
+            let points = |lib: &str, class: Option<&str>, pow2: bool| -> Vec<[f64; 2]> {
+                lengths
+                    .iter()
+                    .filter(|n| n.is_power_of_two() == pow2)
+                    .filter_map(|&n| median(p, kind, lib, class, n).map(|t| [(n as f64).log2(), t.log10()]))
+                    .collect()
+            };
+            for &lib in libs {
+                let color = lib_color(lib, dark);
+                // the dots have the name of the line, so the legend has one entry per library
+                plot.line(Line::new(lib_name(lib), PlotPoints::from(points(lib, None, true))).color(color).width(2.0));
+                let dots = points(lib, None, false);
+                if !dots.is_empty() {
+                    plot.points(Points::new(lib_name(lib), PlotPoints::from(dots)).color(color).radius(4.0));
+                }
+            }
+            if classes {
+                // the classes are kinds of otfft-rs: its colour, thinner and lighter, named in the legend
+                let color = lib_color("otfft-rs", dark).gamma_multiply(0.5);
+                for c in &class_names {
+                    plot.line(Line::new(format!("otfft-rs {c}"), PlotPoints::from(points("otfft-rs", Some(c), true))).color(color).width(1.0));
+                }
+            }
+        });
 }
 
 /// For each library, its time divided by that of otfft-rs, as (index into `lengths`, ratio). A length where
@@ -935,29 +1060,74 @@ fn relative_times(p: &Profile, kind: &str, libs: &[&str], lengths: &[usize]) -> 
 
 /// One group of bars per length, one bar per library, with a line at otfft-rs's 1.
 fn bar_plot(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: &[usize]) {
+    let dark = ui.visuals().dark_mode;
     let width = 0.8 / libs.len() as f64;
-    let names: Vec<String> = lengths
-        .iter()
-        .map(|n| if n.is_power_of_two() { format!("2^{}", n.ilog2()) } else { n.to_string() })
-        .collect();
+    let names: Vec<String> = lengths.iter().map(|&n| style::length(n)).collect();
+    let tips = names.clone();
     let count = names.len();
+    let reference = ui.visuals().weak_text_color();
     Plot::new("bars")
         .legend(Legend::default())
-        .height(260.0)
+        .height(style::CHART_HEIGHT)
         .x_axis_label("N")
-        .y_axis_label("time / otfft-rs")
+        .y_axis_label("time ÷ otfft-rs")
         .include_y(0.0)
         // one mark per length, labelled with the length and not with its position
         .x_grid_spacer(move |_| (0..count).map(|i| GridMark { value: i as f64, step_size: 1.0 }).collect())
         .x_axis_formatter(move |mark, _| names.get(mark.value.round() as usize).cloned().unwrap_or_default())
+        .y_axis_formatter(|m, _| style::ratio(m.value))
         .show(ui, |plot| {
             for (j, (lib, times)) in libs.iter().zip(relative_times(p, kind, libs, lengths)).enumerate() {
                 let offset = (j as f64 - (libs.len() - 1) as f64 / 2.0) * width;
-                let bars = times.into_iter().map(|(i, r)| Bar::new(i as f64 + offset, r).width(width * 0.95)).collect();
-                plot.bar_chart(BarChart::new(*lib, bars));
+                let bars = times
+                    .into_iter()
+                    .map(|(i, r)| {
+                        Bar::new(i as f64 + offset, r)
+                            .width(width * 0.9)
+                            .name(format!("N = {}: {}", tips[i], style::ratio(r)))
+                    })
+                    .collect();
+                plot.bar_chart(BarChart::new(lib_name(lib), bars).color(lib_color(lib, dark)));
             }
-            plot.hline(HLine::new("", 1.0).color(egui::Color32::GRAY));
+            plot.hline(HLine::new("", 1.0).color(reference));
         });
+}
+
+/// The times of one thread at each length, and each library against otfft-rs.
+fn main_table(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: &[usize], has_classes: bool) {
+    egui::Grid::new("table").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
+        ui.strong("N");
+        for &lib in libs {
+            lib_heading(ui, lib);
+            if lib != "otfft-rs" {
+                ui.strong("vs otfft-rs").on_hover_text(format!("{} time ÷ otfft-rs time; above 1, otfft-rs is faster.", lib_name(lib)));
+            }
+        }
+        if has_classes {
+            ui.strong("fastest class");
+        }
+        ui.end_row();
+        for &n in lengths {
+            number(ui, &style::length(n));
+            let ours = median(p, kind, "otfft-rs", None, n);
+            for &lib in libs {
+                time_cell(p, kind, lib, n, ui);
+                if lib != "otfft-rs" {
+                    match (median(p, kind, lib, None, n), ours) {
+                        (Some(a), Some(b)) => number(ui, &style::ratio(a / b)),
+                        _ => none(ui),
+                    }
+                }
+            }
+            if has_classes {
+                match fastest_class(p, kind, n) {
+                    Some((c, t)) => number(ui, &format!("{c}  {}", style::time(t))),
+                    None => none(ui),
+                }
+            }
+            ui.end_row();
+        }
+    });
 }
 
 /// The fastest class per instruction set at the powers of two, for a profile that has more than one set.
@@ -965,22 +1135,24 @@ fn isa_table(ui: &mut egui::Ui, p: &Profile, kind: &str, lengths: &[usize]) {
     let mut isas: Vec<&str> = Vec::new();
     for m in p.measurements.iter().filter(|m| m.kind == kind && m.library == "otfft-rs" && m.class.is_some()) {
         if let Some(i) = m.isa.as_deref()
-            && !isas.contains(&i) {
-                isas.push(i);
-            }
+            && !isas.contains(&i)
+        {
+            isas.push(i);
+        }
     }
     if isas.len() < 2 {
         return;
     }
-    egui::CollapsingHeader::new("Fastest class on each instruction set (ns)").show(ui, |ui| {
-        egui::Grid::new("isa_table").striped(true).show(ui, |ui| {
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(RichText::new("Fastest class on each instruction set").strong()).show(ui, |ui| {
+        egui::Grid::new("isa_table").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
             ui.strong("N");
             for i in &isas {
                 ui.strong(*i);
             }
             ui.end_row();
             for &n in lengths.iter().filter(|n| n.is_power_of_two()) {
-                ui.label(n.to_string());
+                number(ui, &style::length(n));
                 for i in &isas {
                     let best = p
                         .measurements
@@ -990,9 +1162,9 @@ fn isa_table(ui: &mut egui::Ui, p: &Profile, kind: &str, lengths: &[usize]) {
                         .filter_map(|m| Some((m.class.as_deref()?, m.median_ns?)))
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     match best {
-                        Some((c, t)) => ui.label(format!("{t:.0} ({c})")),
-                        None => ui.label("-"),
-                    };
+                        Some((c, t)) => number(ui, &format!("{}  {c}", style::time(t))),
+                        None => none(ui),
+                    }
                 }
                 ui.end_row();
             }
@@ -1003,6 +1175,8 @@ fn isa_table(ui: &mut egui::Ui, p: &Profile, kind: &str, lengths: &[usize]) {
 /// One line of the threads table: a plan or a library at a length, with its best time for each thread count.
 struct ThreadSeries {
     length: usize,
+    /// The library, for its colour.
+    library: String,
     label: String,
     ns: std::collections::BTreeMap<usize, f64>,
 }
@@ -1011,13 +1185,11 @@ struct ThreadSeries {
 /// series, with the fastest class at each count.
 fn thread_series(p: &Profile, kind: &str) -> Vec<ThreadSeries> {
     let label = |m: &Measurement| match m.library.as_str() {
-        CPP => "C++ OTFFT".to_string(),
-        FFTW => "FFTW".to_string(),
         "otfft-rs" if m.isa.as_deref() != Some(p.machine.detected_isa.as_str()) => {
             format!("otfft-rs, {}", m.isa.as_deref().unwrap_or("?"))
         }
         "otfft-rs" if m.class.is_some() => "otfft-rs, best class".to_string(),
-        other => other.to_string(),
+        other => lib_name(other).to_string(),
     };
     let mut out: Vec<ThreadSeries> = Vec::new();
     for m in p.measurements.iter().filter(|m| m.kind == kind && m.correct) {
@@ -1026,7 +1198,7 @@ fn thread_series(p: &Profile, kind: &str) -> Vec<ThreadSeries> {
         let Some(t) = m.median_ns.filter(|_| !other_set_class) else { continue };
         let name = label(m);
         let i = out.iter().position(|s| s.length == m.length && s.label == name).unwrap_or_else(|| {
-            out.push(ThreadSeries { length: m.length, label: name, ns: Default::default() });
+            out.push(ThreadSeries { length: m.length, library: m.library.clone(), label: name, ns: Default::default() });
             out.len() - 1
         });
         out[i].ns.entry(m.threads).and_modify(|best| *best = best.min(t)).or_insert(t);
@@ -1045,29 +1217,33 @@ fn thread_table(ui: &mut egui::Ui, p: &Profile, kind: &str) {
     let mut counts: Vec<usize> = series.iter().flat_map(|s| s.ns.keys().copied()).filter(|&t| t > 1).collect();
     counts.sort_unstable();
     counts.dedup();
-    egui::CollapsingHeader::new("Threads (ns, and the speed-up over one thread)").show(ui, |ui| {
-        egui::Grid::new("thread_table").striped(true).show(ui, |ui| {
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(RichText::new("Threads: time, and the speed-up over one thread").strong()).show(ui, |ui| {
+        egui::Grid::new("thread_table").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
             ui.strong("N");
             ui.strong("");
-            ui.strong("1");
+            ui.strong("1 thread");
             for t in &counts {
-                ui.strong(t.to_string());
+                ui.strong(format!("{t} threads"));
             }
             ui.end_row();
             for s in &series {
-                ui.label(s.length.to_string());
-                ui.label(&s.label);
+                number(ui, &style::length(s.length));
+                ui.horizontal(|ui| {
+                    style::swatch(ui, &s.library);
+                    ui.label(&s.label);
+                });
                 let one = s.ns.get(&1).copied();
                 match one {
-                    Some(t) => ui.label(format!("{t:.0}")),
-                    None => ui.label("-"),
-                };
+                    Some(t) => number(ui, &style::time(t)),
+                    None => none(ui),
+                }
                 for t in &counts {
                     match (s.ns.get(t), one) {
-                        (Some(x), Some(o)) => ui.label(format!("{x:.0} (x{:.2})", o / x)),
-                        (Some(x), None) => ui.label(format!("{x:.0}")),
-                        _ => ui.label("-"),
-                    };
+                        (Some(x), Some(o)) => number(ui, &format!("{}  {}", style::time(*x), style::ratio(o / x))),
+                        (Some(x), None) => number(ui, &style::time(*x)),
+                        _ => none(ui),
+                    }
                 }
                 ui.end_row();
             }
@@ -1102,6 +1278,7 @@ mod tests {
 
     /// One frame of the window without a window system (UI-19: the window is also tested by hand).
     fn frame(app: &mut App, ctx: &egui::Context) {
+        style::apply(ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.show(ui));
         out.textures_delta.clear();
     }
@@ -1394,6 +1571,52 @@ mod tests {
         app.view.bars = true;
         frame(&mut app, &ctx);
         assert!(app.view.bars);
+    }
+
+    #[test]
+    fn a_finished_run_says_how_it_went_in_the_status_bar() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, complex_jobs(&[16]), 0.0005);
+        while app.is_running() {
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll();
+        }
+        assert!(matches!(app.message.tone, Tone::Ok | Tone::Warn), "{:?}", app.message);
+        assert!(app.message.starts_with("Done"));
+        frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn a_library_that_is_loaded_can_be_left_out_of_the_run() {
+        let mut app = App::new();
+        app.find_fftw();
+        let Some(_) = app.fftw.clone() else {
+            assert_eq!(app.fftw_message.tone, Tone::Info, "not found is no error");
+            return;
+        };
+        assert!(app.use_fftw && app.fftw_message.tone == Tone::Ok);
+        app.use_fftw = false;
+        let ctx = egui::Context::default();
+        app.start_with(&ctx, complex_jobs(&[16]), 0.0005);
+        while app.is_running() {
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll();
+        }
+        assert!(app.profile.unwrap().measurements.iter().all(|m| m.library != FFTW));
+    }
+
+    #[test]
+    fn the_window_draws_in_the_light_and_the_dark_theme() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(theme);
+            let mut app = App::new();
+            app.preset = Preset::Custom;
+            app.get.open = true;
+            frame(&mut app, &ctx);
+            assert_eq!(ctx.theme(), theme);
+        }
     }
 
     #[test]
