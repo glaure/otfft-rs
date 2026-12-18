@@ -322,16 +322,21 @@ impl App {
             ui.separator();
             ui.label(&m.cpu_brand);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}  ·  {} logical CPUs  ·  otfft-rs uses {}",
-                        m.os, m.arch, m.logical_cpus, m.detected_isa
-                    ))
-                    .weak(),
-                )
-                .on_hover_text(format!("CPU flags: {}", m.features.join(" ")));
+                let cores = match m.physical_cores {
+                    Some(p) => format!("{p} cores, {} threads", m.logical_cpus),
+                    None => format!("{} logical CPUs", m.logical_cpus),
+                };
+                let memory = m.memory_bytes.map(|b| format!("  ·  {}", otfft_bench_core::machine::binary_size(b))).unwrap_or_default();
+                ui.label(RichText::new(format!("{} {}  ·  {cores}{memory}  ·  otfft-rs uses {}", m.os, m.arch, m.detected_isa)).weak())
+                    .on_hover_ui(|ui| {
+                        ui.set_max_width(style::DIALOG_WIDTH);
+                        details(ui, "machine_details", &m.details());
+                    });
             });
         });
+        if let Some(e) = &m.emulation {
+            status(ui, Tone::Warn, &format!("Runs under {e}: the numbers are those of the emulation, not of the CPU."));
+        }
         ui.add_space(2.0);
     }
 

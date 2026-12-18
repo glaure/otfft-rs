@@ -7,9 +7,9 @@ that the user can send to us. The profiles are how we learn what `otfft-rs` does
 (README steps 4 and 8: the best class and instruction set differ between CPUs, D12). Installers are
 built for Windows, Linux and macOS.
 
-First steps built (D73, D74, D75): the workspace, the measuring code, the machine summary, the profile file, a
-command line and a window for the *Quick* and *Standard* presets. The *Profile* preset, FFTW, the C++ library and
-the installers are not built: those rules stay `[planned]`. The measuring method is that of
+Built (D73 to D89): the workspace, the measuring code, the machine summary, the profile file, a command line
+and a window with the *Quick*, *Standard*, *Profile* and custom runs, the comparison with RustFFT, the C++ OTFFT
+and FFTW, and installers for the three systems. What each rule still lacks is in its own text. The measuring method is that of
 `benches/four_way.rs` (B-series in `docs/benchmarks.md`), which is itself that of the C++ benchmark
 of the fork, so the numbers of the app and of `cargo bench` can be put next to each other.
 
@@ -76,7 +76,7 @@ Rules
         release artefact (UI-20), loaded at run time. The app downloads it on the user's request (UI-21)
         or uses a copy the user points to; this repository builds no C++.
     A library that is not available costs nothing and does not stop the run.
-    **Built (RustFFT, `realfft`, C++ OTFFT, FFTW):** the C++ library is loaded from a path (UI-22) and timed in place, forward, without scale, on one thread (`otfft_c_*_create_threads` with 1 thread, backend `AUTO`, which never picks AVX-512), as `fwd0` of otfft-rs; its result is checked against RustFFT or `realfft` like ours and its rows have `library: "otfft-cpp"`, the backend it used as `isa`, and its version in `libraries`. A length the library has no plan for gives no row. The window has a *C++ OTFFT* row under *Compare with* (UI-24: *Use*, *Get...*, *Choose file...*, the message) and the results get a line, a column and a ratio for it; the command line has `--cpp-lib FILE`. FFTW (UI-23) is loaded from its own `fftw_*` functions, planned with `FFTW_MEASURE` without a time limit, out of place (it keeps its input), one thread, no scale; complex gives `n` bins, real `n / 2 + 1` (r2c), both compared with RustFFT or `realfft` first; its rows have `library: "fftw"`, no `isa` (FFTW does not say), and its version text (for example `fftw-3.3.5-sse2-avx`, which names the SIMD code it has) in `libraries`. The window has an *FFTW* row of the same form and a line, a column and a ratio for it; the command line has `--fftw` (look for one) and `--fftw-lib FILE`. Missing: the *found / not found* marks for RustFFT, more than one thread count. FFTW's planning with `FFTW_MEASURE` can take a long time for the longest lengths and cannot be cancelled while it runs.
+    **Built (RustFFT, `realfft`, C++ OTFFT, FFTW):** the C++ library is loaded from a path (UI-22) and timed in place, forward, without scale, on one thread (`otfft_c_*_create_threads` with 1 thread, backend `AUTO`, which never picks AVX-512), as `fwd0` of otfft-rs; its result is checked against RustFFT or `realfft` like ours and its rows have `library: "otfft-cpp"`, the backend it used as `isa`, and its version in `libraries`. A length the library has no plan for gives no row. The window has a *C++ OTFFT* row under *Compare with* (UI-24: *Use*, *Get...*, *Choose file...*, the message) and the results get a line, a column and a ratio for it; the command line has `--cpp-lib FILE`. FFTW (UI-23) is loaded from its own `fftw_*` functions, planned with `FFTW_MEASURE` without a time limit, out of place (it keeps its input), one thread, no scale; complex gives `n` bins, real `n / 2 + 1` (r2c), both compared with RustFFT or `realfft` first; its rows have `library: "fftw"`, no `isa` (FFTW does not say), and its version text (for example `fftw-3.3.5-sse2-avx`, which names the SIMD code it has) in `libraries`. The window has an *FFTW* row of the same form and a line, a column and a ratio for it; the command line has `--fftw` (look for one) and `--fftw-lib FILE`. Thread counts are in UI-4 (D86). FFTW's planning with `FFTW_MEASURE` can take a long time for the longest lengths and cannot be cancelled while it runs.
 *   **UI-8** `[planned]` A comparison is only between numbers from one run on one machine, as in
     AGENTS.md rule 9. The window and the exports never put in numbers from another machine, and the
     profile (UI-10) has every library's version next to its numbers.
@@ -90,7 +90,21 @@ Rules
     the OS gives them, total memory, operating system and version, CPU architecture, and whether
     the process runs under emulation (Rosetta, x64 emulation on ARM; a profile from emulation is
     marked, not refused).
-    **Built:** CPU brand, system, architecture, logical CPUs, the instruction-set flags with the AVX-512 subsets, `Isa::detect()` and the available sets. Missing: family, model and stepping, physical cores, caches, memory, emulation. Only `the_machine_summary_is_filled` checks it (filled and consistent, not right for a given CPU).
+    **Built (D89):** all of the above. On x86-64 the vendor, family, model and stepping come from CPUID
+    (with the extended family and model applied); on AArch64 Linux the MIDR from
+    `/sys/devices/system/cpu/cpu0/regs/identification/midr_el1`, on macOS the vendor `Apple`. Physical
+    cores, caches (level, kind, size, how many CPUs share one and how many there are), memory and
+    the system version come from sysfs and `/proc` on Linux, `GetLogicalProcessorInformation`,
+    `GlobalMemoryStatusEx` and `RtlGetVersion` on Windows, and `sysctl` on macOS. Emulation is
+    `IsWow64Process2` on Windows (an x86-64 build on Arm64) and `sysctl.proc_translated` on macOS
+    (Rosetta 2); the window shows a warning for it. A value the system does not give is left out,
+    not guessed. The new profile keys are optional, so older profiles still read. The window shows
+    the summary in the header's hover and `otfft-bench-cli info` prints it.
+    Tests: `the_machine_summary_is_filled`,
+    `the_machine_summary_has_the_cores_caches_memory_and_system`,
+    `a_profile_without_the_newer_machine_keys_still_reads`, and in `machine/sys.rs` the parsing of
+    the CPUID signature, of a Linux tree and of Windows records. Not verified: the Windows and macOS
+    paths were only compiled for their targets, not run; the emulation flags were not seen set.
 *   **UI-10** `[done]` *Save profile* writes one file, `otfft-profile-<cpu>-<date>.json`, UTF-8,
     with `"format": "otfft-profile"` and a `"version": 1`. It holds: the machine summary (UI-9), the
     app and `otfft-rs` versions and git commit, the compiler and target triple, the preset and every
@@ -257,6 +271,7 @@ Decided
 *   D86: thread rows for classes, instruction sets, C++ OTFFT and FFTW (UI-4).
 *   D87: the bar chart shows times relative to otfft-rs (UI-6).
 *   D88: one design for the window: layout, library names and colours, status icons, formats (UI-24).
+*   D89: the machine summary is read from the system without new dependencies (UI-9).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

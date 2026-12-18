@@ -30,17 +30,11 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
+/// The machine summary (UI-9), one fact per line.
 fn describe_machine(m: &MachineInfo) -> String {
-    format!(
-        "{}\n{} {}, {} logical CPUs, detected {}, available {}\nflags: {}",
-        m.cpu_brand,
-        m.os,
-        m.arch,
-        m.logical_cpus,
-        m.detected_isa,
-        m.available_isas.join(" "),
-        m.features.join(" ")
-    )
+    let details = m.details();
+    let width = details.iter().map(|d| d.0.len()).max().unwrap_or(0);
+    details.iter().map(|(label, text)| format!("{label:<width$}  {text}")).collect::<Vec<_>>().join("\n")
 }
 
 fn run_command(args: &[String]) -> i32 {
