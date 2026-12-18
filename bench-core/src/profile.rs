@@ -42,11 +42,14 @@ pub struct Settings {
     /// The measuring thread was asked to pin itself and raise its priority (D76).
     #[serde(default)]
     pub pin_and_raise: bool,
-    /// The logical CPU the thread was pinned to, if it was (a hybrid CPU: which kind of core is not recorded).
+    /// The logical CPU the thread was pinned to, if it was; its kind on a hybrid CPU is `power.core_kind`.
     #[serde(default)]
     pub pinned_cpu: Option<usize>,
     #[serde(default)]
     pub priority_raised: bool,
+    /// Power source and plan, allowed CPUs, core kind and throttling of the run (UI-5, D91).
+    #[serde(default)]
+    pub power: crate::power::Power,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

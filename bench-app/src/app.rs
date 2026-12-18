@@ -217,6 +217,7 @@ impl App {
             pin_and_raise: self.pin_and_raise,
             pinned_cpu: None,
             priority_raised: false,
+            power: Default::default(),
         };
         let partial = Profile::new(self.machine.clone(), settings, Vec::new(), Vec::new());
         self.running = Some(Running { rx, cancel, progress: None, started: Instant::now(), estimate: None, partial });
@@ -951,7 +952,23 @@ fn lib_heading(ui: &mut egui::Ui, id: &str) {
     });
 }
 
+/// The conditions of the run (UI-5): one line, and a warning for each that may hold the CPU back.
+fn conditions(ui: &mut egui::Ui, p: &Profile) {
+    let logical = p.machine.logical_cpus;
+    let s = &p.settings;
+    let pin = match (s.pin_and_raise, s.pinned_cpu) {
+        (false, _) => "not pinned".to_string(),
+        (true, Some(cpu)) => format!("pinned to CPU {cpu}"),
+        (true, None) => "could not pin".to_string(),
+    };
+    hint(ui, &format!("Measured: {pin} · {}", s.power.summary(logical)));
+    for w in s.power.warnings(logical) {
+        status(ui, Tone::Warn, &w);
+    }
+}
+
 fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
+    conditions(ui, p);
     let mut kinds: Vec<&str> = p.measurements.iter().map(|m| m.kind.as_str()).collect();
     kinds.dedup();
     if !kinds.contains(&view.kind.as_str()) {
@@ -1529,7 +1546,7 @@ mod tests {
             row(FFTW, None, None, 2, 45.0),
             row("rustfft", None, None, 1, 95.0),
         ];
-        let settings = Settings { preset: "profile".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false };
+        let settings = Settings { preset: "profile".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false, power: Default::default() };
         let p = Profile::new(machine, settings, Vec::new(), rows);
         let got: Vec<(String, Vec<(usize, f64)>)> =
             thread_series(&p, "complex").into_iter().map(|s| (s.label, s.ns.into_iter().collect())).collect();
@@ -1565,7 +1582,7 @@ mod tests {
             row("otfft-rs", 64, None),
             row("rustfft", 64, Some(900.0)),
         ];
-        let settings = Settings { preset: "quick".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false };
+        let settings = Settings { preset: "quick".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false, power: Default::default() };
         let p = Profile::new(MachineInfo::detect(), settings, Vec::new(), rows);
         let got = relative_times(&p, "complex", &["otfft-rs", "rustfft"], &[16, 60, 64]);
         assert_eq!(got, vec![vec![(0, 1.0), (1, 1.0)], vec![(0, 1.5), (1, 0.5)]], "no bars where otfft-rs has no time");

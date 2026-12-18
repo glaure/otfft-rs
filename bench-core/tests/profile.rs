@@ -214,11 +214,14 @@ fn the_profile_records_the_pinning_and_old_files_without_it_are_read() {
     assert!(!p.settings.pin_and_raise && p.settings.pinned_cpu.is_none() && !p.settings.priority_raised);
     // a file made before the keys existed
     let mut v: serde_json::Value = serde_json::from_str(&on.to_json()).unwrap();
-    for k in ["pin_and_raise", "pinned_cpu", "priority_raised"] {
+    assert!(on.settings.power.allowed_cpus.is_some_and(|a| a >= 1), "{:?}", on.settings.power);
+    assert!(on.settings.power.source.is_some() || !cfg!(target_os = "linux"), "Linux always gives a power source");
+    for k in ["pin_and_raise", "pinned_cpu", "priority_raised", "power"] {
         v["settings"].as_object_mut().unwrap().remove(k);
     }
     let old = Profile::from_json(&v.to_string()).unwrap();
     assert!(!old.settings.pin_and_raise && old.settings.pinned_cpu.is_none());
+    assert_eq!(old.settings.power, otfft_bench_core::power::Power::default());
 }
 
 /// UI-1: the rows arrive job by job, and together they are the profile.

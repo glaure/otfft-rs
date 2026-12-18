@@ -8,6 +8,7 @@ use crate::fftw::Fftw;
 use crate::machine::MachineInfo;
 use crate::measure::{self, Samples};
 use crate::profile::{Library, Measurement, Profile, Settings};
+use crate::power;
 use crate::sched;
 use otfft_rs::{Complex, ComplexFft, Direction, Isa, Kernel, RealFft, Scale};
 use realfft::RealFftPlanner;
@@ -610,12 +611,15 @@ fn run_events(
     let weights: Vec<f64> = jobs.iter().map(|&j| job_weight(j, scope)).collect();
     let total_weight: f64 = weights.iter().sum();
     let machine = MachineInfo::detect();
+    let allowed_cpus = power::allowed_cpus();
+    let throttle_start = power::throttle_count();
     let (mut guard, conditions) = if options.pin_and_raise {
         let (g, c) = sched::pin_and_raise();
         (Some(g), c)
     } else {
         (None, sched::Conditions::default())
     };
+    let mut power = power::read(allowed_cpus, conditions.pinned_cpu);
     let libs = Libs { cpp: options.cpp.as_deref(), fftw: options.fftw.as_deref() };
     let mut measurements = Vec::new();
     for (i, &job) in jobs.iter().enumerate() {
@@ -638,6 +642,9 @@ fn run_events(
         events(Event::Measured(&measurements[first..]));
     }
     drop(guard);
+    if let (Some(a), Some(b)) = (throttle_start, power::throttle_count()) {
+        power.throttle_events = Some(b.saturating_sub(a));
+    }
     let mut kinds: Vec<String> = Vec::new();
     let mut lengths: Vec<usize> = Vec::new();
     for j in jobs {
@@ -671,6 +678,7 @@ fn run_events(
             pin_and_raise: options.pin_and_raise,
             pinned_cpu: conditions.pinned_cpu,
             priority_raised: conditions.priority_raised,
+            power,
         },
         libraries,
         measurements,
