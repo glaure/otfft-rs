@@ -1945,3 +1945,29 @@ B64: the tiles of a plan from `new` with the class of their length (D111)
     At 2^19 the tiles were `Dif4` before too (the class of the plan up to 2^19), and the real FFT of 2^20 uses a half plan of 2^19: both unchanged, as expected. The runs of one build differ by up to about 10% on 12 and 24 threads (for example 19.62 to 22.32 ms at 2^22, after), so those ratios are noise.
 *   **Also seen** (scratch timers in the one-thread transform before the change, median of 21 calls): at 2^20, of 15.4 ms, the transforms in the tiles 6.8 ms (0.32 ns per value and stage), gathering into the tiles 2.5 ms, the twiddle factors and gathering of phase 2 3.1 ms, scattering back 2.9 ms; two copies of the data 2.6 ms. Every class at 2^20 / 2^21 / 2^22 as the class of the two-phase transform on one thread: `Dif4` 13.2 / 25.7 / 61.8 ms, `Dif8` 16.3 / 31.3 / 69.5, `Dif16` 15.8 / 34.7 / 80.4, `Dit4` 13.6 / 26.3 / 60.0, `Dit8` 16.0 / 35.8 / 77.1, `Dit16` 17.7 / 46.3 / 112.7; in the cache at 2^13 (ns per value and stage) `Dif4` 0.228, `Dif8` 0.347, `Dit4` 0.235.
 *   **Not claimed:** other machines; the inverse transform.
+
+B65: strips placed by the buffers' address, non-temporal stores from 2^21 (D112)
+--------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept) at 2^19 to 2^22 on 1, 4 and 12 threads: `ComplexFft::new(n).with_threads_from(t, 0)` `process` forward with `Scale::Length`, with both buffers placed 16 bytes past a 64-byte line (`@16`) and on a line (`@64`); from 2^21 also `RealFft::new(n).with_threads(t)` `process_fwd`, buffers where the allocator puts them; median of 21 calls; built before (`main` at b76905c) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, ms; the ratio is after / before):
+
+    | N | threads | complex @16 before | after | ratio | complex @64 before | after | ratio | real fwd before | after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 1 | 5.05 | 5.03 | 1.00 | 6.98 | 5.11 | 0.73 | | | |
+    | 2^19 | 4 | 2.54 | 2.53 | 1.00 | 2.33 | 2.31 | 0.99 | | | |
+    | 2^19 | 12 | 1.67 | 1.66 | 0.99 | 1.70 | 1.63 | 0.96 | | | |
+    | 2^20 | 1 | 12.45 | 12.51 | 1.00 | 16.64 | 12.59 | 0.76 | | | |
+    | 2^20 | 4 | 3.42 | 3.47 | 1.02 | 3.12 | 3.18 | 1.02 | | | |
+    | 2^20 | 12 | 2.29 | 2.18 | 0.95 | 2.26 | 2.12 | 0.94 | | | |
+    | 2^21 | 1 | 26.03 | 23.41 | 0.90 | 25.47 | 23.03 | 0.90 | 15.74 | 16.04 | 1.02 |
+    | 2^21 | 4 | 11.08 | 8.82 | 0.80 | 11.10 | 8.88 | 0.80 | 5.69 | 5.80 | 1.02 |
+    | 2^21 | 12 | 7.99 | 5.89 | 0.74 | 7.23 | 6.03 | 0.83 | 4.43 | 4.48 | 1.01 |
+    | 2^22 | 1 | 61.55 | 50.08 | 0.81 | 59.15 | 49.12 | 0.83 | 34.31 | 30.07 | 0.88 |
+    | 2^22 | 4 | 27.30 | 19.09 | 0.70 | 25.99 | 18.93 | 0.73 | 16.75 | 14.29 | 0.85 |
+    | 2^22 | 12 | 19.67 | 12.69 | 0.65 | 16.31 | 11.84 | 0.73 | 13.61 | 12.43 | 0.91 |
+
+    The runs of one build differ by up to about 3% at 2^19 and 2^20 on 1 and 4 threads, and by up to about 15% on 12 threads and at 2^22 (for example 11.70 to 14.34 ms at 2^22 on 12 threads @16, after), so ratios within 0.95 to 1.05 are noise. The real FFT at 2^21 was 1.01x to 1.02x in all three runs.
+*   **Also seen** (the same example before this layout, one thread, both phases streamed with the strips at `o = 0`): 18.16 ms at 2^20 against 12.30, 32.27 at 2^21 against 25.91, 72.71 at 2^22 against 61.79; only phase 2 streamed: 15.8, 29.5 and 68.6 ms (two runs each).
+*   **Not claimed:** other machines; the inverse transform; AArch64.

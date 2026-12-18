@@ -220,3 +220,60 @@ fn the_real_fft_of_two_to_the_21_uses_it_and_matches_the_direct_sum() {
         assert!((a - b).abs() < 1e-9);
     }
 }
+
+/// The transform of `x` with the data `xo` values and the work space `yo` values past a 64-byte line.
+fn run_at(plan: &ComplexFft, x: &[Complex], dir: Direction, xo: usize, yo: usize) -> Vec<Complex> {
+    let n = x.len();
+    let at = |v: &Vec<Complex>, o: usize| (4 + o - (v.as_ptr() as usize % 64) / 16) % 4;
+    let mut data = vec![Complex::default(); n + 4];
+    let mut work = vec![Complex::default(); plan.scratch_len() + 4];
+    assert_eq!(data.as_ptr() as usize % 16, 0, "the test needs 16-byte aligned buffers");
+    let (dx, dy) = (at(&data, xo), at(&work, yo));
+    data[dx..dx + n].copy_from_slice(x);
+    plan.process(&mut data[dx..dx + n], &mut work[dy..dy + plan.scratch_len()], dir, Scale::None).unwrap();
+    data[dx..dx + n].to_vec()
+}
+
+/// D112: the strips start where the rows of the data and of the work space fall on a 64-byte line (from
+/// 2^21, with non-temporal stores) or 16 bytes past one (below), so the column each strip starts at depends
+/// on where the buffers lie. Every alignment of both buffers gives the DFT: every bin against the direct sum
+/// at 2^10 and 2^12, every bin against the plain plan (itself checked against the direct sum, CFFT-2) and
+/// sampled bins against the direct sum from 2^20, on one thread and on several.
+#[test]
+fn every_alignment_of_the_buffers_gives_the_dft() {
+    let offsets = [(0, 0), (1, 3), (2, 1), (3, 2)];
+    for (log2n, threads) in [(10, 1), (10, 2), (12, 3)] {
+        let n = 1usize << log2n;
+        let x = signal(n);
+        let plan = ComplexFft::new(n).unwrap().with_threads_from(threads, 0);
+        for &(xo, yo) in &offsets {
+            for dir in [Direction::Forward, Direction::Inverse] {
+                let got = run_at(&plan, &x, dir, xo, yo);
+                let sign = if dir == Direction::Forward { -1.0 } else { 1.0 };
+                for (k, &g) in got.iter().enumerate() {
+                    assert_close(g, direct_bin(&x, k, sign), n, &format!("n {n} threads {threads} at ({xo}, {yo}) {dir:?} bin {k}"));
+                }
+            }
+        }
+    }
+    for (log2n, threads) in [(20, 1), (21, 1), (21, 3)] {
+        let n = 1usize << log2n;
+        let x = signal(n);
+        let plain = ComplexFft::new(n).unwrap().with_threads(0);
+        let plan = ComplexFft::new(n).unwrap().with_threads_from(threads, 0);
+        assert!(plan.is_two_phase());
+        for dir in [Direction::Forward, Direction::Inverse] {
+            let want = run(&plain, &x, dir, Scale::None);
+            let sign = if dir == Direction::Forward { -1.0 } else { 1.0 };
+            for &(xo, yo) in &offsets {
+                let got = run_at(&plan, &x, dir, xo, yo);
+                for (k, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                    assert_close(g, w, n, &format!("n {n} threads {threads} at ({xo}, {yo}) {dir:?} bin {k}"));
+                }
+                for k in [0, 1, n / 3, n - 1] {
+                    assert_close(got[k], direct_bin(&x, k, sign), n, &format!("n {n} threads {threads} at ({xo}, {yo}) {dir:?} direct bin {k}"));
+                }
+            }
+        }
+    }
+}
