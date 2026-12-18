@@ -127,6 +127,13 @@ impl TwoPhase {
         self.threads
     }
 
+    /// Runs `f(0)` to `f(pieces - 1)` on the plan's kept threads (D109): thread `i` takes the pieces
+    /// `i`, `i + w`, ... of the `w` threads (the caller's one of them).
+    pub(crate) fn run_pieces(&self, pieces: usize, f: &(dyn Fn(usize) + Sync)) {
+        let w = self.workers;
+        self.pool.run(&|i| (i..pieces).step_by(w).for_each(f));
+    }
+
     /// Transform of `x` with `y` as work space; `twiddle` is the table of the whole plan
     /// (`exp(-2 pi i k / n)`; only its first `m` entries are read) and `factor` the scale. With
     /// `src` the input is read from it and `x` is only written.

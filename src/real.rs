@@ -166,22 +166,13 @@ impl RealFft {
             let start = ks.start + i * pieces.1;
             start..(start + pieces.1).min(ks.end)
         };
-        if pieces.0 <= 1 {
-            // SAFETY: as above.
-            unsafe { self.split_fwd_piece(yp, ks, f) };
-        } else {
-            std::thread::scope(|s| {
-                for i in 1..pieces.0 {
-                    let range = piece(i);
-                    // SAFETY: the pieces are disjoint ranges of bins below m / 2 + 1, so they read and
-                    // write disjoint indices of `y` (`k`, `m - k`, `m + k`, `n - k`, see
-                    // `real_split_fwd_pairs`); `y` stays borrowed until the scope has joined them.
-                    s.spawn(move || unsafe { self.split_fwd_piece(yp, range, f) });
-                }
-                // SAFETY: as above, the first piece on this thread.
-                unsafe { self.split_fwd_piece(yp, piece(0), f) };
-            });
-        }
+        // on the kept threads of the half plan (D109)
+        self.half.run_pieces(pieces.0, &|i| {
+            // SAFETY: the pieces are disjoint ranges of bins below m / 2 + 1, so they read and write
+            // disjoint indices of `y` (`k`, `m - k`, `m + k`, `n - k`, see `real_split_fwd_pairs`); each
+            // piece runs once, and `run_pieces` returns only when all have, while `y` is borrowed.
+            unsafe { self.split_fwd_piece(yp, piece(i), f) }
+        });
         Ok(())
     }
 
@@ -279,20 +270,14 @@ impl RealFft {
         Ok(())
     }
 
-    /// Runs `f` on every job, the first on this thread and the others each on a thread of its own when
-    /// there is more than one (D106).
+    /// Runs `f` on every job, on the kept threads of the half plan when there is more than one job
+    /// (D106, D109); each job is taken once from its slot.
     fn on_threads<J: Send>(&self, jobs: impl Iterator<Item = J>, f: impl Fn(J) + Sync) {
-        let mut jobs = jobs.peekable();
-        let Some(first) = jobs.next() else { return };
-        if jobs.peek().is_none() {
-            return f(first);
-        }
-        let f = &f;
-        std::thread::scope(|s| {
-            for job in jobs {
-                s.spawn(move || f(job));
+        let jobs: Vec<std::sync::Mutex<Option<J>>> = jobs.map(|j| std::sync::Mutex::new(Some(j))).collect();
+        self.half.run_pieces(jobs.len(), &|p| {
+            if let Some(job) = jobs[p].lock().unwrap_or_else(|e| e.into_inner()).take() {
+                f(job);
             }
-            f(first);
         });
     }
 
