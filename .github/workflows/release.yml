@@ -146,6 +146,11 @@ jobs:
             echo "::endgroup::"
             exit 1
           fi
+          # the image has its icon: appimagetool makes .DirIcon from the top-level PNG (UI-14)
+          rm -rf squashfs-root
+          "$img" --appimage-extract .DirIcon >/dev/null
+          [ -L squashfs-root/.DirIcon ] || [ -s squashfs-root/.DirIcon ]
+          rm -rf squashfs-root
       # D94: the .deb installs with apt, puts the desktop entry and the icon where a desktop reads them, runs
       # from the PATH, and is removed again
       - name: Smoke test, installed (.deb)
