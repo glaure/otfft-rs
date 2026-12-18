@@ -1802,3 +1802,26 @@ B59: the two-phase transform in one scope with a barrier (D107)
     One thread (the two-phase transform on the calling thread, which runs the new code too but starts no thread): before 5.02, 14.91, 31.20 ms, after 5.11, 14.58, 29.02 ms at 2^19, 2^20, 2^21 (ratios 1.02, 0.98, 0.93). The two runs of one build differ by up to 5% (15.33 and 14.50 ms at 2^20, before), so the ratios at 4 threads and on one thread are within the noise.
 *   **Also seen** (scratch timers inside the earlier code, not kept): at 2^20 on 12 threads, of 3.83 ms, the last thread started 0.37 ms late in phase 1 and 0.33 ms in phase 2, the row lists took 0.10 ms per phase, and an empty `thread::scope` of 12 threads took 0.31 ms (2 threads 47 us, 24 threads 0.46 ms). 24 threads were slower than 12 at 2^19 to 2^21.
 *   **Not claimed:** other machines; the inverse transform; 2, 8 and 24 threads after the change.
+
+B60: the threads of a two-phase plan kept and on their own cores (D108)
+-----------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, siblings `n` and `n + 12`, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** the scratch example of B59 (not kept), with 1, 4, 12 and 24 threads: `ComplexFft::new(n).with_threads_from(t, 0)` `process` forward and `RealFft::new(n).with_threads(t)` `process_fwd`, no scale, median of 31 calls; built before (D107) and after and run alternately, four runs each.
+*   **Result** (mean of the four runs, ms, the range in brackets; the ratio is after / before):
+
+    | N | threads | complex before | complex after | ratio | real fwd before | real fwd after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 4 | 3.80 | 2.36 | 0.62 | | | |
+    | 2^19 | 12 | 1.94 | 1.66 | 0.85 | | | |
+    | 2^19 | 24 | 2.28 | 1.70 | 0.75 | | | |
+    | 2^20 | 4 | 6.75 | 5.90 | 0.87 | 4.34 | 3.47 | 0.80 |
+    | 2^20 | 12 | 3.44 | 2.19 (1.83 to 2.56) | 0.64 | 2.73 | 2.11 | 0.77 |
+    | 2^20 | 24 | 3.68 | 2.52 | 0.68 | 3.20 | 2.58 | 0.81 |
+    | 2^21 | 4 | 16.50 | 16.00 | 0.97 | 8.92 | 7.62 | 0.85 |
+    | 2^21 | 12 | 9.41 | 7.53 | 0.80 | 5.96 | 4.74 | 0.80 |
+    | 2^21 | 24 | 10.10 | 9.01 | 0.89 | 6.86 | 5.77 | 0.84 |
+
+    One thread starts no thread and is the same code: 0.95x to 1.02x, the noise.
+*   **Also seen:** the pool without pinning (four runs each against D107, same example): 4 threads 0.64x to 0.75x, 24 threads 0.81x to 0.96x, 12 threads 0.95x to 0.99x except 2^20 with 1.15x (2.72 to 4.60 ms). 101 calls per plan at 2^20 on 12 threads, six plans, reading the CPU of each thread from `/proc/self/task`: without pinning, median 2.35 to 2.55 ms for the plans with no two threads on one core and 2.80 to 3.64 ms for those with one or two pairs; with a spin of 200 us before sleeping the same; pinned, no pair shared a core and the median was 1.93 to 2.16 ms.
+*   **Not claimed:** other machines, Windows (only compiled), macOS (not pinned); the inverse transform; why 4 pinned threads gain less than 4 unpinned ones.

@@ -25,9 +25,11 @@
 //! assert!((x[3].re - 1.0).abs() < 1e-12);
 //! ```
 
+mod affinity;
 mod bluestein;
 mod dct;
 mod mixed;
+mod pool;
 mod real;
 mod small;
 mod threads;

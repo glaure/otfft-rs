@@ -11,14 +11,15 @@
 //! gathers them into a tile, runs `C` interleaved transforms of length `R`, and stores the pieces
 //! into `x[k + q M]`. Each phase reads and writes the data once, and the tiles stay in the cache.
 //!
-//! Both phases run in one `thread::scope`, with a `Barrier` between them (D107): thread `w` takes the
+//! Both phases run in one call of the plan's threads (`Pool`, kept between calls, D108; one
+//! `thread::scope` before), with a `Barrier` between them (D107): thread `w` takes the
 //! strips of its column block in phase 1, waits until every thread has written `y`, then takes its
 //! block of `k` in phase 2. The threads share raw pointers to `x` and `y` (`Shared`) and index the rows
 //! directly instead of cutting them into lists of slices; the access rules that make this sound are at
 //! `TwoPhase::run`.
 
+use crate::pool::Pool;
 use crate::{Complex, ComplexFft};
-use std::thread;
 
 /// The data of a threaded plan: the shape and the plans of the two tiles.
 #[derive(Clone, Debug)]
@@ -35,6 +36,12 @@ pub(crate) struct TwoPhase {
     /// `exp(-2 pi i j m / n)` for `j < r`: with the first `m` entries of the plan's table, `W_N^e` for
     /// `e < n` is the product of two entries, so phase 2 reads two small tables, not one of `n` entries.
     hi: Vec<Complex>,
+    /// Threads per phase: columns per thread in phase 1 and phase 2, and the number of threads.
+    cols1: usize,
+    cols2: usize,
+    workers: usize,
+    /// The threads besides the caller's, kept between calls (D108).
+    pool: Pool,
 }
 
 /// `(log2 M, C)` for `n = 2^log2n`: the table of the C++ library for 2^16 to 2^24 (its `Shape`, tiles of
@@ -63,7 +70,7 @@ fn shape(log2n: u32, threads: usize) -> (u32, usize) {
 struct Shared(*mut Complex);
 
 // SAFETY: used only inside `TwoPhase::run`, while the buffers are borrowed for the call, by threads that
-// the call's scope joins before it returns; the rules of access are in `run`.
+// the call's threads, which `Pool::run` waits for before it returns; the rules of access are in `run`.
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
@@ -97,7 +104,23 @@ impl TwoPhase {
         let (logm, c) = shape(n.trailing_zeros(), threads);
         let (m, r) = (1usize << logm, n >> logm);
         let tile = |len| ComplexFft::with_kernel_isa(len, plan.kernel, plan.isa).expect("tile plan");
-        TwoPhase { threads, m, r, c, plan_m: tile(m * c), plan_r: tile(r * c), hi: (0..r).map(|j| plan.twiddle[j * m]).collect() }
+        // strips per thread, in whole strips: the columns each thread does in a phase
+        let per = |strips: usize| strips.div_ceil(threads.clamp(1, strips)) * c;
+        let (cols1, cols2) = (per(r / c), per(m / c));
+        let workers = r.div_ceil(cols1).max(m.div_ceil(cols2));
+        TwoPhase {
+            threads,
+            m,
+            r,
+            c,
+            plan_m: tile(m * c),
+            plan_r: tile(r * c),
+            hi: (0..r).map(|j| plan.twiddle[j * m]).collect(),
+            cols1,
+            cols2,
+            workers,
+            pool: Pool::new(workers - 1),
+        }
     }
 
     pub(crate) fn threads(&self) -> usize {
@@ -111,10 +134,7 @@ impl TwoPhase {
         let (m, r, c) = (self.m, self.r, self.c);
         let n = m * r;
         assert!(x.len() >= n && y.len() >= n && src.is_none_or(|s| s.len() >= n));
-        // strips per thread, in whole strips: the columns each thread does in a phase
-        let per = |strips: usize| strips.div_ceil(self.threads.clamp(1, strips)) * c;
-        let (cols1, cols2) = (per(r / c), per(m / c));
-        let workers = r.div_ceil(cols1).max(m.div_ceil(cols2));
+        let (cols1, cols2, workers) = (self.cols1, self.cols2, self.workers);
         let k_scale = factor.unwrap_or(1.0);
         let hi: Vec<Complex> = self.hi.iter().map(|w| w.scale(k_scale)).collect();
         let hi = &hi[..];
@@ -126,7 +146,7 @@ impl TwoPhase {
         let barrier = std::sync::Barrier::new(workers);
 
         // Thread `w` does the columns `w * cols1 ..` of phase 1 and `w * cols2 ..` of phase 2, with the
-        // barrier between: one scope for both phases (D107).
+        // barrier between: one call of the pool for both phases (D107, D108).
         let work = |w: usize| {
             let tile_len = m.max(r) * c;
             let mut t1 = vec![Complex::default(); tile_len];
@@ -173,12 +193,6 @@ impl TwoPhase {
                 }
             }
         };
-        let work = &work;
-        thread::scope(|s| {
-            for w in 1..workers {
-                s.spawn(move || work(w));
-            }
-            work(0);
-        });
+        self.pool.run(&work);
     }
 }
