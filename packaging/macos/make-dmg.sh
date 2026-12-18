@@ -15,6 +15,7 @@ lipo -create -output "$app/Contents/MacOS/otfft-bench" \
 chmod +x "$app/Contents/MacOS/otfft-bench"
 lipo -info "$app/Contents/MacOS/otfft-bench"
 cp "$root/LICENSE" "$root/THIRD-PARTY-LICENSES.txt" "$app/Contents/Resources/"
+cp "$root/packaging/icons/otfft-bench.icns" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,6 +24,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>otfft-bench</string>
   <key>CFBundleIdentifier</key><string>org.otfft-rs.otfft-bench</string>
   <key>CFBundleExecutable</key><string>otfft-bench</string>
+  <key>CFBundleIconFile</key><string>otfft-bench</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundlePackageType</key><string>APPL</string>

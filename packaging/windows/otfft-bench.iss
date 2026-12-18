@@ -31,6 +31,8 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=otfft-bench
 UninstallDisplayIcon={app}\otfft-bench.exe
+; the installer's own icon (D93); the program has it built in (bench-app/build.rs)
+SetupIconFile=..\icons\otfft-bench.ico
 
 [Files]
 Source: "{#SourceDir}\otfft-bench.exe"; DestDir: "{app}"; Flags: ignoreversion
