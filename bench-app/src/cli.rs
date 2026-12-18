@@ -7,12 +7,12 @@ use otfft_bench_core::fftw::{self, Fftw};
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::Profile;
 use otfft_bench_core::tuning;
-use otfft_bench_core::run::{Options, Preset, run};
+use otfft_bench_core::run::{Options, Preset, noisy_jobs, replace_noisy, run};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const USAGE: &str =
-    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--no-pin] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE]";
+    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--no-pin] [--repeat-noisy] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -44,10 +44,15 @@ fn run_command(args: &[String]) -> i32 {
     let mut preset = Preset::Quick;
     let mut out: Option<String> = None;
     let mut options = Options::default();
+    let mut repeat_noisy = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--no-pin" {
             options.pin_and_raise = false;
+            continue;
+        }
+        if a == "--repeat-noisy" {
+            repeat_noisy = true;
             continue;
         }
         if a == "--fftw" {
@@ -96,9 +101,18 @@ fn run_command(args: &[String]) -> i32 {
         }
     }
     let cancel = AtomicBool::new(false);
-    let profile = run(preset, &preset.jobs(), &options, &cancel, &mut |p| {
+    let mut profile = run(preset, &preset.jobs(), &options, &cancel, &mut |p| {
         eprintln!("[{}/{}] {} N = {}", p.done + 1, p.total, p.kind, p.length);
     });
+    let again = noisy_jobs(&profile);
+    if repeat_noisy && !again.is_empty() {
+        eprintln!("measuring {} length(s) with a noisy row again", again.len());
+        let fresh = run(preset, &again, &options, &cancel, &mut |p| {
+            eprintln!("[again {}/{}] {} N = {}", p.done + 1, p.total, p.kind, p.length);
+        });
+        let n = replace_noisy(&mut profile, &fresh.measurements);
+        eprintln!("{n} noisy measurement(s) measured again");
+    }
     let wrong = profile.measurements.iter().filter(|m| !m.correct).count();
     let noisy = profile.measurements.iter().filter(|m| m.noisy).count();
     if let Some(path) = out {
