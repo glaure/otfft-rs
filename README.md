@@ -110,7 +110,7 @@ drawn by the app itself: `OTFFT_BENCH_OPEN=<profile.json> OTFFT_BENCH_SCREENSHOT
    the plain plan from 2^19 to 2^22, and from 2^20 to 2^22 with one thread, 1.17x to 1.33x (B32). `ComplexFft::new` picks the one-thread two-phase transform at 2^20 to 2^22 (D50, B34), and from 2^19 (D57, B41: 1.17x). Open:
    non-temporal stores, a thread pool, 2^23 and above on one thread (C++ `FourStep`), the DCT on threads.
    Also done: the real FFT on threads, `RealFft::with_threads` (D98, RFFT-14): its complex transform of half the
-   length on threads, from 2^20; 1.24x to 2.70x the speed of one thread at 2^20 to 2^23 (B55). Its split steps on the same threads (D106): 0.77x to 0.78x of the forward time on 12 threads at 2^20 and 2^21 (B58).
+   length on threads, from 2^20; 1.24x to 2.70x the speed of one thread at 2^20 to 2^23 (B55). Its split steps on the same threads (D106): 0.77x to 0.78x of the forward time on 12 threads at 2^20 and 2^21 (B58). Both phases of the threaded transform in one scope with a barrier (D107): 0.87x to 0.88x of the complex time on 12 threads at 2^19 and 2^20 (B59).
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
 8. [x] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times
    every kernel of step 3 per power-of-two length, checks each result against the direct sum or

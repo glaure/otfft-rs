@@ -43,13 +43,14 @@ Rules
     tells the two apart. The transform splits `N = R M` into `R` transforms of length `M` and `M` of
     length `R`, run in tiles of a few strips that stay in the cache with the stages of the plan's class and
     instruction set, the twiddle factors and the scale applied between them; the strips go to `t` threads
-    (`std::thread::scope`, no dependency, no `unsafe`, D48). `process` keeps its signature and scratch
+    (`std::thread::scope`, no dependency, D48; both phases in one scope with a barrier between them and shared pointers to the data, D107). `process` keeps its signature and scratch
     length. The result is the DFT in both directions and all scales, in every bin, for every length 4 to
     2^11 with 1, 2, 3, 4, 7 and 64 threads, and in sample bins for every length 2^12 to 2^22 with the
     shapes of the table, and at 2^19 with 4 threads, where `fwd` then `inv` gives back the input; every
     class works; a threaded plan can be shared between threads and cloned. Speed (B32): 1.15x to 2.80x the
     plain plan at 2^19 with 2 to 12 threads, 1.93x to 5.26x at 2^20; one thread 1.17x at 2^20, 1.33x at 2^21,
-    1.27x at 2^22; below 2^19 it loses.
+    1.27x at 2^22; below 2^19 it loses. One scope for both phases (D107): 0.87x to 0.88x of the earlier time at 2^19 and
+    2^20 on 12 threads, 0.98x at 2^21 (B59).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,
     `large_threaded_transform_matches_the_direct_sum_and_round_trips`,
