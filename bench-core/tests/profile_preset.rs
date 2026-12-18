@@ -124,9 +124,9 @@ fn real_thread_rows_start_at_twice_the_complex_length() {
     assert!(!has_thread_rows(job(Kind::Real, 1 << 19)));
     assert!(has_thread_rows(job(Kind::Real, 1 << 20)));
     assert!(!has_thread_rows(job(Kind::Real, 3 << 19)));
-    assert!(real_thread_rows(1 << 19, &threaded(&[2]), 0.0005).is_empty());
+    assert!(real_thread_rows(1 << 19, &threaded(&[2]), 0.0005, &Default::default()).is_empty());
 
-    let rows = real_thread_rows(1 << 20, &Scope { classes: true, ..threaded(&[2, 3]) }, 0.0005);
+    let rows = real_thread_rows(1 << 20, &Scope { classes: true, ..threaded(&[2, 3]) }, 0.0005, &Default::default());
     let detected = isa_name(Isa::detect());
     assert_eq!(rows.len(), 14, "new and the six classes, for two counts");
     assert!(rows.iter().all(|r| r.correct && r.kind == "real" && r.length == 1 << 20 && r.library == "otfft-rs"));
