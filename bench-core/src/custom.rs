@@ -113,14 +113,11 @@ impl Custom {
         if jobs.is_empty() {
             return Err("the real transform needs an even length".to_string());
         }
-        let threaded = |j: &Job| {
-            j.kind == Kind::Complex && j.length.is_power_of_two() && j.length >= ComplexFft::THREADS_MIN_LEN
-        };
-        if !threads.is_empty() && !jobs.iter().any(threaded) {
+        if !threads.is_empty() && !jobs.iter().any(|&j| crate::run::has_thread_rows(j)) {
+            let log2 = ComplexFft::THREADS_MIN_LEN.ilog2();
             return Err(format!(
-                "threads are timed for complex powers of two from {} (2^{}): add such a length, or clear the threads",
-                ComplexFft::THREADS_MIN_LEN,
-                ComplexFft::THREADS_MIN_LEN.ilog2()
+                "threads are timed for powers of two from 2^{log2} (complex) and 2^{} (real): add such a length, or clear the threads",
+                log2 + 1
             ));
         }
         let scope = Scope {

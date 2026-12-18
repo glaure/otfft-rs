@@ -954,7 +954,7 @@ fn custom_form(ui: &mut egui::Ui, c: &mut Custom) {
         ui.checkbox(&mut c.rustfft, "time it").on_hover_text("Results are checked against it either way. C++ OTFFT and FFTW are chosen under Compare with.");
         ui.end_row();
         ui.label("Threads");
-        ui.add(egui::TextEdit::singleline(&mut c.threads).hint_text("none, or 2, 4 (from 2^19)").desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut c.threads).hint_text("none, or 2, 4 (from 2^19, real 2^20)").desired_width(f32::INFINITY));
         ui.end_row();
         ui.label("Samples");
         let mut half = c.samples / 2;

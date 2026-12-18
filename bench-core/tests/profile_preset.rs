@@ -1,7 +1,8 @@
 //! UI-2 and UI-4: the Profile preset: every instruction set the CPU can run, and thread counts.
 
 use otfft_bench_core::run::{
-    Job, Kind, Options, Preset, Scope, complex_jobs, measure_scoped, run_scoped, thread_counts, thread_rows,
+    Job, Kind, Options, Preset, Scope, complex_jobs, has_thread_rows, measure_scoped, real_thread_rows, run_scoped,
+    thread_counts, thread_rows,
 };
 use otfft_rs::{Isa, isa_name};
 use std::sync::atomic::AtomicBool;
@@ -112,4 +113,33 @@ fn a_run_has_thread_rows_only_at_long_powers_of_two_and_keeps_the_pin_setting() 
     assert!(threaded.iter().all(|m| m.length == 1 << 19 && m.threads == 2 && m.correct));
     assert!(p.settings.pin_and_raise);
     assert!(p.measurements.iter().all(|m| m.correct));
+}
+
+/// D98: the real transform gets thread rows from 2^20, where its complex transform of half the length can
+/// be two-phase; each row is checked and carries its thread count, with classes on the detected set.
+#[test]
+fn real_thread_rows_start_at_twice_the_complex_length() {
+    let job = |kind, length| Job { kind, length };
+    assert!(has_thread_rows(job(Kind::Complex, 1 << 19)));
+    assert!(!has_thread_rows(job(Kind::Real, 1 << 19)));
+    assert!(has_thread_rows(job(Kind::Real, 1 << 20)));
+    assert!(!has_thread_rows(job(Kind::Real, 3 << 19)));
+    assert!(real_thread_rows(1 << 19, &threaded(&[2]), 0.0005).is_empty());
+
+    let rows = real_thread_rows(1 << 20, &Scope { classes: true, ..threaded(&[2, 3]) }, 0.0005);
+    let detected = isa_name(Isa::detect());
+    assert_eq!(rows.len(), 14, "new and the six classes, for two counts");
+    assert!(rows.iter().all(|r| r.correct && r.kind == "real" && r.length == 1 << 20 && r.library == "otfft-rs"));
+    assert!(rows.iter().all(|r| r.isa.as_deref() == Some(detected) && (r.threads == 2 || r.threads == 3)));
+}
+
+#[test]
+fn a_run_has_real_thread_rows_too() {
+    let options = Options { sample_seconds: 0.0005, pin_and_raise: true, cpp: None, fftw: None };
+    let jobs = vec![Job { kind: Kind::Real, length: 1 << 19 }, Job { kind: Kind::Real, length: 1 << 20 }];
+    let scope = Scope { threads: vec![2], samples: 3, ..Scope::default() };
+    let p = run_scoped(Preset::Profile, &scope, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
+    let threaded: Vec<_> = p.measurements.iter().filter(|m| m.threads > 1).collect();
+    assert_eq!(threaded.len(), 1);
+    assert!(threaded[0].kind == "real" && threaded[0].length == 1 << 20 && threaded[0].correct);
 }

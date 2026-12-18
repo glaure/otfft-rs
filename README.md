@@ -91,8 +91,9 @@ inputs.
    fused two-phase transform after the C++ `TwoPhase` on `std::thread::scope` (not rayon: the library has
    no dependencies; D46, D48, CFFT-16): from 2^19 with two or more threads, 1.15x to 5.26x the speed of
    the plain plan from 2^19 to 2^22, and from 2^20 to 2^22 with one thread, 1.17x to 1.33x (B32). `ComplexFft::new` picks the one-thread two-phase transform at 2^20 to 2^22 (D50, B34), and from 2^19 (D57, B41: 1.17x). Open:
-   non-temporal stores, a thread pool, 2^23 and above on one thread (C++ `FourStep`), the real FFT and
-   DCT on threads.
+   non-temporal stores, a thread pool, 2^23 and above on one thread (C++ `FourStep`), the DCT on threads.
+   Also done: the real FFT on threads, `RealFft::with_threads` (D98, RFFT-14): its complex transform of half the
+   length on threads, from 2^20; 1.24x to 2.70x the speed of one thread at 2^20 to 2^23 (B55).
    The C++ library now uses two-phase algorithms for this (`TwoPhase`, `TwoPhaseMixed`: D35, D40).
 8. [x] Port of the `ffttune` tool (C++ `tools/ffttune`, R1.8, D12, D22, D23): a tool that times
    every kernel of step 3 per power-of-two length, checks each result against the direct sum or

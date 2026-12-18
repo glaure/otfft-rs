@@ -77,6 +77,32 @@ impl RealFft {
         }
     }
 
+    /// The same plan with the complex transform of length `n / 2` on `threads` threads, where that
+    /// is faster: `ComplexFft::with_threads` on the half plan (CFFT-16, RFFT-14), so from
+    /// `n = 2 * ComplexFft::THREADS_MIN_LEN` for two or more threads. The split step stays on the
+    /// calling thread. Other lengths, and `threads = 0`, stay on the plain plan.
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.half = self.half.with_threads(threads);
+        self
+    }
+
+    /// `with_threads` whatever the length: `ComplexFft::with_threads_from` on the half plan, which
+    /// gets a two-phase transform from the half length `min_len` (a power of two of at least 4).
+    pub fn with_threads_from(mut self, threads: usize, min_len: usize) -> Self {
+        self.half = self.half.with_threads_from(threads, min_len);
+        self
+    }
+
+    /// The number of threads a call uses: 1 unless `with_threads` made a two-phase half plan.
+    pub fn threads(&self) -> usize {
+        self.half.threads()
+    }
+
+    /// Whether the complex transform inside is a two-phase transform (on one or more threads).
+    pub fn is_two_phase(&self) -> bool {
+        self.half.is_two_phase()
+    }
+
     /// The instruction set of this plan.
     pub fn isa(&self) -> Isa {
         self.half.isa()
