@@ -765,31 +765,25 @@ impl App {
                     self.csv_path = Some(dir.join(name).to_string_lossy().into_owned());
                 }
                 let Some(p) = &self.profile else { return };
-                let subject = share::mail_subject(p);
                 let saved = self.saved.clone();
-                let address = share::profile_address();
-                let send = ui
-                    .add_enabled(saved.is_some() && address.is_some(), egui::Button::new("Send by e-mail"))
-                    .on_disabled_hover_text(if address.is_none() { "This build has no profile address." } else { "Save the profile first." });
-                if send.clicked()
-                    && let (Some(addr), Some(path)) = (address, &saved)
+                let report = ui
+                    .add_enabled(saved.is_some(), egui::Button::new("Report on GitHub"))
+                    .on_hover_text("Opens a new public issue in the otfft-rs repository; you attach the saved file there.")
+                    .on_disabled_hover_text("Save the profile first.");
+                if report.clicked()
+                    && let Some(path) = &saved
                 {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    open_url(&share::mailto(addr, &subject, &share::mail_body(&name)));
-                    self.message = Note::new(Tone::Info, "Your mail program opens: attach the saved file and send.");
+                    open_url(&share::issue_url(&share::issue_title(p)));
+                    show_file(path);
+                    self.message = Note::new(
+                        Tone::Info,
+                        "Your browser opens a new issue: drag the saved file into it and submit (needs a GitHub account).",
+                    );
                 }
                 if ui.add_enabled(saved.is_some(), egui::Button::new("Show file")).clicked()
                     && let Some(path) = &saved
                 {
                     show_file(path);
-                }
-                if let Some(addr) = address
-                    && ui.button("Copy address").clicked()
-                {
-                    ui.ctx().copy_text(addr.to_string());
-                }
-                if ui.button("Copy subject").clicked() {
-                    ui.ctx().copy_text(subject);
                 }
             });
         });
@@ -1357,7 +1351,7 @@ fn thread_table(ui: &mut egui::Ui, p: &Profile, kind: &str) {
     });
 }
 
-/// Opens a link with the system's handler (the mail program for `mailto:`).
+/// Opens a link with the system's handler (the browser for the new issue).
 fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
