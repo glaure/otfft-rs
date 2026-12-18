@@ -16,6 +16,8 @@ tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
 install -m 755 "$root/target/release/otfft-bench" "$dist/AppDir/usr/bin/"
 cp "$root/packaging/linux/otfft-bench.desktop" "$dist/AppDir/"
 cp "$root/packaging/icon.svg" "$dist/AppDir/otfft-bench.svg"
+# the PNG at the top level, named after Icon= of the .desktop file, from which appimagetool makes .DirIcon
+cp "$root/packaging/icons/otfft-bench-256.png" "$dist/AppDir/otfft-bench.png"
 cp "$root/LICENSE" "$root/THIRD-PARTY-LICENSES.txt" "$dist/AppDir/"
 cat > "$dist/AppDir/AppRun" <<'RUN'
 #!/bin/sh

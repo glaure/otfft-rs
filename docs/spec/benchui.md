@@ -169,7 +169,7 @@ Rules
 *   **UI-15** `[built]` The installed app runs on a clean machine: no Rust, no compiler, no FFTW,
     no C++ runtime beyond what the operating system has. Checked in CI by starting the installed app
     headless (UI-16) on a clean runner of each system and reading back a profile.
-    **Built:** The workflow installs (Windows: the MSI with `msiexec /qn` for the current user, checks the Start menu entry, then removes it with `msiexec /x`) or opens (Linux: the AppImage unpacked, macOS: the mounted `.dmg`) each package on its runner and runs `otfft-bench run --preset quick`, then checks that the profile is a version 1 profile with only correct results. A runner has Rust installed, so "a clean machine" is not met strictly; no FFTW or C++ library is installed or needed at present. Run in CI (see UI-14).
+    **Built:** The workflow installs (Windows: the MSI with `msiexec /qn` for the current user, checks the Start menu entry, then removes it with `msiexec /x`) or opens (Linux: the AppImage unpacked, macOS: the mounted `.dmg`) each package on its runner and runs `otfft-bench run --preset quick`, then checks that the profile is a version 1 profile with only correct results; the AppImage must also have its icon (`.DirIcon`, which `appimagetool` makes from the 256 px PNG at the top of the AppDir). A runner has Rust installed, so "a clean machine" is not met strictly; no FFTW or C++ library is installed or needed at present. Run in CI (see UI-14).
 *   **UI-16** `[built]` The same binary has a command line without a window: `otfft-bench run
     --preset quick --out FILE`, for CI, for machines without a display and for support. It prints
     progress to stderr and exits non-zero when the run fails or a result is wrong. The window needs
