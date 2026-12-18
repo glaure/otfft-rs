@@ -135,7 +135,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # no FUSE on the runner: the runtime unpacks the image itself when this variable is set
-          img=$(ls dist/*.AppImage | grep -v appimagetool)
+          img=$(ls dist/*.AppImage)
           rm -rf dist/squashfs-root
           if ! APPIMAGE_EXTRACT_AND_RUN=1 "$img" run --preset quick --out profile.json; then
             echo "::group::diagnostics"
@@ -212,6 +212,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd files
+          # only the app's packages are released (an appimagetool in v0.0.1 was not)
+          if ls | grep -v '^otfft-bench-'; then echo "files that are not packages of the app" >&2; exit 1; fi
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --prerelease \
