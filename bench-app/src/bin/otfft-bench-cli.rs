@@ -3,6 +3,8 @@
 
 #[path = "../cli.rs"]
 mod cli;
+#[path = "../clock.rs"]
+mod clock;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

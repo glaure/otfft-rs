@@ -73,20 +73,6 @@ struct Running {
     replaced: usize,
 }
 
-/// The duration of the whole run, from the time that `fraction` of its work took. Nothing before some work is done.
-fn estimate_total(elapsed: Duration, fraction: f64) -> Option<Duration> {
-    (fraction > 0.0 && elapsed >= Duration::from_secs(1)).then(|| elapsed.div_f64(fraction))
-}
-
-fn time_left(estimate: Option<Duration>, elapsed: Duration) -> String {
-    let Some(total) = estimate else { return "estimating the time left".to_string() };
-    match total.saturating_sub(elapsed).as_secs() {
-        0..10 => "a few seconds left".to_string(),
-        s @ 10..60 => format!("about {} s left", s / 10 * 10),
-        s => format!("about {} min left", (s + 30) / 60),
-    }
-}
-
 /// The short name of a preset, for the list.
 fn preset_title(p: Preset) -> &'static str {
     match p {
@@ -279,7 +265,7 @@ impl App {
         while let Ok(m) = r.rx.try_recv() {
             match m {
                 Msg::Progress(p) => {
-                    r.estimate = estimate_total(r.started.elapsed(), p.fraction).or(r.estimate);
+                    r.estimate = crate::clock::estimate_total(r.started.elapsed(), p.fraction).or(r.estimate);
                     r.progress = Some(p);
                 }
                 Msg::Measured(rows) if r.repeat => r.replaced += replace_noisy(&mut r.partial, &rows),
@@ -423,7 +409,7 @@ impl App {
                 if self.cancelled {
                     status(ui, Tone::Warn, "Cancelling: stops before the next sample.");
                 } else {
-                    hint(ui, &time_left(r.estimate, r.started.elapsed()));
+                    hint(ui, &crate::clock::time_left(r.estimate, r.started.elapsed(), crate::clock::seconds_of_day()));
                 }
                 // the time left counts down between two lengths
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -1637,17 +1623,6 @@ mod tests {
         app.cancel();
     }
 
-    #[test]
-    fn the_time_left_follows_the_share_of_the_work() {
-        let s = Duration::from_secs;
-        assert_eq!(estimate_total(s(5), 0.0), None);
-        assert_eq!(estimate_total(Duration::from_millis(200), 0.01), None);
-        assert_eq!(estimate_total(s(30), 0.25), Some(s(120)));
-        assert_eq!(time_left(None, s(3)), "estimating the time left");
-        assert_eq!(time_left(Some(s(120)), s(30)), "about 2 min left");
-        assert_eq!(time_left(Some(s(120)), s(75)), "about 40 s left");
-        assert_eq!(time_left(Some(s(120)), s(130)), "a few seconds left");
-    }
 
     #[test]
     fn a_custom_run_measures_what_the_form_says() {
