@@ -5,12 +5,14 @@ use otfft_bench_core::cpp::Cpp;
 use otfft_bench_core::fetch;
 use otfft_bench_core::fftw::{self, Fftw};
 use otfft_bench_core::machine::MachineInfo;
+use otfft_bench_core::profile::Profile;
+use otfft_bench_core::tuning;
 use otfft_bench_core::run::{Options, Preset, run};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const USAGE: &str =
-    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--no-pin] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]";
+    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--no-pin] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -23,6 +25,7 @@ pub fn main(args: &[String]) -> i32 {
         Some("run") => run_command(&args[1..]),
         Some("fetch-cpp") => fetch_command(&args[1..]),
         Some("fetch-fftw") => fetch_fftw_command(&args[1..]),
+        Some("profile-to-tuning") => profile_to_tuning_command(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -234,5 +237,127 @@ fn fetch_fftw_command(args: &[String]) -> i32 {
             eprintln!("{e}");
             1
         }
+    }
+}
+
+/// `profile-to-tuning FILE [--out TABLE]` (UI-13): the fastest class per instruction set and length of a
+/// profile as a tuning file (TUN-1), to TABLE or to standard output. A profile with a wrong or noisy class
+/// row is refused with every such row named, and nothing is written.
+fn profile_to_tuning_command(args: &[String]) -> i32 {
+    let mut file: Option<&String> = None;
+    let mut out: Option<&String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let ok = if a == "--out" {
+            out.is_none() && it.next().map(|o| out = Some(o)).is_some()
+        } else {
+            file.is_none() && !a.starts_with("--") && { file = Some(a); true }
+        };
+        if !ok {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let profile = match std::fs::read_to_string(file) {
+        Ok(text) => match Profile::from_json(&text) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                return 1;
+            }
+        },
+        Err(e) => {
+            eprintln!("cannot read {file}: {e}");
+            return 1;
+        }
+    };
+    let table = match tuning::from_profile(&profile) {
+        Ok(t) => t,
+        Err(problems) => {
+            eprintln!("{file}: no table written, because of:");
+            for p in problems {
+                eprintln!("  {p}");
+            }
+            return 1;
+        }
+    };
+    let text = table.text();
+    if tuning::Tuning::parse(&text).as_ref() != Ok(&table.tuning) {
+        eprintln!("the library reads another table from the text written: not written");
+        return 1;
+    }
+    match out {
+        None => print!("{text}"),
+        Some(o) => {
+            if let Err(e) = std::fs::write(o, &text) {
+                eprintln!("cannot write {o}: {e}");
+                return 1;
+            }
+            eprintln!("wrote {} entries to {o}", table.tuning.len());
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otfft_bench_core::profile::{Measurement, Settings};
+
+    fn row(class: &str, median: f64, noisy: bool) -> Measurement {
+        Measurement {
+            kind: "complex".into(),
+            length: 1024,
+            library: "otfft-rs".into(),
+            isa: Some("sse2".into()),
+            class: Some(class.into()),
+            threads: 1,
+            samples_ns: vec![median; 7],
+            median_ns: Some(median),
+            correct: true,
+            noisy,
+        }
+    }
+
+    fn write_profile(dir: &std::path::Path, rows: Vec<Measurement>) -> String {
+        let settings = Settings {
+            preset: "standard".into(),
+            kinds: vec!["complex".into()],
+            lengths: vec![1024],
+            pin_and_raise: false,
+            pinned_cpu: None,
+            priority_raised: false,
+        };
+        let path = dir.join("profile.json");
+        std::fs::write(&path, Profile::new(MachineInfo::detect(), settings, vec![], rows).to_json()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn profile_to_tuning_writes_a_table_or_refuses_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("otfft-bench-ui13-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let table = dir.join("table.txt").to_string_lossy().into_owned();
+        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+
+        let file = write_profile(&dir, vec![row("Dif4", 2.0, false), row("Dit8", 1.0, false)]);
+        assert_eq!(profile_to_tuning_command(&s(&[&file, "--out", &table])), 0);
+        let t = tuning::Tuning::load(&table).unwrap();
+        assert_eq!(t.kernel(tuning::Isa::Sse2, 1024), Some(tuning::Kernel::Dit8));
+        std::fs::remove_file(&table).unwrap();
+
+        let file = write_profile(&dir, vec![row("Dif4", 2.0, false), row("Dit8", 1.0, true)]); // the fastest is noisy
+        assert_eq!(profile_to_tuning_command(&s(&["--out", &table, &file])), 1);
+        assert!(!std::path::Path::new(&table).exists(), "a refused profile writes no table");
+
+        assert_eq!(profile_to_tuning_command(&s(&[])), 2);
+        assert_eq!(profile_to_tuning_command(&s(&[&file, "--out"])), 2);
+        assert_eq!(profile_to_tuning_command(&s(&[&file, "--bogus"])), 2);
+        assert_eq!(profile_to_tuning_command(&s(&[&dir.join("missing.json").to_string_lossy()])), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

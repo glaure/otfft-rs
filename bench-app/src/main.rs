@@ -5,6 +5,7 @@
 //! otfft-bench
 //! otfft-bench info
 //! otfft-bench run [--preset quick|standard] [--out FILE] [--no-pin]
+//! otfft-bench profile-to-tuning FILE [--out TABLE]
 //! ```
 //!
 //! On Windows a release build is a window program, so it opens no console window (D78); with arguments it

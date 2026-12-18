@@ -129,10 +129,26 @@ Rules
     setting, not in the source of the library; it is a **Question** below. When `otfft-rs` becomes
     public an issue page can be added next to the e-mail; the profile format does not change.
     **Built:** The file name, the subject and the `mailto:` link with a one-line body are tested (`bench-core/tests/share.rs`). The window has *Send by e-mail* (opens the mail program through `rundll32`, `open` or `xdg-open`; not tested), *Show file*, *Copy subject* and *Copy address*. The address is `OTFFT_BENCH_PROFILE_ADDRESS` at build time; without it the window says so and offers only *Copy subject*.
-*   **UI-13** `[planned]` From a profile the maintainers can rebuild a tuning table: `otfft-bench
+*   **UI-13** `[done]` From a profile the maintainers can rebuild a tuning table: `otfft-bench
     profile-to-tuning FILE --out TABLE` (command line, same binary) writes the fastest class per
     `Isa` and length in the format of TUN-1, with the CPU in the comments. It refuses a profile with
-    wrong or noisy entries at that length and says which.
+    wrong entries, or noisy entries that could change the fastest class at that length, and says
+    which (D90).
+    **Built (D90):** the table is made of the rows of otfft-rs that are complex, on one thread, with a
+    class, at a power of two; for each instruction set and length the class with the smallest median
+    wins (with *all instruction sets* the profile has the classes of every set, else only of the
+    detected one). The comments hold the CPU brand, its identity and system and any emulation (UI-9), the versions and
+    the preset, each length where another class is within 5% of the fastest, and the noisy rows that
+    were more than 5% slower than the fastest. A wrong class row, a noisy one that is the fastest or
+    within 5% of it, an instruction set or class this library does not know, or a profile without
+    class rows (the *Quick* preset) refuses the whole profile: every reason is printed, the exit code
+    is 1 and nothing is written. Without `--out` the table goes to standard output. The text is read back
+    with `Tuning::parse` before it is written.
+    Tests: `the_table_has_the_fastest_class_per_instruction_set_and_length`,
+    `wrong_rows_and_noisy_rows_that_could_change_the_winner_are_refused_and_named`,
+    `a_noisy_row_too_slow_to_win_is_kept_in_the_comments`,
+    `a_profile_without_class_rows_or_with_unknown_names_is_refused` (`bench-core/tests/tuning.rs`),
+    `profile_to_tuning_writes_a_table_or_refuses_and_writes_nothing` (`bench-app/src/cli.rs`).
 
 ### Packaging
 
@@ -272,6 +288,7 @@ Decided
 *   D87: the bar chart shows times relative to otfft-rs (UI-6).
 *   D88: one design for the window: layout, library names and colours, status icons, formats (UI-24).
 *   D89: the machine summary is read from the system without new dependencies (UI-9).
+*   D90: a tuning table from a profile takes the smallest median; noisy rows refuse it only where they could change the winner (UI-13).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions
