@@ -11,8 +11,11 @@
 //! gathers them into a tile, runs `C` interleaved transforms of length `R`, and stores the pieces
 //! into `x[k + q M]`. Each phase reads and writes the data once, and the tiles stay in the cache.
 //!
-//! The threads write disjoint column blocks of the rows of `y` (phase 1) and of `x` (phase 2): the
-//! rows are cut with `chunks_mut` and a thread gets its block of every row, so no `unsafe` is needed.
+//! Both phases run in one `thread::scope`, with a `Barrier` between them (D107): thread `w` takes the
+//! strips of its column block in phase 1, waits until every thread has written `y`, then takes its
+//! block of `k` in phase 2. The threads share raw pointers to `x` and `y` (`Shared`) and index the rows
+//! directly instead of cutting them into lists of slices; the access rules that make this sound are at
+//! `TwoPhase::run`.
 
 use crate::{Complex, ComplexFft};
 use std::thread;
@@ -54,34 +57,36 @@ fn shape(log2n: u32, threads: usize) -> (u32, usize) {
     (logm, c.min(1 << logm).min(r))
 }
 
-/// The blocks of columns of `data`, rows of `row_len`: block `b` has one slice per row, columns
-/// `b * cols ..` (the last block may be shorter).
-fn column_blocks(data: &mut [Complex], row_len: usize, cols: usize) -> Vec<Vec<&mut [Complex]>> {
-    let mut blocks: Vec<Vec<&mut [Complex]>> = (0..row_len.div_ceil(cols)).map(|_| Vec::new()).collect();
-    for row in data.chunks_mut(row_len) {
-        for (b, piece) in row.chunks_mut(cols).enumerate() {
-            blocks[b].push(piece);
-        }
-    }
-    blocks
-}
+/// A pointer to one of the buffers of a call, shared by its threads (D107). Which thread may read or
+/// write which values, and when, is said in `TwoPhase::run`.
+#[derive(Clone, Copy)]
+struct Shared(*mut Complex);
 
-/// Runs `f(first_column, block)` for every block, the first on the calling thread.
-fn run_blocks<F>(cols: usize, blocks: Vec<Vec<&mut [Complex]>>, f: F)
-where
-    F: Fn(usize, Vec<&mut [Complex]>) + Sync,
-{
-    let f = &f;
-    thread::scope(|s| {
-        let mut jobs = blocks.into_iter().enumerate();
-        let first = jobs.next();
-        for (b, block) in jobs {
-            s.spawn(move || f(b * cols, block));
-        }
-        if let Some((b, block)) = first {
-            f(b * cols, block);
-        }
-    });
+// SAFETY: used only inside `TwoPhase::run`, while the buffers are borrowed for the call, by threads that
+// the call's scope joins before it returns; the rules of access are in `run`.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    /// `len` values from `at`.
+    ///
+    /// # Safety
+    /// `at + len` is inside the buffer, and no other thread writes these values while the slice lives.
+    unsafe fn slice<'a>(self, at: usize, len: usize) -> &'a [Complex] {
+        // SAFETY: as the caller guarantees.
+        unsafe { std::slice::from_raw_parts(self.0.add(at), len) }
+    }
+
+    /// `len` values from `at`, to write.
+    ///
+    /// # Safety
+    /// `at + len` is inside the buffer, and no other thread reads or writes these values while the
+    /// slice lives.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn slice_mut<'a>(self, at: usize, len: usize) -> &'a mut [Complex] {
+        // SAFETY: as the caller guarantees.
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(at), len) }
+    }
 }
 
 impl TwoPhase {
@@ -104,61 +109,76 @@ impl TwoPhase {
     /// `src` the input is read from it and `x` is only written.
     pub(crate) fn run(&self, twiddle: &[Complex], src: Option<&[Complex]>, x: &mut [Complex], y: &mut [Complex], inverse: bool, factor: Option<f64>) {
         let (m, r, c) = (self.m, self.r, self.c);
-        let tile_len = m.max(r) * c;
-        // strips per thread, in whole strips
+        let n = m * r;
+        assert!(x.len() >= n && y.len() >= n && src.is_none_or(|s| s.len() >= n));
+        // strips per thread, in whole strips: the columns each thread does in a phase
         let per = |strips: usize| strips.div_ceil(self.threads.clamp(1, strips)) * c;
+        let (cols1, cols2) = (per(r / c), per(m / c));
+        let workers = r.div_ceil(cols1).max(m.div_ceil(cols2));
         let k_scale = factor.unwrap_or(1.0);
         let hi: Vec<Complex> = self.hi.iter().map(|w| w.scale(k_scale)).collect();
         let hi = &hi[..];
         let lo = &twiddle[..m];
         let logm = m.trailing_zeros();
+        let (xp, yp) = (Shared(x.as_mut_ptr()), Shared(y.as_mut_ptr()));
+        // phase 1 only reads the input; with no `src` it is `x`, which phase 2 writes after the barrier
+        let input = Shared(src.map_or(xp.0, |s| s.as_ptr().cast_mut()));
+        let barrier = std::sync::Barrier::new(workers);
 
-        // Phase 1: strips of `c` values `r`; `y[k r_total + r]` gets the transform of length `m`.
-        {
-            let input = src.unwrap_or(&*x); // phase 1 only reads it; `x` is written in phase 2
-            let cols = per(r / c);
-            run_blocks(cols, column_blocks(y, r, cols), |r_first, mut rows| {
-                let mut t1 = vec![Complex::default(); m * c];
-                let mut t2 = vec![Complex::default(); m * c];
-                for j in (0..rows[0].len()).step_by(c) {
-                    let r0 = r_first + j;
-                    for (mi, tile_row) in t1.chunks_exact_mut(c).enumerate() {
-                        tile_row.copy_from_slice(&input[r * mi + r0..r * mi + r0 + c]);
-                    }
-                    self.plan_m.stockham_pow2(&mut t1, &mut t2, inverse, None, m, None);
-                    for (row, tile_row) in rows.iter_mut().zip(t1.chunks_exact(c)) {
-                        row[j..j + c].copy_from_slice(tile_row);
+        // Thread `w` does the columns `w * cols1 ..` of phase 1 and `w * cols2 ..` of phase 2, with the
+        // barrier between: one scope for both phases (D107).
+        let work = |w: usize| {
+            let tile_len = m.max(r) * c;
+            let mut t1 = vec![Complex::default(); tile_len];
+            let mut t2 = vec![Complex::default(); tile_len];
+
+            // Phase 1: strips of `c` values `r`; `y[k r + r0 ..]` gets the transform of length `m`.
+            // Reads: the input, which no thread writes in phase 1. Writes: the columns
+            // `w * cols1 .. (w + 1) * cols1` of the `m` rows of `y` (rows of `r`), this thread's alone.
+            let (t1m, t2m) = (&mut t1[..m * c], &mut t2[..m * c]);
+            for r0 in (w * cols1..((w + 1) * cols1).min(r)).step_by(c) {
+                for (mi, tile_row) in t1m.chunks_exact_mut(c).enumerate() {
+                    // SAFETY: `r mi + r0 + c <= r m = n`; the input is not written in phase 1.
+                    tile_row.copy_from_slice(unsafe { input.slice(r * mi + r0, c) });
+                }
+                self.plan_m.stockham_pow2(t1m, t2m, inverse, None, m, None);
+                for (k, tile_row) in t1m.chunks_exact(c).enumerate() {
+                    // SAFETY: `k r + r0 + c <= n`; these columns are this thread's in phase 1.
+                    unsafe { yp.slice_mut(k * r + r0, c) }.copy_from_slice(tile_row);
+                }
+            }
+            // everything phase 1 wrote is seen by phase 2, and nothing reads `x` as input any more
+            barrier.wait();
+
+            // Phase 2: strips of `c` values `k`; `x[k + q m]` gets the transform of length `r`.
+            // Reads: `y`, which no thread writes in phase 2. Writes: the columns
+            // `w * cols2 .. (w + 1) * cols2` of the `r` rows of `x` (rows of `m`), this thread's alone.
+            let (t1r, t2r) = (&mut t1[..r * c], &mut t2[..r * c]);
+            for k0 in (w * cols2..((w + 1) * cols2).min(m)).step_by(c) {
+                for b in 0..c {
+                    let k = k0 + b;
+                    // SAFETY: `(k + 1) r <= m r = n`; `y` is not written in phase 2.
+                    let row = unsafe { yp.slice(k * r, r) };
+                    for (ri, v) in row.iter().enumerate() {
+                        let e = ri * k;
+                        let tw = hi[e >> logm] * lo[e & (m - 1)];
+                        let tw = if inverse { tw.conj() } else { tw };
+                        t1r[b + c * ri] = *v * tw;
                     }
                 }
-            });
-        }
-
-        // Phase 2: strips of `c` values `k`; `x[k + q m]` gets the transform of length `r`.
-        {
-            let work = &*y;
-            let cols = per(m / c);
-            run_blocks(cols, column_blocks(x, m, cols), |k_first, mut rows| {
-                let mut t1 = vec![Complex::default(); tile_len];
-                let mut t2 = vec![Complex::default(); tile_len];
-                let (t1, t2) = (&mut t1[..r * c], &mut t2[..r * c]);
-                for j in (0..rows[0].len()).step_by(c) {
-                    let k0 = k_first + j;
-                    for b in 0..c {
-                        let k = k0 + b;
-                        let row = &work[k * r..(k + 1) * r];
-                        for (ri, v) in row.iter().enumerate() {
-                            let e = ri * k;
-                            let w = hi[e >> logm] * lo[e & (m - 1)];
-                            let w = if inverse { w.conj() } else { w };
-                            t1[b + c * ri] = *v * w;
-                        }
-                    }
-                    self.plan_r.stockham_pow2(t1, t2, inverse, None, r, None);
-                    for (row, tile_row) in rows.iter_mut().zip(t1.chunks_exact(c)) {
-                        row[j..j + c].copy_from_slice(tile_row);
-                    }
+                self.plan_r.stockham_pow2(t1r, t2r, inverse, None, r, None);
+                for (q, tile_row) in t1r.chunks_exact(c).enumerate() {
+                    // SAFETY: `q m + k0 + c <= r m = n`; these columns are this thread's in phase 2.
+                    unsafe { xp.slice_mut(q * m + k0, c) }.copy_from_slice(tile_row);
                 }
-            });
-        }
+            }
+        };
+        let work = &work;
+        thread::scope(|s| {
+            for w in 1..workers {
+                s.spawn(move || work(w));
+            }
+            work(0);
+        });
     }
 }

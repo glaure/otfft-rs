@@ -1782,3 +1782,23 @@ B58: the split steps of the real FFT on threads (D106)
     One thread is the same code as before (in one piece): 7.04 to 7.20 ms at 2^20, 18.1 to 20.9 ms at 2^21, 39.9 to 45.0 ms at 2^22 across the four runs, so the noise between runs is up to about 10%.
 *   **Also seen** (the same example before the change, timing the complex transform of N/2 on the same threads, with a copy): at 2^20 on 12 threads 2.86 ms of the 3.74 ms of the forward transform; the half transform gains 2.0x from 12 threads (5.73 to 2.86 ms).
 *   **Not claimed:** other machines; the C++ OTFFT on the same build (B57 has its numbers from another run); the cause of the remaining gap at 2^21 and 2^22.
+
+B59: the two-phase transform in one scope with a barrier (D107)
+---------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept): `ComplexFft::new(n).with_threads_from(t, 0)` `process` forward, and `RealFft::new(n).with_threads(t)` `process_fwd`, no scale, median of 31 calls; built before and after the change and run alternately, two runs each (after, before, after, before).
+*   **Result** (mean of the two runs, ms; the ratio is after / before):
+
+    | N | threads | complex before | complex after | ratio | real fwd before | real fwd after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 4 | 3.84 | 3.81 | 0.99 | | | |
+    | 2^19 | 12 | 2.21 | 1.91 | 0.87 | | | |
+    | 2^20 | 4 | 7.27 | 6.71 | 0.92 | 4.46 | 4.36 | 0.98 |
+    | 2^20 | 12 | 3.90 | 3.41 | 0.88 | 2.98 | 2.73 | 0.92 |
+    | 2^21 | 4 | 17.90 | 17.07 | 0.95 | 9.05 | 8.97 | 0.99 |
+    | 2^21 | 12 | 9.36 | 9.16 | 0.98 | 6.29 | 5.83 | 0.93 |
+
+    One thread (the two-phase transform on the calling thread, which runs the new code too but starts no thread): before 5.02, 14.91, 31.20 ms, after 5.11, 14.58, 29.02 ms at 2^19, 2^20, 2^21 (ratios 1.02, 0.98, 0.93). The two runs of one build differ by up to 5% (15.33 and 14.50 ms at 2^20, before), so the ratios at 4 threads and on one thread are within the noise.
+*   **Also seen** (scratch timers inside the earlier code, not kept): at 2^20 on 12 threads, of 3.83 ms, the last thread started 0.37 ms late in phase 1 and 0.33 ms in phase 2, the row lists took 0.10 ms per phase, and an empty `thread::scope` of 12 threads took 0.31 ms (2 threads 47 us, 24 threads 0.46 ms). 24 threads were slower than 12 at 2^19 to 2^21.
+*   **Not claimed:** other machines; the inverse transform; 2, 8 and 24 threads after the change.
