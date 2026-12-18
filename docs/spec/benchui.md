@@ -264,7 +264,7 @@ Rules
     `every_library_of_a_profile_has_one_name_and_one_colour`, `a_status_colour_is_never_a_library_colour`,
     `the_style_applies_to_both_themes`, `the_window_draws_in_the_light_and_the_dark_theme`,
     `a_finished_run_says_how_it_went_in_the_status_bar`, `a_library_that_is_loaded_can_be_left_out_of_the_run`).
-    Looked at by hand on Linux (GNOME, Wayland) only. Missing: a typed path for the C++ library (only the file dialog and *Get...*), texture for print or forced colours.
+    Looked at by hand on Linux (GNOME, Wayland) only. A library is chosen with the file dialog or *Get...*, for both libraries alike; a typed path is not offered (rejected in D88), and `--cpp-lib` / `--fftw-lib` take one on the command line. Missing: texture for print or forced colours.
 
 Decided
 -------
