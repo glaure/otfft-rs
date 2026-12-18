@@ -1762,3 +1762,23 @@ B57: the real FFT on threads, otfft-rs, the C++ OTFFT and FFTW (D102)
     | 2^22 | 12 | 18.8 ms | 10.8 ms | 14.8 ms |
 
 *   **Not claimed:** other machines; the inverse transform; why the C++ library gains more from threads. FFTW writes N/2 + 1 bins, the other two N (RFFT-1).
+
+B58: the split steps of the real FFT on threads (D106)
+------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept): `RealFft::new(n).with_threads(t)`, median of 21 calls of `process_fwd` and of `process_inv` (the inverse with a copy of the spectrum before each call, as it destroys its input), no scale; built before and after the change and run alternately, two runs each (before, before, after, after).
+*   **Result** (mean of the two runs, ms; the ratio is after / before):
+
+    | N | threads | fwd before | fwd after | ratio | inv before | inv after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^20 | 4 | 4.82 | 4.41 | 0.92 | 7.33 | 6.23 | 0.85 |
+    | 2^20 | 12 | 3.87 | 3.01 | 0.78 | 6.12 | 5.48 | 0.90 |
+    | 2^21 | 4 | 10.45 | 9.05 | 0.87 | 14.86 | 14.06 | 0.95 |
+    | 2^21 | 12 | 8.40 | 6.45 | 0.77 | 12.24 | 11.04 | 0.90 |
+    | 2^22 | 4 | 26.24 | 25.86 | 0.99 | 35.51 | 35.34 | 1.00 |
+    | 2^22 | 12 | 18.29 | 17.22 | 0.94 | 29.43 | 28.93 | 0.98 |
+
+    One thread is the same code as before (in one piece): 7.04 to 7.20 ms at 2^20, 18.1 to 20.9 ms at 2^21, 39.9 to 45.0 ms at 2^22 across the four runs, so the noise between runs is up to about 10%.
+*   **Also seen** (the same example before the change, timing the complex transform of N/2 on the same threads, with a copy): at 2^20 on 12 threads 2.86 ms of the 3.74 ms of the forward transform; the half transform gains 2.0x from 12 threads (5.73 to 2.86 ms).
+*   **Not claimed:** other machines; the C++ OTFFT on the same build (B57 has its numbers from another run); the cause of the remaining gap at 2^21 and 2^22.

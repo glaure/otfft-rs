@@ -51,10 +51,12 @@ Rules
     `ComplexFft::with_threads(t)` does (CFFT-16), so from `n = 2 * ComplexFft::THREADS_MIN_LEN` for two or
     more threads; `threads()` tells the count, `is_two_phase()` whether the half plan is two-phase, and
     `with_threads(0)` gives the plain plan back. `with_threads_from(t, min_len)` makes the two-phase half
-    plan whatever the length. Forward and inverse give the direct sum in every bin (error below `1e-9 * N`)
+    plan whatever the length. The split steps run on the same number of threads as the half plan, in
+    pieces of bins (D106): forward, bin 0 on the calling thread and the bins 1 to N/4 in even-sized pieces
+    starting at odd bins; inverse, the pre-pass and the copy to the real output in pieces of both halves. Forward and inverse give the direct sum in every bin (error below `1e-9 * N`)
     for 2^3 to 2^11 on 1 to 64 threads with all three scales, every class and instruction set gives the
     plain plan's result (below 1e-12), and 2^20 on 4 threads matches the direct sum at sampled bins and
-    round-trips. Speed: B55; D98. (`forward_on_threads_matches_the_direct_sum`,
+    round-trips. Speed: B55, B58; D98, D106. (`forward_on_threads_matches_the_direct_sum`,
     `inverse_on_threads_matches_the_direct_sum`, `every_class_on_threads_gives_the_plain_result`,
     `with_threads_follows_the_half_plan`, `a_long_plan_on_threads_round_trips_and_matches_sampled_bins` in
     `tests/real_threads.rs`)
