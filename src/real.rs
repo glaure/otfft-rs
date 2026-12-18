@@ -12,6 +12,16 @@ use crate::{Complex, ComplexFft, Direction, Error, Isa, Kernel, Scale};
 /// scalar call cost more than they save (D49).
 const SPLIT_SCALAR_MAX: usize = 32;
 
+/// A pointer to the spectrum that the forward split shares between its threads (D106). Each thread
+/// touches only the indices of its own bins; see `RealFft::split_fwd_piece`.
+#[derive(Clone, Copy)]
+struct Shared(*mut Complex);
+
+// SAFETY: the pointer is only used inside `process_fwd`, while the slice it comes from is borrowed
+// mutably, by threads that join before it returns and that touch disjoint indices.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
 /// Plan of a real FFT of an even length, at least 2 (D53).
 #[derive(Clone, Debug)]
 pub struct RealFft {
@@ -140,44 +150,98 @@ impl RealFft {
         // reads them from `x`, no copy pass (D56). The upper half of `y` is the scratch buffer.
         let (lo, hi) = y.split_at_mut(m);
         self.half_transform_from(x, lo, hi)?;
-        // pairs of bins at once with AVX2, the scalar loop for the rest
+        let yp = Shared(y.as_mut_ptr());
         if self.n <= SPLIT_SCALAR_MAX {
-            self.split_fwd_scalar(y, 0..m / 2 + 1, f);
+            // SAFETY: `yp` is `y`, of `n` values, borrowed for this call and used on this thread only.
+            unsafe { self.split_fwd_bins(yp, 0..m / 2 + 1, f) };
             return Ok(());
         }
-        self.split_fwd_scalar(y, 0..1, f);
+        // SAFETY: as above; bin 0 is done before the others, which do not touch its indices.
+        unsafe { self.split_fwd_bins(yp, 0..1, f) };
+        // The bins 1 to m / 2 in pieces, one per thread of the half plan (D106); a piece starts at an
+        // odd bin, as the AVX2 pairs do.
+        let ks = 1..m / 2 + 1;
+        let pieces = self.split_pieces(ks.len());
+        let piece = |i: usize| {
+            let start = ks.start + i * pieces.1;
+            start..(start + pieces.1).min(ks.end)
+        };
+        if pieces.0 <= 1 {
+            // SAFETY: as above.
+            unsafe { self.split_fwd_piece(yp, ks, f) };
+        } else {
+            std::thread::scope(|s| {
+                for i in 1..pieces.0 {
+                    let range = piece(i);
+                    // SAFETY: the pieces are disjoint ranges of bins below m / 2 + 1, so they read and
+                    // write disjoint indices of `y` (`k`, `m - k`, `m + k`, `n - k`, see
+                    // `real_split_fwd_pairs`); `y` stays borrowed until the scope has joined them.
+                    s.spawn(move || unsafe { self.split_fwd_piece(yp, range, f) });
+                }
+                // SAFETY: as above, the first piece on this thread.
+                unsafe { self.split_fwd_piece(yp, piece(0), f) };
+            });
+        }
+        Ok(())
+    }
+
+    /// The number of pieces of `len` bins for the split, and the size of each (even): one piece per
+    /// thread of the half plan, and one without threads (D106).
+    fn split_pieces(&self, len: usize) -> (usize, usize) {
+        let threads = self.half.threads().max(1);
+        let size = len.div_ceil(threads).next_multiple_of(2).max(2);
+        (len.div_ceil(size), size)
+    }
+
+    /// The forward split for the bins of `ks` (`ks.start` odd): pairs with AVX2 where the plan has it,
+    /// then one at a time.
+    ///
+    /// # Safety
+    /// `yp` points to the `n` values of `y`; nothing else reads or writes the indices of the bins of
+    /// `ks` (`k`, `m - k`, `m + k`, `n - k`) during the call.
+    unsafe fn split_fwd_piece(&self, yp: Shared, ks: std::ops::Range<usize>, f: f64) {
         #[cfg(target_arch = "x86_64")]
         let k = match self.half.isa() {
-            // SAFETY: a plan has these instruction sets only if the CPU has their features.
-            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(y, &self.twiddle, f) },
-            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(y, &self.twiddle, f) },
-            _ => 1,
+            // SAFETY: a plan has these instruction sets only if the CPU has their features; `yp` and
+            // the bins of `ks` as the caller guarantees.
+            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(yp.0, self.n, &self.twiddle, f, ks.clone()) },
+            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(yp.0, self.n, &self.twiddle, f, ks.clone()) },
+            _ => ks.start,
         };
         #[cfg(not(target_arch = "x86_64"))]
-        let k = 1;
-        self.split_fwd_scalar(y, k..m / 2 + 1, f);
-        Ok(())
+        let k = ks.start;
+        // SAFETY: the bins left of `ks`, under the same guarantee.
+        unsafe { self.split_fwd_bins(yp, k..ks.end, f) };
     }
 
     /// The split step of the forward transform for the bins `k` of `ks` and their mirrors, one at
     /// a time. `X[k] = (a + conj b) / 2 + w * (a - conj b) * (-i / 2)`, `a = Z[k]`, `b = Z[M-k]`.
-    fn split_fwd_scalar(&self, y: &mut [Complex], ks: std::ops::Range<usize>, f: f64) {
-        let m = self.n / 2;
+    ///
+    /// # Safety
+    /// `yp` points to the `n` values of `y`, and `ks` is below `m / 2 + 1`; nothing else reads or
+    /// writes the indices `k`, `m - k`, `m + k`, `n - k` of the bins of `ks` during the call.
+    unsafe fn split_fwd_bins(&self, yp: Shared, ks: std::ops::Range<usize>, f: f64) {
+        let (n, m) = (self.n, self.n / 2);
+        debug_assert!(ks.end <= m / 2 + 1);
         let bin = |a: Complex, b: Complex, w: Complex| {
             let (s, d) = (a + b.conj(), a - b.conj());
             let t = w * Complex::new(d.im, -d.re); // (a - conj b) * (-i)
             Complex::new(0.5 * (s.re + t.re), 0.5 * (s.im + t.im)).scale(f)
         };
+        let y = yp.0;
         for k in ks {
-            let (p, q) = (y[k], y[if k == 0 { 0 } else { m - k }]);
-            let xk = bin(p, q, self.twiddle[k]);
-            // `w^(M-k) = -conj(w^k)`, which is the table entry `M - k`
-            let xmk = bin(q, p, self.twiddle[m - k]);
-            y[k] = xk;
-            y[m - k] = xmk;
-            if k > 0 {
-                y[self.n - k] = xk.conj();
-                y[m + k] = xmk.conj();
+            // SAFETY: `k <= m / 2`, so every index is below `n`; they are this call's alone.
+            unsafe {
+                let (p, q) = (*y.add(k), *y.add(if k == 0 { 0 } else { m - k }));
+                let xk = bin(p, q, self.twiddle[k]);
+                // `w^(M-k) = -conj(w^k)`, which is the table entry `M - k`
+                let xmk = bin(q, p, self.twiddle[m - k]);
+                *y.add(k) = xk;
+                *y.add(m - k) = xmk;
+                if k > 0 {
+                    *y.add(n - k) = xk.conj();
+                    *y.add(m + k) = xmk.conj();
+                }
             }
         }
     }
@@ -194,35 +258,70 @@ impl RealFft {
         let m = self.n / 2;
         let f = self.factor(scale);
         // `Z[k] = (X[k] + X[k+M]) + i (X[k] - X[k+M]) conj(w^k)`, the input of the inverse
-        // complex transform of length M, which gives `x[2n] + i x[2n+1]`
-        // pairs of bins at once with AVX2 (`m` is even from n = 4), the scalar loop for the rest
+        // complex transform of length M, which gives `x[2n] + i x[2n+1]`; in pieces, one per thread
+        // of the half plan (D106), each its own part of both halves, so no piece sees another's
+        {
+            let (lo, hi) = x.split_at_mut(m);
+            let size = self.split_pieces(m).1;
+            let jobs = lo.chunks_mut(size).zip(hi.chunks(size)).zip(self.twiddle[..m].chunks(size));
+            self.on_threads(jobs, |((lo, hi), w)| self.split_inv_piece(lo, hi, w, f));
+        }
+        let (lo, hi) = x.split_at_mut(m);
+        self.half_transform(lo, hi, Direction::Inverse)?;
+        let size = self.split_pieces(m).1;
+        let jobs = y.chunks_mut(2 * size).zip(lo.chunks(size));
+        self.on_threads(jobs, |(out, z)| {
+            for (pair, z) in out.as_chunks_mut::<2>().0.iter_mut().zip(z) {
+                pair[0] = z.re;
+                pair[1] = z.im;
+            }
+        });
+        Ok(())
+    }
+
+    /// Runs `f` on every job, the first on this thread and the others each on a thread of its own when
+    /// there is more than one (D106).
+    fn on_threads<J: Send>(&self, jobs: impl Iterator<Item = J>, f: impl Fn(J) + Sync) {
+        let mut jobs = jobs.peekable();
+        let Some(first) = jobs.next() else { return };
+        if jobs.peek().is_none() {
+            return f(first);
+        }
+        let f = &f;
+        std::thread::scope(|s| {
+            for job in jobs {
+                s.spawn(move || f(job));
+            }
+            f(first);
+        });
+    }
+
+    /// The inverse split of one piece: `lo[k] = ((lo[k] + hi[k]) + i (lo[k] - hi[k]) conj(w[k])) * f`.
+    fn split_inv_piece(&self, lo: &mut [Complex], hi: &[Complex], w: &[Complex], f: f64) {
+        // pairs of bins at once with AVX2 (a piece has an even length but maybe the last), the scalar
+        // loop for the rest
+        #[cfg(target_arch = "x86_64")]
+        let pairs = lo.len() & !1;
         #[cfg(target_arch = "x86_64")]
         let done = match self.half.isa() {
             // SAFETY: a plan has these instruction sets only if the CPU has their features.
-            Isa::Avx2 if m.is_multiple_of(2) => {
-                unsafe { crate::avx2::plain::real_split_inv(x, &self.twiddle, f) };
-                m
+            Isa::Avx2 => {
+                unsafe { crate::avx2::plain::real_split_inv(&mut lo[..pairs], &hi[..pairs], &w[..pairs], f) };
+                pairs
             }
-            Isa::Avx2Fma if m.is_multiple_of(2) => {
-                unsafe { crate::avx2::fused::real_split_inv(x, &self.twiddle, f) };
-                m
+            Isa::Avx2Fma => {
+                unsafe { crate::avx2::fused::real_split_inv(&mut lo[..pairs], &hi[..pairs], &w[..pairs], f) };
+                pairs
             }
             _ => 0,
         };
         #[cfg(not(target_arch = "x86_64"))]
         let done = 0;
-        for k in done..m {
-            let (a, b) = (x[k], x[k + m]);
-            let (s, d) = (a + b, (a - b) * self.twiddle[k].conj());
-            x[k] = Complex::new(s.re - d.im, s.im + d.re).scale(f);
+        for k in done..lo.len() {
+            let (a, b) = (lo[k], hi[k]);
+            let (s, d) = (a + b, (a - b) * w[k].conj());
+            lo[k] = Complex::new(s.re - d.im, s.im + d.re).scale(f);
         }
-        let (lo, hi) = x.split_at_mut(m);
-        self.half_transform(lo, hi, Direction::Inverse)?;
-        for (pair, z) in y.as_chunks_mut::<2>().0.iter_mut().zip(lo.iter()) {
-            pair[0] = z.re;
-            pair[1] = z.im;
-        }
-        Ok(())
     }
 
     fn checked<T>(r: Result<T, Error>) -> T {

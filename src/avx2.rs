@@ -369,29 +369,32 @@ macro_rules! stages {
             _mm256_mul_pd(_mm256_mul_pd(half, _mm256_add_pd(s, t)), f)
         }
 
-        /// The pairs of bins `k` and `k + 1` of the split of `RealFft::process_fwd`, for `k = 1, 3, ...`
-        /// while `2k + 3 <= m` (so that the two vectors at `k` and at `m - k - 1` do not overlap), with
-        /// `m = y.len() / 2`: the four values `X[k]`, `X[k+1]`, `X[m-k]`, `X[m-k-1]` and the conjugate
-        /// mirrors of the bins `k`, `k+1`, `m-k`, `m-k-1`. `y[0..m]` holds the complex transform `Z` of
-        /// the pairs; `twiddle` has `m + 1` entries `exp(-2 pi i k / n)`. Returns the next `k`, where
-        /// the scalar code goes on. Same operations and order as the scalar split.
+        /// The pairs of bins `k` and `k + 1` of the split of `RealFft::process_fwd`, for `k = ks.start,
+        /// ks.start + 2, ...` (`ks.start` odd) while `k + 1 < ks.end` and `2k + 3 <= m` (so that the two
+        /// vectors at `k` and at `m - k - 1` do not overlap), with `m = n / 2`: the four values `X[k]`,
+        /// `X[k+1]`, `X[m-k]`, `X[m-k-1]` and the conjugate mirrors of the bins `k`, `k+1`, `m-k`,
+        /// `m-k-1`. `y[0..m]` holds the complex transform `Z` of the pairs; `twiddle` has `m + 1`
+        /// entries `exp(-2 pi i k / n)`. Returns the next `k`, where the scalar code goes on. Same
+        /// operations and order as the scalar split. It reads and writes only the indices `k`, `m - k`,
+        /// `m + k` and `n - k` of the bins it does, so calls for disjoint ranges below `m / 2 + 1` touch
+        /// disjoint values (D106).
         ///
         /// # Safety
-        /// The CPU must support the target features.
+        /// The CPU must support the target features; `yp` points to `n` values that nothing else reads
+        /// or writes at the indices of the bins of `ks` during the call.
         #[target_feature(enable = $features)]
-        pub(crate) unsafe fn real_split_fwd_pairs(y: &mut [Complex], twiddle: &[Complex], f: f64) -> usize {
-            let n = y.len();
-            assert!(n >= 2 && n.is_multiple_of(2) && twiddle.len() == n / 2 + 1);
+        pub(crate) unsafe fn real_split_fwd_pairs(yp: *mut Complex, n: usize, twiddle: &[Complex], f: f64, ks: std::ops::Range<usize>) -> usize {
+            assert!(n >= 2 && n.is_multiple_of(2) && twiddle.len() == n / 2 + 1 && ks.start % 2 == 1);
             let m = n / 2;
             let fv = _mm256_set1_pd(f);
-            let yp = y.as_mut_ptr();
             let tp = twiddle.as_ptr();
-            let mut k = 1;
-            while 2 * k + 3 <= m {
+            let mut k = ks.start;
+            while 2 * k + 3 <= m && k + 1 < ks.end {
                 // Indices: `k + 2 <= m - k - 1 < m`; the loads and stores at `k`, `m - k - 1`,
                 // `m + k` (up to `m + k + 1 < n`) and `n - k - 1` (from `n - k - 1 > m`) are below
                 // `n`; the twiddle loads at `k` and `m - k - 1` (up to `m - k < m + 1`) are below `m + 1`.
-                // SAFETY: in bounds by the assertion on the lengths and the loop condition.
+                // SAFETY: in bounds by the assertion on the lengths and the loop condition; no other
+                // access to these indices by the caller's guarantee.
                 unsafe {
                     let p = load(yp.add(k));
                     let q = swap_halves(load(yp.add(m - k - 1))); // [y[m-k], y[m-k-1]]
@@ -410,29 +413,28 @@ macro_rules! stages {
         }
 
         /// The split of `RealFft::process_inv` for the pairs of bins `k` and `k + 1` for `k = 0, 2, ...`
-        /// below `m = x.len() / 2` (`m` even): `x[k] = ((x[k] + x[k+m]) + i (x[k] - x[k+m]) conj(w^k)) * f`,
-        /// as the scalar code. `twiddle` has `m + 1` entries.
+        /// of a piece of the lower half: `lo[k] = ((lo[k] + hi[k]) + i (lo[k] - hi[k]) conj(w[k])) * f`,
+        /// as the scalar code, where `hi` is the same piece of the upper half and `w` of the twiddle
+        /// table (D106: one piece per thread). The three have the same even length.
         ///
         /// # Safety
         /// The CPU must support the target features.
         #[target_feature(enable = $features)]
-        pub(crate) unsafe fn real_split_inv(x: &mut [Complex], twiddle: &[Complex], f: f64) {
-            let n = x.len();
-            assert!(n >= 4 && n.is_multiple_of(4) && twiddle.len() == n / 2 + 1);
-            let m = n / 2;
+        pub(crate) unsafe fn real_split_inv(lo: &mut [Complex], hi: &[Complex], twiddle: &[Complex], f: f64) {
+            let len = lo.len();
+            assert!(len.is_multiple_of(2) && hi.len() == len && twiddle.len() == len);
             let fv = _mm256_set1_pd(f);
-            let xp = x.as_mut_ptr();
+            let (lp, hp) = (lo.as_mut_ptr(), hi.as_ptr());
             let tp = twiddle.as_ptr();
-            for k in (0..m).step_by(2) {
-                // `m` is even, so `k + 1 < m`: the loads and the store are below `n = 2 m`, the
-                // twiddle load below `m + 1`.
+            for k in (0..len).step_by(2) {
+                // `len` is even, so `k + 1 < len`: every load and the store are inside the three slices.
                 // SAFETY: in bounds by the assertion on the lengths.
                 unsafe {
-                    let (a, b) = (load(xp.add(k)), load(xp.add(k + m)));
+                    let (a, b) = (load(lp.add(k)), load(hp.add(k)));
                     let w = load(tp.add(k));
                     let wi = _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), _mm256_set1_pd(-0.0)); // conj
                     let (s, d) = (_mm256_add_pd(a, b), mul(_mm256_sub_pd(a, b), _mm256_movedup_pd(w), wi));
-                    store(xp.add(k), _mm256_mul_pd(_mm256_add_pd(s, mul_j(d, true)), fv));
+                    store(lp.add(k), _mm256_mul_pd(_mm256_add_pd(s, mul_j(d, true)), fv));
                 }
             }
         }
