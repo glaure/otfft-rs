@@ -79,7 +79,9 @@ jobs:
         run: packaging/windows/make-installer.ps1 -Version "${{ steps.version.outputs.version }}"
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: bash packaging/linux/make-appimage.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}"
+        run: |
+          bash packaging/linux/make-appimage.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}"
+          bash packaging/linux/make-deb.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}"
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: bash packaging/macos/make-dmg.sh "${{ steps.version.outputs.version }}"
@@ -128,6 +130,21 @@ jobs:
             echo "::endgroup::"
             exit 1
           fi
+      # D94: the .deb installs with apt, puts the desktop entry and the icon where a desktop reads them, runs
+      # from the PATH, and is removed again
+      - name: Smoke test, installed (.deb)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ./dist/*.deb
+          test -x /usr/bin/otfft-bench
+          test -f /usr/share/applications/otfft-bench.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/otfft-bench.svg
+          test -f /usr/share/icons/hicolor/256x256/apps/otfft-bench.png
+          otfft-bench run --preset quick --out profile-deb.json
+          test -s profile-deb.json
+          sudo apt-get remove -y otfft-bench
+          if [ -e /usr/bin/otfft-bench ]; then echo "apt remove left the app behind"; exit 1; fi
       - name: Smoke test, installed (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -153,6 +170,7 @@ jobs:
             dist/*.exe
             dist/*.zip
             dist/*.AppImage
+            dist/*.deb
             dist/*.tar.gz
             dist/*.dmg
           if-no-files-found: error
