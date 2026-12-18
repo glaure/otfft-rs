@@ -69,7 +69,7 @@ Rules
     library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
     The wrong results of UI-3 are shown as such, not as a speed.
     **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. *Bars* instead of *Lines* shows the same medians as grouped bars per length, each library's time divided by that of otfft-rs (D87; `the_bars_are_times_relative_to_otfft_rs_and_draw`). (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
-    **CSV (D95):** *Export CSV...* in the status bar, `run --csv FILE` and `profile-to-csv FILE [--out CSV]` write every measurement of one run, one line each, with the header `library,kind,category,n,median_ns,isa,class,threads,correct,noisy`: the first five columns are those of `four_way` (the same library names, the categories `pow2`, `smooth` with no prime factor above 7, `prime`, and the median to 0.1 ns), so its tools read the file; lengths of a custom run that are none of these are `other`. A wrong result keeps its line with an empty median and `correct` false. Tests: `categories_are_those_of_four_way` (`bench-core/src/csv.rs`), `the_csv_has_the_columns_of_four_way_and_every_row` (`bench-core/tests/profile.rs`), `the_results_are_exported_as_csv` (`bench-app/src/app.rs`).
+    **CSV (D95):** *File > Export CSV...*, `run --csv FILE` and `profile-to-csv FILE [--out CSV]` write every measurement of one run, one line each, with the header `library,kind,category,n,median_ns,isa,class,threads,correct,noisy`: the first five columns are those of `four_way` (the same library names, the categories `pow2`, `smooth` with no prime factor above 7, `prime`, and the median to 0.1 ns), so its tools read the file; lengths of a custom run that are none of these are `other`. A wrong result keeps its line with an empty median and `correct` false. Tests: `categories_are_those_of_four_way` (`bench-core/src/csv.rs`), `the_csv_has_the_columns_of_four_way_and_every_row` (`bench-core/tests/profile.rs`), `the_results_are_exported_as_csv` (`bench-app/src/app.rs`).
 *   **UI-7** `[built]` Comparison libraries are optional, each off until it is found, each marked
     in the window as *found (version)* or *not found (why)*:
     *   **RustFFT** and `realfft`: compiled into the app. Always available.
@@ -84,7 +84,7 @@ Rules
 *   **UI-8** `[built]` A comparison is only between numbers from one run on one machine, as in
     AGENTS.md rule 9. The window and the exports never put in numbers from another machine, and the
     profile (UI-10) has every library's version next to its numbers.
-    **Built:** the window holds one run at a time and cannot open a profile, so its table, chart and ratios are always of one run on this machine; a repeat of noisy rows (D92) is the same machine and run settings. The CSV and the tuning table are made from one profile each. The profile lists every library with its version (`libraries`). Tests: `the_csv_has_the_columns_of_four_way_and_every_row`, `a_profile_round_trips_through_json`. Nothing enforces it for someone who joins exports by hand.
+    **Built:** the window holds one profile at a time, so its table, chart and ratios are always of one run on one machine: a new run, or a profile opened with *File > Open profile...* (UI-25), takes the place of what was shown, never joins it; an opened profile says where it came from and warns when it is another machine's. A repeat of noisy rows (D92) is the same machine and run settings, and is not offered for an opened profile. The CSV and the tuning table are made from one profile each. The profile lists every library with its version (`libraries`). Tests: `the_csv_has_the_columns_of_four_way_and_every_row`, `a_profile_round_trips_through_json`. Nothing enforces it for someone who joins exports by hand.
 
 ### Profile file
 
@@ -132,7 +132,7 @@ Rules
     carries the title and nothing else from the profile. The issue is public and needs a GitHub account;
     the form says what the file holds. The app does not upload, and has no account or token (the downloads
     of UI-21 and UI-23 are the only network use). *Show file* stays for later.
-    **Built:** The file name, the title and the link (`issue_url`: the form and the encoded title only) are tested, and that the form exists with the label, the title prefix and a required field for the file (`the_file_name_has_the_cpu_and_the_date_and_no_odd_characters`, `the_title_names_cpu_system_and_version`, `the_issue_link_opens_the_profile_form_with_the_encoded_title_only`, `the_profile_form_is_in_the_repository` in `bench-core/tests/share.rs`). The window has *Report on GitHub* (opens the link through `rundll32`, `open` or `xdg-open`, and the file manager; not tested) and *Show file*. Not seen: the form on github.com before this is merged (GitHub shows forms from the default branch).
+    **Built:** The file name, the title and the link (`issue_url`: the form and the encoded title only) are tested, and that the form exists with the label, the title prefix and a required field for the file (`the_file_name_has_the_cpu_and_the_date_and_no_odd_characters`, `the_title_names_cpu_system_and_version`, `the_issue_link_opens_the_profile_form_with_the_encoded_title_only`, `the_profile_form_is_in_the_repository` in `bench-core/tests/share.rs`). The window has *File > Report on GitHub* (opens the link through `rundll32`, `open` or `xdg-open`, and the file manager; not tested) and *File > Show file*. Not seen: the form on github.com before this is merged (GitHub shows forms from the default branch).
 *   **UI-13** `[done]` From a profile the maintainers can rebuild a tuning table: `otfft-bench
     profile-to-tuning FILE --out TABLE` (command line, same binary) writes the fastest class per
     `Isa` and length in the format of TUN-1, with the CPU in the comments. It refuses a profile with
@@ -248,7 +248,8 @@ Rules
     **Built:** The measuring check, the profile round trip, unknown keys, another version, the privacy of the file and the window's state changes are tested. `profile-to-tuning` and the headless start of UI-15 are open.
 *   **UI-24** `[built]` One design for the whole window (D88). Layout: the machine in a header line (the CPU
     flags on hover), the run and the libraries to compare with in a panel on the left, the results in the
-    middle, the last message and the profile actions in a status bar. Every library has one name and one
+    middle, the last message (and *Repeat N noisy*) in a status bar, the file actions and settings in a menu
+    bar (UI-25). Every library has one name and one
     colour wherever it appears: charts, legends and table headers (otfft-rs blue, RustFFT and `realfft`
     orange, C++ OTFFT aqua, FFTW yellow; the first four slots of the dataviz guidance's categorical palette,
     checked for colour-blind separation on egui's light and dark surfaces). States are status icons in
@@ -265,6 +266,18 @@ Rules
     `the_style_applies_to_both_themes`, `the_window_draws_in_the_light_and_the_dark_theme`,
     `a_finished_run_says_how_it_went_in_the_status_bar`, `a_library_that_is_loaded_can_be_left_out_of_the_run`).
     Looked at by hand on Linux (GNOME, Wayland) only. A library is chosen with the file dialog or *Get...*, for both libraries alike; a typed path is not offered (rejected in D88), and `--cpp-lib` / `--fftw-lib` take one on the command line. Missing: texture for print or forced colours.
+
+*   **UI-25** `[built]` A minimal menu bar above the header (D103). *File*: *Open profile...* (a saved
+    profile in place of the results, UI-8), *Save profile...* (UI-11), *Export CSV...* (UI-6), *Report on
+    GitHub* and *Show file* (UI-12), *Quit* (cancels a run first). *Settings*: *Pin to one CPU and raise
+    priority* (D76; the run panel says when it is off) and the theme: *System*, *Light* or *Dark*. Nothing
+    else: the run and the libraries to compare with stay in the left panel. The file actions are not in the
+    status bar any more. An opened profile shows its rows, charts and conditions as they were saved, says
+    which file and machine it came from, warns when that is not this machine, and can be saved again,
+    exported or reported; *Repeat N noisy* is not offered for it, and a new run replaces it. A file that is
+    not a profile leaves what is shown and says why. Opening uses the file dialog on its own thread, like the
+    libraries'.
+    **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`. Not tested: clicking the menus (drawn by hand on Linux only), the file dialog. The theme is not kept between starts.
 
 Decided
 -------
@@ -306,6 +319,7 @@ Decided
 *   D100: profiles are sent as a GitHub issue with an issue form, not by e-mail (UI-12).
 *   D101: FFTW's real transform is timed on threads like its complex one (UI-4).
 *   D102: the C++ OTFFT's real transform is timed on threads like its complex one (UI-4).
+*   D103: a minimal menu bar for files and settings; a saved profile can be opened again (UI-25).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

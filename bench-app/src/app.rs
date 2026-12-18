@@ -50,11 +50,12 @@ struct Get {
     status: Note,
 }
 
-/// Which library a file dialog is choosing.
+/// What a file dialog is choosing: a library, or a saved profile to open (UI-25).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Cpp,
     Fftw,
+    Profile,
 }
 
 struct Running {
@@ -122,6 +123,8 @@ pub struct App {
     /// The file the results go to as CSV, while the export dialog is open (UI-6).
     csv_path: Option<String>,
     saved: Option<PathBuf>,
+    /// The file the results on screen were opened from, not measured in this window (UI-25).
+    opened: Option<PathBuf>,
     message: Note,
 }
 
@@ -143,6 +146,7 @@ impl App {
             fftw_message: Note::new(Tone::Info, "Not loaded."),
             fftw_get: GetFftw::default(),
             running: None,
+            opened: None,
             last_run: None,
             profile: None,
             view: View::default(),
@@ -246,6 +250,7 @@ impl App {
         self.running = Some(Running { rx, cancel, progress: None, started: Instant::now(), estimate: None, partial, repeat, replaced: 0 });
         self.profile = None;
         self.saved = None;
+        self.opened = None;
         self.review = None;
         self.cancelled = false;
         self.message.clear();
@@ -306,6 +311,45 @@ impl App {
         }
     }
 
+    /// Shows a saved profile in place of the results (UI-25): its rows, charts and conditions, as they were
+    /// measured. A repeat of its noisy rows is not offered, as they were measured elsewhere or earlier.
+    fn open_profile(&mut self, path: &std::path::Path) {
+        if self.is_running() {
+            return;
+        }
+        let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        match read.and_then(|t| Profile::from_json(&t).map_err(|e| e.to_string())) {
+            Ok(p) => {
+                self.message = Note::new(Tone::Ok, format!("Opened {}: {} measurements", path.display(), p.measurements.len()));
+                self.profile = Some(p);
+                self.saved = Some(path.to_path_buf());
+                self.opened = Some(path.to_path_buf());
+                self.save_path = path.display().to_string();
+                self.last_run = None;
+            }
+            Err(e) => self.message = Note::new(Tone::Error, format!("Cannot open {}: {e}", path.display())),
+        }
+    }
+
+    /// Starts the export dialog with a file name next to the profile's (UI-6).
+    fn open_csv(&mut self) {
+        let Some(p) = &self.profile else { return };
+        let dir = std::env::current_dir().unwrap_or_default();
+        let name = share::file_name(p, &share::today()).replacen("otfft-profile-", "otfft-results-", 1).replace(".json", ".csv");
+        self.csv_path = Some(dir.join(name).to_string_lossy().into_owned());
+    }
+
+    /// Opens a new issue for the saved profile and shows the file to attach (UI-12).
+    fn report(&mut self) {
+        let (Some(p), Some(path)) = (&self.profile, &self.saved) else { return };
+        open_url(&share::issue_url(&share::issue_title(p)));
+        show_file(path);
+        self.message = Note::new(
+            Tone::Info,
+            "Your browser opens a new issue: drag the saved file into it and submit (needs a GitHub account).",
+        );
+    }
+
     fn save(&mut self) {
         let Some(text) = self.review.take() else { return };
         match std::fs::write(&self.save_path, text) {
@@ -321,6 +365,7 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll();
         self.poll_picking(ui.ctx());
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("setup").resizable(true).default_size(340.0).min_size(300.0).show(ui, |ui| {
@@ -332,6 +377,9 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             let partial = self.running.as_ref().map(|r| &r.partial).filter(|p| !p.measurements.is_empty());
             if let Some(p) = self.profile.as_ref().or(partial).cloned() {
+                if let Some(path) = &self.opened {
+                    opened_note(ui, path, &p, &self.machine);
+                }
                 results(ui, &p, &mut self.view);
             } else {
                 let text = if self.is_running() {
@@ -346,6 +394,63 @@ impl App {
         self.csv_window(ui.ctx());
         self.get_window(ui.ctx());
         self.fftw_window(ui.ctx());
+    }
+
+    /// The menu bar (UI-25): files under *File*, how to measure and how it looks under *Settings*.
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        let running = self.is_running();
+        let has_results = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !running;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.add_enabled(!running && self.picking.is_none(), egui::Button::new("Open profile...")).clicked() {
+                    self.choose_file(Pick::Profile);
+                }
+                if ui.add_enabled(has_results, egui::Button::new("Save profile...")).clicked() {
+                    self.open_review();
+                }
+                if ui.add_enabled(has_results, egui::Button::new("Export CSV...")).clicked() {
+                    self.open_csv();
+                }
+                ui.separator();
+                let saved = self.saved.is_some() && !running;
+                if ui
+                    .add_enabled(saved, egui::Button::new("Report on GitHub"))
+                    .on_hover_text("Opens a new public issue in the otfft-rs repository; you attach the saved file there.")
+                    .on_disabled_hover_text("Save the profile first.")
+                    .clicked()
+                {
+                    self.report();
+                }
+                if ui.add_enabled(saved, egui::Button::new("Show file")).clicked()
+                    && let Some(path) = &self.saved
+                {
+                    show_file(path);
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    if let Some(r) = &self.running {
+                        r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Settings", |ui| {
+                ui.add_enabled_ui(!running, |ui| {
+                    ui.checkbox(&mut self.pin_and_raise, "Pin to one CPU and raise priority")
+                        .on_hover_text("Steadier numbers: the measuring thread stays on one core and runs at higher priority. Only that thread is changed, and only during the run.");
+                });
+                ui.separator();
+                ui.label("Theme");
+                let mut theme = ui.ctx().options(|o| o.theme_preference);
+                let before = theme;
+                ui.radio_value(&mut theme, egui::ThemePreference::System, "System");
+                ui.radio_value(&mut theme, egui::ThemePreference::Light, "Light");
+                ui.radio_value(&mut theme, egui::ThemePreference::Dark, "Dark");
+                if theme != before {
+                    ui.ctx().set_theme(theme);
+                }
+            });
+        });
     }
 
     /// The machine, in one line: what the numbers belong to.
@@ -392,8 +497,9 @@ impl App {
                 if self.preset == Preset::Custom {
                     custom_form(ui, &mut self.custom);
                 }
-                ui.checkbox(&mut self.pin_and_raise, "Pin to one CPU and raise priority")
-                    .on_hover_text("Steadier numbers: the measuring thread stays on one core and runs at higher priority. Only that thread is changed, and only during the run.");
+                if !self.pin_and_raise {
+                    hint(ui, "Not pinned (Settings): the numbers may be noisier.");
+                }
             });
             ui.add_space(4.0);
             if let Some(r) = &self.running {
@@ -465,14 +571,15 @@ impl App {
     /// Opens the file dialog for a library (UI-21, UI-23: *Choose file...*) on its own thread.
     fn choose_file(&mut self, pick: Pick) {
         let (tx, rx) = channel();
-        let title = match pick {
-            Pick::Cpp => "C++ OTFFT library (otfft_c)",
-            Pick::Fftw => "FFTW 3 library (libfftw3)",
+        let (title, filter, extensions): (&str, &str, &[&str]) = match pick {
+            Pick::Cpp => ("C++ OTFFT library (otfft_c)", "shared library", &["dll", "so", "dylib"]),
+            Pick::Fftw => ("FFTW 3 library (libfftw3)", "shared library", &["dll", "so", "dylib"]),
+            Pick::Profile => ("Open a saved profile", "profile", &["json"]),
         };
         std::thread::spawn(move || {
             let file = rfd::FileDialog::new()
                 .set_title(title)
-                .add_filter("shared library", &["dll", "so", "dylib"])
+                .add_filter(filter, extensions)
                 .add_filter("all files", &["*"])
                 .pick_file();
             let _ = tx.send(file);
@@ -492,6 +599,7 @@ impl App {
                         self.load_cpp();
                     }
                     (Pick::Fftw, Some(f)) => self.load_fftw_file(&f),
+                    (Pick::Profile, Some(f)) => self.open_profile(&f),
                     (_, None) => {}
                 }
             }
@@ -752,40 +860,6 @@ impl App {
                 let ctx = ui.ctx().clone();
                 self.repeat_noisy(&ctx);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_save = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !self.is_running();
-                if style::primary(ui, can_save, "Save profile...") {
-                    self.open_review();
-                }
-                if ui.add_enabled(can_save, egui::Button::new("Export CSV...")).clicked()
-                    && let Some(p) = &self.profile
-                {
-                    let dir = std::env::current_dir().unwrap_or_default();
-                    let name = share::file_name(p, &share::today()).replacen("otfft-profile-", "otfft-results-", 1).replace(".json", ".csv");
-                    self.csv_path = Some(dir.join(name).to_string_lossy().into_owned());
-                }
-                let Some(p) = &self.profile else { return };
-                let saved = self.saved.clone();
-                let report = ui
-                    .add_enabled(saved.is_some(), egui::Button::new("Report on GitHub"))
-                    .on_hover_text("Opens a new public issue in the otfft-rs repository; you attach the saved file there.")
-                    .on_disabled_hover_text("Save the profile first.");
-                if report.clicked()
-                    && let Some(path) = &saved
-                {
-                    open_url(&share::issue_url(&share::issue_title(p)));
-                    show_file(path);
-                    self.message = Note::new(
-                        Tone::Info,
-                        "Your browser opens a new issue: drag the saved file into it and submit (needs a GitHub account).",
-                    );
-                }
-                if ui.add_enabled(saved.is_some(), egui::Button::new("Show file")).clicked()
-                    && let Some(path) = &saved
-                {
-                    show_file(path);
-                }
-            });
         });
         ui.add_space(2.0);
     }
@@ -1351,6 +1425,17 @@ fn thread_table(ui: &mut egui::Ui, p: &Profile, kind: &str) {
     });
 }
 
+/// Says where results opened from a file come from, and warns when they are another machine's (UI-25).
+fn opened_note(ui: &mut egui::Ui, path: &std::path::Path, p: &Profile, here: &MachineInfo) {
+    let m = &p.machine;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    status(ui, Tone::Info, &format!("Opened from {name}: measured on {}, {} {}, otfft-rs {}.", m.cpu_brand, m.os, m.arch, p.software.otfft_rs_version));
+    if m.cpu_brand != here.cpu_brand || m.os != here.os || m.arch != here.arch {
+        status(ui, Tone::Warn, "Another machine: these are not this computer's numbers.");
+    }
+    ui.add_space(4.0);
+}
+
 /// Opens a link with the system's handler (the browser for the new issue).
 fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
@@ -1468,6 +1553,65 @@ mod tests {
     }
 
     /// UI-5: after a run with noisy rows the window offers to repeat them, and only they are replaced.
+    /// UI-25: a saved profile opens in place of the results, with where it came from; no repeat is offered,
+    /// another machine's profile is said to be one, and a file that is not a profile changes nothing.
+    #[test]
+    fn a_saved_profile_opens_and_says_where_it_came_from() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, complex_jobs(&[16]), 0.0005);
+        let t0 = std::time::Instant::now();
+        while app.is_running() {
+            assert!(t0.elapsed().as_secs() < 30, "the run did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        let mut p = app.profile.clone().unwrap();
+        p.measurements[0].noisy = true;
+        p.machine.cpu_brand = "Another CPU".to_string();
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("otfft-bench-open-{}.json", std::process::id()));
+        std::fs::write(&path, p.to_json()).unwrap();
+
+        let mut fresh = App::new();
+        fresh.open_profile(&path);
+        assert_eq!(fresh.profile.as_ref(), Some(&p));
+        assert_eq!(fresh.opened.as_deref(), Some(path.as_path()));
+        assert_eq!(fresh.saved.as_deref(), Some(path.as_path()), "it can be reported as it is");
+        assert_eq!(fresh.noisy_rows(), 0, "rows measured elsewhere are not repeated here");
+        assert!(fresh.message.contains("Opened"), "{}", &*fresh.message);
+        frame(&mut fresh, &ctx);
+
+        let bad = dir.join(format!("otfft-bench-open-bad-{}.json", std::process::id()));
+        std::fs::write(&bad, "{\"format\": \"something else\"}").unwrap();
+        fresh.open_profile(&bad);
+        assert_eq!(fresh.profile.as_ref(), Some(&p), "a bad file keeps what is shown");
+        assert!(fresh.message.contains("Cannot open"), "{}", &*fresh.message);
+        frame(&mut fresh, &ctx);
+
+        // a new run starts from nothing: the opened file is no longer what is shown
+        fresh.start_with(&ctx, complex_jobs(&[16]), 0.0005);
+        assert!(fresh.opened.is_none() && fresh.saved.is_none());
+        while fresh.is_running() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            fresh.poll();
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bad);
+    }
+
+    /// UI-25: the window, its menu bar included, draws with each theme the Settings menu offers.
+    #[test]
+    fn the_window_draws_with_each_theme_preference() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        for theme in [egui::ThemePreference::Dark, egui::ThemePreference::Light, egui::ThemePreference::System] {
+            ctx.set_theme(theme);
+            frame(&mut app, &ctx);
+            frame(&mut app, &ctx);
+        }
+    }
+
     #[test]
     fn noisy_rows_can_be_repeated_from_the_window() {
         let ctx = egui::Context::default();
