@@ -2649,6 +2649,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_plot",
+ "image",
  "otfft-bench-core",
  "rfd",
  "winresource",
