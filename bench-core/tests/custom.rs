@@ -45,6 +45,14 @@ fn a_form_that_would_measure_nothing_of_what_it_says_is_refused() {
     assert!(short.plan().unwrap_err().contains("2^19"));
 }
 
+/// A real-only form with threads needs a length whose half is long enough (D98).
+#[test]
+fn a_real_form_with_threads_needs_twice_the_complex_length() {
+    let real = |lengths: &str| Custom { complex: false, real: true, threads: "2".to_string(), ..form(lengths) };
+    assert!(real("2^19").plan().unwrap_err().contains("2^20"));
+    assert_eq!(real("2^20").plan().unwrap().1.threads, [2]);
+}
+
 #[test]
 fn threads_are_sorted_and_one_is_implied() {
     let c = Custom { threads: "4, 1, 2, 4".to_string(), ..form("2^19") };
