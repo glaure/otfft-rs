@@ -1710,3 +1710,19 @@ B54: run time of the Profile preset with threaded rows of every class, the C++ O
 *   **Command:** `otfft-bench run --preset profile --fftw --cpp-lib libotfft_c.so --out FILE` (C++ OTFFT `v11.6.0-rc3`, system FFTW 3.3.10; D86), one run, pinned except for the thread rows.
 *   **Result:** 15 minutes 46 seconds; 1467 rows, 0 wrong; 91 flagged noisy. 240 rows on 2, 4, 8, 16 and 24 threads at 2^19 to 2^22: otfft-rs 120 of an explicit class and 80 of a default class (`new` and the other instruction sets), C++ OTFFT 20, FFTW 20.
 *   **Not claimed:** the time on other machines; the speed of any library or thread count (nothing is concluded here).
+
+B55: the real FFT on threads (`RealFft::with_threads`, D98)
+-----------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept) calling `otfft_bench_core::run::measure_scoped` for the one-thread row (`RealFft::new(n)`, not pinned) and `real_thread_rows` for the others, 50 ms samples, 7 samples each; forward, `fwd0`, results checked against `realfft`.
+*   **Result** (median, and the speed-up over one thread; one row flagged noisy):
+
+    | N | 1 thread | 2 | 4 | 8 | 12 | 24 |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^20 | 7.36 ms | 5.60 ms, 1.31x | 4.37 ms, 1.68x | 3.89 ms, 1.89x | 3.63 ms, 2.03x | 4.11 ms, 1.79x |
+    | 2^21 | 19.7 ms | 13.8 ms, 1.42x (noisy) | 9.48 ms, 2.08x | 7.69 ms, 2.56x | 7.27 ms, 2.70x | 8.37 ms, 2.35x |
+    | 2^22 | 39.8 ms | 32.1 ms, 1.24x | 24.2 ms, 1.64x | 20.4 ms, 1.95x | 18.0 ms, 2.21x | 20.2 ms, 1.98x |
+    | 2^23 | 93.2 ms | 74.7 ms, 1.25x | 57.2 ms, 1.63x | 47.4 ms, 1.97x | 44.6 ms, 2.09x | 45.1 ms, 2.07x |
+
+*   **Not claimed:** other machines; the inverse transform; how this compares with FFTW or the C++ library on threads (not timed for the real transform). The split step stays on one thread, which is part of why the speed-up stays near 2x.

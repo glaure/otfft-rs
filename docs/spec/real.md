@@ -47,6 +47,17 @@ Rules
     Bluestein the call allocates a scratch buffer of that plan's `scratch_len()`. Speed: 1.5x to 5.0x the time of `realfft`
     (B37). (`every_even_length_matches_the_direct_sum`, `the_inverse_round_trips_and_matches_the_direct_sum`,
     `long_lengths_with_bluestein_and_mixed_halves`, `odd_lengths_and_zero_and_one_are_still_refused` in `tests/real_other.rs`)
+*   **RFFT-14** `[done]` `RealFft::with_threads(t)` runs the complex transform of length `n / 2` as
+    `ComplexFft::with_threads(t)` does (CFFT-16), so from `n = 2 * ComplexFft::THREADS_MIN_LEN` for two or
+    more threads; `threads()` tells the count, `is_two_phase()` whether the half plan is two-phase, and
+    `with_threads(0)` gives the plain plan back. `with_threads_from(t, min_len)` makes the two-phase half
+    plan whatever the length. Forward and inverse give the direct sum in every bin (error below `1e-9 * N`)
+    for 2^3 to 2^11 on 1 to 64 threads with all three scales, every class and instruction set gives the
+    plain plan's result (below 1e-12), and 2^20 on 4 threads matches the direct sum at sampled bins and
+    round-trips. Speed: B55; D98. (`forward_on_threads_matches_the_direct_sum`,
+    `inverse_on_threads_matches_the_direct_sum`, `every_class_on_threads_gives_the_plain_result`,
+    `with_threads_follows_the_half_plan`, `a_long_plan_on_threads_round_trips_and_matches_sampled_bins` in
+    `tests/real_threads.rs`)
 *   **RFFT-9** `[done]` Every instruction set of this CPU gives the result of the direct sum in both
     directions (RFFT-1, RFFT-2); `Isa::Sse2` and `Isa::Avx2` give the bits of the scalar one for the
     three scales, lengths 2 to 2^11, and `Isa::Avx2Fma` differs by rounding only (below 1e-13 of the
@@ -63,7 +74,7 @@ no buffer is allocated.
 Decided
 -------
 
-*   D41, D42.
+*   D41, D42, D98.
 
 Questions
 ---------

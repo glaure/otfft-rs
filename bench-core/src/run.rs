@@ -158,7 +158,7 @@ pub struct Scope {
     pub classes: bool,
     /// Every instruction set that `Isa::is_available` allows, not only `Isa::detect()`.
     pub all_isas: bool,
-    /// Thread counts (2 or more) for complex plans of `ComplexFft::THREADS_MIN_LEN` and longer; empty for none.
+    /// Thread counts (2 or more) for the plans where `has_thread_rows` holds; empty for none.
     pub threads: Vec<usize>,
     /// Time RustFFT and `realfft` too; they check the results either way.
     pub reference: bool,
@@ -223,9 +223,10 @@ pub fn job_weight(job: Job, scope: &Scope) -> f64 {
     if scope.classes && pow2 {
         rows += Kernel::ALL.len() * isas;
     }
-    if job.kind == Kind::Complex && pow2 && job.length >= ComplexFft::THREADS_MIN_LEN {
-        // otfft-rs: `new`, the classes and the other sets; C++ and FFTW are not known here
-        rows += scope.threads.len() * (isas + if scope.classes { Kernel::ALL.len() } else { 0 });
+    if has_thread_rows(job) {
+        // otfft-rs: `new`, the classes and (complex) the other sets; C++ and FFTW are not known here
+        let sets = if job.kind == Kind::Complex { isas } else { 1 };
+        rows += scope.threads.len() * (sets + if scope.classes { Kernel::ALL.len() } else { 0 });
     }
     rows as f64 * one
 }
@@ -284,6 +285,28 @@ fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: 
     Some(m)
 }
 
+/// Whether a job gets rows on several threads (UI-4): a power of two whose complex transform is long enough
+/// for `ComplexFft::with_threads` to make a two-phase plan, `ComplexFft::THREADS_MIN_LEN` for the complex
+/// transform and twice that for the real one (its complex transform has half the length, D98).
+pub fn has_thread_rows(job: Job) -> bool {
+    let half = match job.kind {
+        Kind::Complex => job.length,
+        Kind::Real => job.length / 2,
+    };
+    job.length.is_power_of_two() && half >= ComplexFft::THREADS_MIN_LEN
+}
+
+/// The rows of the real transform on several threads at the power of two `n` from
+/// `2 * ComplexFft::THREADS_MIN_LEN` (UI-4, D98), for each count in `scope.threads`:
+/// `RealFft::new(n).with_threads(t)` and, with `scope.classes`, every class on the detected instruction set.
+/// The libraries of `libs` have no real transform on threads here. The caller must not have pinned itself.
+pub fn real_thread_rows(n: usize, scope: &Scope, sample_seconds: f64) -> Vec<Measurement> {
+    let mut out = Vec::new();
+    let meter = Meter { sample_seconds, samples: scope.samples, cancel: &NEVER };
+    timed_thread_rows(Job { kind: Kind::Real, length: n }, scope, meter, &Libs::default(), &mut out);
+    out
+}
+
 /// The rows on several threads at the power of two `n` from `ComplexFft::THREADS_MIN_LEN` (UI-4), for each
 /// count in `scope.threads`: `ComplexFft::new(n).with_threads(t)`, with `scope.classes` every class on the
 /// detected instruction set, with `scope.all_isas` the default class on the other sets, and the C++ OTFFT and
@@ -291,14 +314,19 @@ fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: 
 /// itself; a count for which a library makes no plan gives no row.
 pub fn thread_rows(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let mut out = Vec::new();
-    timed_thread_rows(n, scope, Meter { sample_seconds, samples: scope.samples, cancel: &NEVER }, libs, &mut out);
+    let meter = Meter { sample_seconds, samples: scope.samples, cancel: &NEVER };
+    timed_thread_rows(Job { kind: Kind::Complex, length: n }, scope, meter, libs, &mut out);
     out
 }
 
 /// `None` when the run was cancelled, with the finished rows in `out`.
-fn timed_thread_rows(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
-    if scope.threads.is_empty() || !n.is_power_of_two() || n < ComplexFft::THREADS_MIN_LEN {
+fn timed_thread_rows(job: Job, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
+    if scope.threads.is_empty() || !has_thread_rows(job) {
         return Some(());
+    }
+    let n = job.length;
+    if job.kind == Kind::Real {
+        return real_threads(n, scope, meter, out);
     }
     let r = measure::random(2 * n);
     let src: Vec<Complex> = r.as_chunks::<2>().0.iter().map(|p| Complex::new(p[0], p[1])).collect();
@@ -331,6 +359,50 @@ fn timed_thread_rows(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &m
         }
     }
     Some(())
+}
+
+/// The real transform on threads: `new` and, with classes, each class on the detected instruction set.
+fn real_threads(n: usize, scope: &Scope, meter: Meter, out: &mut Vec<Measurement>) -> Option<()> {
+    let x = measure::random(n);
+    let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+    let mut input = x.clone();
+    let mut want = rplan.make_output_vec();
+    rplan.process(&mut input, &mut want).expect("buffer lengths");
+    for &t in &scope.threads {
+        let mut plans: Vec<(Option<String>, RealFft)> = vec![(None, RealFft::new(n).expect("even length"))];
+        if scope.classes {
+            let isa = Isa::detect();
+            plans.extend(Kernel::ALL.iter().filter_map(|&k| {
+                RealFft::with_kernel_isa(n, k, isa).ok().map(|f| (Some(otfft_rs::kernel_name(k)), f))
+            }));
+        }
+        for (class, fft) in plans {
+            let fft = fft.with_threads(t);
+            if fft.threads() == t {
+                out.push(Measurement { threads: t, ..time_real(&fft, class, &x, &want, meter)? });
+            }
+        }
+        if meter.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// `fwd0` of otfft-rs, checked against `want` (`n / 2 + 1` bins) and timed.
+fn time_real(fft: &RealFft, class: Option<String>, x: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
+    let n = x.len();
+    let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
+    let mut y = vec![Complex::default(); n];
+    fft.fwd0(x, &mut y);
+    // otfft-rs writes all N bins; the reference has N / 2 + 1 (the rest is the mirror)
+    let err = measure::rel_error(y.iter().take(n / 2 + 1).map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
+    let samples = if measure::is_correct(err) {
+        Some(meter.time(|refill| if !refill { fft.fwd0(x, &mut y) })?)
+    } else {
+        None
+    };
+    Some(measurement(Kind::Real, "otfft-rs", n, isa, class, samples))
 }
 
 /// Adds the rows of one length to `out`; `None` when the run was cancelled, with the finished rows in `out`.
@@ -469,19 +541,7 @@ fn real_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Me
     rplan.process_with_scratch(&mut input, &mut spectrum, &mut sc).expect("buffer lengths");
     let want = spectrum.clone();
 
-    let time_ours = |fft: &RealFft, class: Option<String>| {
-        let isa = Some(otfft_rs::isa_name(fft.isa()).to_string());
-        let mut y = vec![Complex::default(); n];
-        fft.fwd0(&x, &mut y);
-        // otfft-rs writes all N bins; the reference has N / 2 + 1 (the rest is the mirror)
-        let err = measure::rel_error(y.iter().take(n / 2 + 1).map(|c| (c.re, c.im)), want.iter().map(|c| (c.re, c.im)));
-        let samples = if measure::is_correct(err) {
-            Some(meter.time(|refill| if !refill { fft.fwd0(&x, &mut y) })?)
-        } else {
-            None
-        };
-        Some(measurement(Kind::Real, "otfft-rs", n, isa, class, samples))
-    };
+    let time_ours = |fft: &RealFft, class: Option<String>| time_real(fft, class, &x, &want, meter);
 
     out.push(time_ours(&RealFft::new(n).expect("even length"), None)?);
     if scope.classes && n.is_power_of_two() {
@@ -670,13 +730,13 @@ fn run_events(
         if let (Some(_), Some(cpu)) = (&guard, conditions.pinned_cpu) {
             clock.sample(cpu);
         }
-        if job.kind == Kind::Complex && !scope.threads.is_empty() && job.length >= ComplexFft::THREADS_MIN_LEN {
+        if !scope.threads.is_empty() && has_thread_rows(job) {
             // the threads of a plan must be free to use other CPUs: let go of the pin for these rows (D82)
             if guard.take().is_some() {
-                timed_thread_rows(job.length, scope, meter, &libs, &mut measurements);
+                timed_thread_rows(job, scope, meter, &libs, &mut measurements);
                 guard = Some(sched::pin_and_raise().0);
             } else {
-                timed_thread_rows(job.length, scope, meter, &libs, &mut measurements);
+                timed_thread_rows(job, scope, meter, &libs, &mut measurements);
             }
         }
         events(Event::Measured(&measurements[first..]));
