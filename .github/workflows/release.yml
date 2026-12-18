@@ -18,8 +18,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # the address that receives profiles (UI-12): the repository variable PROFILE_ADDRESS; empty means none
-  OTFFT_BENCH_PROFILE_ADDRESS: ${{ vars.PROFILE_ADDRESS }}
   # the MSI is built with this WiX and its UI extension (D96)
   WIX_VERSION: 5.0.2
 

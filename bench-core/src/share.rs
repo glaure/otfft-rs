@@ -1,13 +1,13 @@
-//! Naming and sending a profile (UI-12, D68): the file name, the e-mail subject and the `mailto:` link.
-//! The app never uploads; the user attaches the file in their mail program.
+//! Naming and sending a profile (UI-12, D100): the file name, and the link to a new GitHub issue of the
+//! profile form with its title. The app never uploads; the user attaches the file in the browser.
 
 use crate::profile::Profile;
 
-/// The profile address, set when the app is built (`OTFFT_BENCH_PROFILE_ADDRESS`); `None` until it is
-/// chosen, and when the variable is empty (the release workflow sets it from a repository variable).
-pub fn profile_address() -> Option<&'static str> {
-    option_env!("OTFFT_BENCH_PROFILE_ADDRESS").map(str::trim).filter(|a| !a.is_empty())
-}
+/// The page for a new issue in the project's repository.
+pub const NEW_ISSUE: &str = "https://github.com/glaure/otfft-rs/issues/new";
+
+/// The issue form for profiles, `.github/ISSUE_TEMPLATE/<this>`, which also labels the issue `profile`.
+pub const PROFILE_FORM: &str = "profile.yml";
 
 /// Letters, digits, `-` and `.` kept; every other run of characters becomes one `-`.
 pub fn slug(s: &str) -> String {
@@ -28,17 +28,13 @@ pub fn file_name(profile: &Profile, date: &str) -> String {
 }
 
 /// `otfft-rs profile: <CPU brand>, <os> <arch>, otfft-rs <version>` (UI-12).
-pub fn mail_subject(profile: &Profile) -> String {
+pub fn issue_title(profile: &Profile) -> String {
     format!(
         "otfft-rs profile: {}, {} {}, otfft-rs {}",
         profile.machine.cpu_brand, profile.machine.os, profile.machine.arch, profile.software.otfft_rs_version
     )
 }
 
-/// The body: one line asking to attach the file, nothing from the profile (UI-12).
-pub fn mail_body(file_name: &str) -> String {
-    format!("Please attach the profile file {file_name} to this message before sending it.")
-}
 
 /// Percent-encodes everything but the unreserved characters of RFC 3986.
 pub fn percent_encode(s: &str) -> String {
@@ -53,9 +49,9 @@ pub fn percent_encode(s: &str) -> String {
     out
 }
 
-/// `mailto:<address>?subject=...&body=...`.
-pub fn mailto(address: &str, subject: &str, body: &str) -> String {
-    format!("mailto:{address}?subject={}&body={}", percent_encode(subject), percent_encode(body))
+/// The new issue of the profile form with `title`: nothing else from the profile is in the link (UI-12).
+pub fn issue_url(title: &str) -> String {
+    format!("{NEW_ISSUE}?template={PROFILE_FORM}&title={}", percent_encode(title))
 }
 
 /// Today's date as `YYYY-MM-DD` (UTC), from the system clock.

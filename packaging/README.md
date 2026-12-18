@@ -65,5 +65,4 @@ outputs are committed; run the script again after a change to `icon.svg`. The wi
 Not done
 --------
 
-*   Signing and notarisation (D69); a `.deb`.
-*   The profile address: set the repository variable `PROFILE_ADDRESS` (Settings, Secrets and variables, Variables) before a release.
+*   Signing and notarisation (D69).

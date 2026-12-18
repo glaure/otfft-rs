@@ -124,16 +124,15 @@ Rules
     what will be in the file (the summary fields and the size) and the user chooses *Save* or
     *Cancel*; nothing is written or sent without that. The profile is never sent by the app (UI-12); the only network use is the download of UI-21.
     **Built:** The content of the file has no user or host name and no path (`the_file_has_no_user_or_host_name_and_no_path`). *Save profile...* shows what will be written (size, machine, the whole text) with *Save* and *Cancel*, and nothing is written before *Save* (`a_run_reaches_results_and_the_review_then_a_saved_file`). The command line writes only where `--out` says.
-*   **UI-12** `[built]` Sending is by e-mail, by hand (D68). After saving, the app offers *Send by e-mail*:
-    it opens the user's mail program with a `mailto:` link to the project's profile address and the subject
-    `otfft-rs profile: <CPU brand>, <os> <arch>, otfft-rs <version>`, and shows the folder of the file
-    with a *Show file* button, because a `mailto:` link cannot attach a file; the user attaches it. The body
-    holds one line asking to attach the file and nothing from the profile. A *Copy address* and *Copy
-    subject* button cover a system with no mail program. The app does not upload, and has no account or
-    token (the downloads of UI-21 and UI-23 are the only network use). The profile address is a build
-    setting, not in the source of the library; it is a **Question** below. When `otfft-rs` becomes
-    public an issue page can be added next to the e-mail; the profile format does not change.
-    **Built:** The file name, the subject and the `mailto:` link with a one-line body are tested (`bench-core/tests/share.rs`). The window has *Send by e-mail* (opens the mail program through `rundll32`, `open` or `xdg-open`; not tested), *Show file*, *Copy subject* and *Copy address*. The address is `OTFFT_BENCH_PROFILE_ADDRESS` at build time; without it the window says so and offers only *Copy subject*.
+*   **UI-12** `[built]` Sending is a GitHub issue, by hand (D100, replacing the e-mail of D68). After saving,
+    the app offers *Report on GitHub*: it opens the browser at a new issue in the project's repository with
+    the profile form (`.github/ISSUE_TEMPLATE/profile.yml`, which labels it `profile`) and the title
+    `otfft-rs profile: <CPU brand>, <os> <arch>, otfft-rs <version>`, and shows the saved file in the file
+    manager, because a link cannot attach a file; the user drags it into the form and submits. The link
+    carries the title and nothing else from the profile. The issue is public and needs a GitHub account;
+    the form says what the file holds. The app does not upload, and has no account or token (the downloads
+    of UI-21 and UI-23 are the only network use). *Show file* stays for later.
+    **Built:** The file name, the title and the link (`issue_url`: the form and the encoded title only) are tested, and that the form exists with the label, the title prefix and a required field for the file (`the_file_name_has_the_cpu_and_the_date_and_no_odd_characters`, `the_title_names_cpu_system_and_version`, `the_issue_link_opens_the_profile_form_with_the_encoded_title_only`, `the_profile_form_is_in_the_repository` in `bench-core/tests/share.rs`). The window has *Report on GitHub* (opens the link through `rundll32`, `open` or `xdg-open`, and the file manager; not tested) and *Show file*. Not seen: the form on github.com before this is merged (GitHub shows forms from the default branch).
 *   **UI-13** `[done]` From a profile the maintainers can rebuild a tuning table: `otfft-bench
     profile-to-tuning FILE --out TABLE` (command line, same binary) writes the fastest class per
     `Isa` and length in the format of TUN-1, with the CPU in the comments. It refuses a profile with
@@ -272,7 +271,7 @@ Decided
 
 *   D66: `egui`/`eframe` as the GUI toolkit.
 *   D67: FFTW is never shipped; it is loaded at run time and, on Windows, downloaded by the user's app from fftw.org (UI-23).
-*   D68: profiles are sent by e-mail with a prefilled subject (UI-12).
+*   D68: profiles are sent by e-mail with a prefilled subject (UI-12). Superseded by D100.
 *   D69: version 1 is shipped unsigned (UI-17).
 *   D70: version 1 targets Windows x86-64, Linux x86-64 and AArch64, macOS universal; Windows ARM64 is left out.
 *   D71: AVX-512 is planned for the library, later; the app records the CPU flags now and times a new `Isa` when it exists.
@@ -304,10 +303,10 @@ Decided
 *   D97: throttling is seen as a fall of the pinned CPU's clock and as a limit the system reports (UI-5).
 *   D98: the real FFT runs its complex transform of half the length on threads (UI-4).
 *   D99: the time a run is done at, in local time, from the system without a date library (UI-1).
+*   D100: profiles are sent as a GitHub issue with an issue form, not by e-mail (UI-12).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions
 ---------
 
-*   **Profile address.** Which e-mail address (a shared mailbox is better than a person's) receives the
-    profiles? Needed before the first release build (UI-12).
+*   None open.

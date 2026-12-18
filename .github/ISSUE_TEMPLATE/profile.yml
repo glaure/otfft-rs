@@ -1,0 +1,28 @@
+# A benchmark profile from otfft-bench (UI-12, D100). The app's "Report on GitHub" opens this form with the
+# title filled in; the sender attaches the saved otfft-profile-*.json file.
+name: Benchmark profile
+description: Send a profile saved by otfft-bench, so the tuning can cover your CPU.
+title: "otfft-rs profile: "
+labels: ["profile"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for running otfft-bench. Drag the saved `otfft-profile-*.json` file into the box below.
+        The issue is public. The file holds the CPU, its caches, the memory size, the system and kernel version,
+        the power settings and the timings; no host name, user name or file path.
+  - type: textarea
+    id: profile
+    attributes:
+      label: Profile file
+      description: Drag the .json file here, or click below the box to attach it.
+      placeholder: The file appears here as a link once it is uploaded.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Anything about the machine or the run that the file does not say (optional), such as a laptop on battery or other programs running.
+    validations:
+      required: false

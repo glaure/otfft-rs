@@ -1,4 +1,4 @@
-//! UI-12: the file name, the subject and the mailto link of a profile.
+//! UI-12: the file name, the issue title and the link to a new issue of a profile.
 
 use otfft_bench_core::profile::Profile;
 use otfft_bench_core::run::{Options, Preset, complex_jobs, run};
@@ -23,21 +23,34 @@ fn the_file_name_has_the_cpu_and_the_date_and_no_odd_characters() {
 }
 
 #[test]
-fn the_subject_names_cpu_system_and_version() {
-    let s = mail_subject(&profile());
+fn the_title_names_cpu_system_and_version() {
+    let s = issue_title(&profile());
     assert!(s.starts_with("otfft-rs profile: Intel(R) Core(TM) Ultra 7 268V, "), "{s}");
     assert!(s.ends_with(", otfft-rs 0.0.1"), "{s}");
 }
 
 #[test]
-fn the_mailto_link_is_encoded_and_the_body_has_no_profile_data() {
+fn the_issue_link_opens_the_profile_form_with_the_encoded_title_only() {
     let p = profile();
-    let name = file_name(&p, "2026-12-17");
-    let url = mailto("profiles@example.org", &mail_subject(&p), &mail_body(&name));
-    assert!(url.starts_with("mailto:profiles@example.org?subject=otfft-rs%20profile%3A%20Intel%28R%29"), "{url}");
-    assert!(!url.contains(' ') && !url.contains('('), "{url}");
-    assert!(!mail_body(&name).contains(&p.machine.cpu_brand));
+    let url = issue_url(&issue_title(&p));
+    assert_eq!(
+        url.split_once("&title=").unwrap().0,
+        "https://github.com/glaure/otfft-rs/issues/new?template=profile.yml"
+    );
+    assert!(url.contains("&title=otfft-rs%20profile%3A%20Intel%28R%29"), "{url}");
+    assert!(!url.contains(' ') && !url.contains('(') && url.matches('&').count() == 1, "{url}");
+    assert!(!url.contains("avx") && !url.contains("measurements"), "nothing but the title from the profile: {url}");
     assert_eq!(percent_encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+}
+
+/// The form the link names exists, labels the issue `profile` and asks for the file.
+#[test]
+fn the_profile_form_is_in_the_repository() {
+    let path = format!("{}/../.github/ISSUE_TEMPLATE/{PROFILE_FORM}", env!("CARGO_MANIFEST_DIR"));
+    let form = std::fs::read_to_string(&path).expect("the issue form");
+    assert!(form.contains("labels: [\"profile\"]"), "{form}");
+    assert!(form.contains("title: \"otfft-rs profile: \""), "{form}");
+    assert!(form.contains("id: profile") && form.contains("required: true"), "{form}");
 }
 
 #[test]
@@ -46,10 +59,4 @@ fn dates_come_out_right() {
     assert_eq!(date_from_days(20_439), "2025-12-17");
     assert_eq!(date_from_days(11_016), "2000-02-29");
     assert_eq!(today().len(), 10);
-}
-
-#[test]
-fn an_empty_profile_address_is_none() {
-    // the release workflow sets the variable to "" when the repository has none; a test build has none either way
-    assert!(profile_address().is_none_or(|a| !a.is_empty() && a == a.trim()));
 }
