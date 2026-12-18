@@ -109,6 +109,26 @@ fn a_plan_on_two_threads_matches_the_direct_sum_also_after_fftw_was_dropped() {
     check(&library().unwrap());
 }
 
+/// D101: the real plan on threads gives the half spectrum of the direct sum.
+#[test]
+fn a_real_plan_on_two_threads_matches_the_direct_sum() {
+    let Some(f) = library() else { return };
+    if !f.has_threads() {
+        eprintln!("this FFTW has no threads: the test is skipped");
+        return;
+    }
+    let n = 1000usize;
+    let x: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin() + 0.5).collect();
+    let mut plan = f.real_plan_threads(n, 2).expect("plan");
+    plan.copy_input(&x);
+    plan.execute();
+    let want = dft(&x.iter().map(|&v| (v, 0.0)).collect::<Vec<_>>());
+    assert_eq!(plan.output().len(), 2 * (n / 2 + 1));
+    for (got, w) in plan.output().chunks(2).zip(want) {
+        assert!((got[0] - w.0).abs() < 1e-8 && (got[1] - w.1).abs() < 1e-8);
+    }
+}
+
 #[test]
 fn a_length_it_cannot_plan_is_an_error_not_a_crash() {
     let Some(f) = library() else { return };
@@ -253,4 +273,18 @@ fn a_run_with_threads_has_a_row_of_the_library_for_the_count() {
     let rows = otfft_bench_core::run::thread_rows(1 << 19, &scope, 0.0005, &libs);
     let row = rows.iter().find(|m| m.library == otfft_bench_core::run::FFTW).expect("a row");
     assert!(row.correct && row.threads == 2 && row.median_ns.is_some());
+}
+
+/// D101: the real transform from 2^20 gets a row of FFTW for each thread count, checked like the others.
+#[test]
+fn a_real_run_with_threads_has_a_row_of_fftw_for_the_count() {
+    let Some(f) = library() else { return };
+    if !f.has_threads() {
+        return;
+    }
+    let libs = otfft_bench_core::run::Libs { fftw: Some(&f), ..Default::default() };
+    let scope = otfft_bench_core::run::Scope { threads: vec![2], samples: 3, ..Default::default() };
+    let rows = otfft_bench_core::run::real_thread_rows(1 << 20, &scope, 0.0005, &libs);
+    let row = rows.iter().find(|m| m.library == otfft_bench_core::run::FFTW).expect("a row");
+    assert!(row.correct && row.kind == "real" && row.threads == 2 && row.median_ns.is_some());
 }

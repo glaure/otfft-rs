@@ -1726,3 +1726,18 @@ B55: the real FFT on threads (`RealFft::with_threads`, D98)
     | 2^23 | 93.2 ms | 74.7 ms, 1.25x | 57.2 ms, 1.63x | 47.4 ms, 1.97x | 44.6 ms, 2.09x | 45.1 ms, 2.07x |
 
 *   **Not claimed:** other machines; the inverse transform; how this compares with FFTW or the C++ library on threads (not timed for the real transform). The split step stays on one thread, which is part of why the speed-up stays near 2x.
+
+B56: the real FFT on threads, otfft-rs and FFTW (D101)
+------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. FFTW `fftw-3.3.10-sse2-avx` (the system's, with `libfftw3_threads`), `FFTW_MEASURE`.
+*   **Command:** a scratch example (not kept) calling `otfft_bench_core::run::measure_scoped` for one thread and `real_thread_rows` with FFTW loaded for 4 and 12 threads, 50 ms samples, 7 samples each; forward, results checked against `realfft`; one run, none flagged noisy.
+*   **Result** (median):
+
+    | N | otfft-rs 1 | FFTW 1 | otfft-rs 4 | FFTW 4 | otfft-rs 12 | FFTW 12 |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^20 | 7.54 ms | 4.62 ms | 4.82 ms | 2.48 ms | 3.88 ms | 2.29 ms |
+    | 2^21 | 18.5 ms | 10.6 ms | 9.62 ms | 7.81 ms | 7.99 ms | 6.27 ms |
+    | 2^22 | 39.8 ms | 24.9 ms | 24.3 ms | 13.5 ms | 17.3 ms | 12.7 ms |
+
+*   **Not claimed:** other machines; the inverse transform; the C++ OTFFT (not timed on threads for the real transform). otfft-rs writes all N bins and FFTW N/2 + 1 (RFFT-1), which is part of the difference.

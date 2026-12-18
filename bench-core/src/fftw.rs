@@ -216,12 +216,32 @@ impl Fftw {
     ///
     /// Invariant of [`RealPlan`]: `input` has room for `n` doubles and `output` for `2 * (n / 2 + 1)`.
     pub fn real_plan(&self, n: usize) -> Result<RealPlan<'_>, FftwError> {
+        self.real_plan_threads(n, 1)
+    }
+
+    /// As [`real_plan`](Fftw::real_plan), on `threads` threads (D101); an error for more than one without
+    /// [`has_threads`](Fftw::has_threads). Same invariant.
+    pub fn real_plan_threads(&self, n: usize, threads: usize) -> Result<RealPlan<'_>, FftwError> {
         let len = c_int::try_from(n).map_err(|_| FftwError::Plan(n))?;
+        let count = c_int::try_from(threads).map_err(|_| FftwError::Plan(n))?;
+        if threads != 1 && self.with_threads.is_none() {
+            return Err(FftwError::Plan(n));
+        }
         let bins = n / 2 + 1;
         let _planner = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
         let (input, output) = (self.alloc(n)?, self.alloc(2 * bins)?);
         // SAFETY: the sizes are `n` and `2 * bins` doubles; the planner lock is held.
-        let plan = unsafe { (self.plan_r2c_1d)(len, input, output, FFTW_MEASURE) };
+        let plan = unsafe {
+            // the count is global state of the planner: set for this plan and put back, under the lock
+            if let Some(with) = self.with_threads {
+                with(count);
+            }
+            let plan = (self.plan_r2c_1d)(len, input, output, FFTW_MEASURE);
+            if let Some(with) = self.with_threads {
+                with(1);
+            }
+            plan
+        };
         if plan.is_null() {
             // SAFETY: allocated above, freed once.
             unsafe {
