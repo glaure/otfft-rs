@@ -277,7 +277,7 @@ Rules
     exported or reported; *Repeat N noisy* is not offered for it, and a new run replaces it. A file that is
     not a profile leaves what is shown and says why. Opening uses the file dialog on its own thread, like the
     libraries'.
-    **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`. Not tested: clicking the menus (drawn by hand on Linux only), the file dialog. The theme is not kept between starts.
+    **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`. Not tested: clicking the menus and the file dialog (the window was opened on Linux, GNOME on Wayland; the clicks were not reported). The theme is not kept between starts.
 
 Decided
 -------
