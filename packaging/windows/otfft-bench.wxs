@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Windows installer (docs/spec/benchui.md, UI-14, D96), after the MSI of xml-atlas-rs.
+  Built by packaging/windows/make-installer.ps1 with WiX 5.0.2 and its UI extension, which passes:
+    Version     the app version, such as 0.0.1
+    SourceDir   the folder with the executables and the license texts
+    IconFile    packaging/icons/otfft-bench.ico
+    LicenseRtf  the license text shown by the installer
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!--
+    The upgrade code is otfft-bench's own and never changes: every version replaces the one before
+    in place. Scope perUserOrMachine: the installer asks whether to install for the current user (no
+    administrator rights) or for all users; without the dialog (msiexec /qn) it installs per user.
+  -->
+  <Package Name="otfft-bench"
+           Manufacturer="otfft-rs"
+           Version="$(Version)"
+           UpgradeCode="D1C22138-AEF4-419E-8107-2CB096397FF8"
+           Scope="perUserOrMachine"
+           Compressed="yes">
+    <SummaryInformation Description="otfft-bench $(Version), the benchmark app of otfft-rs" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of otfft-bench is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Windows Installer keeps the icon under its Id and the shell reads it by that extension:
+         without .ico the Start menu entry shows a blank page. -->
+    <Icon Id="OtfftBench.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="OtfftBench.ico" />
+
+    <Property Id="ApplicationFolderName" Value="otfft-bench" />
+    <Property Id="WixAppFolder" Value="WixPerUserFolder" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <ui:WixUI Id="WixUI_Advanced" />
+
+    <!--
+      The install folder for each choice. WixUI_Advanced takes the all-users folder before the choice
+      is made, while the install is still per user, so Windows Installer has already redirected it to
+      %LocalAppData%\Programs (and to the 32-bit folder). ProgramW6432 is the 64-bit Program Files
+      whatever the scope. Without the dialog the per-user folder is set first.
+    -->
+    <SetProperty Id="WixPerMachineFolder" Value="[%ProgramW6432]\[ApplicationFolderName]\"
+                 After="WixSetDefaultPerMachineFolder" Sequence="both" />
+    <SetProperty Id="WixPerUserFolder" Value="[LocalAppDataFolder]Programs\[ApplicationFolderName]\"
+                 After="WixSetDefaultPerUserFolder" Sequence="both" />
+    <SetProperty Id="APPLICATIONFOLDER" Value="[WixPerUserFolder]"
+                 After="SetWixPerMachineFolder" Sequence="both"
+                 Condition="ACTION=&quot;INSTALL&quot; AND APPLICATIONFOLDER=&quot;&quot; AND ALLUSERS=2 AND MSIINSTALLPERUSER=1" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="otfft-bench" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="otfft-bench" Level="1" AllowAbsent="no"
+             Description="The window program and the console program, with the Start menu entry.">
+      <ComponentGroupRef Id="Program" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="Program" Directory="APPLICATIONFOLDER">
+      <Component>
+        <File Source="$(SourceDir)\otfft-bench.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="otfft-bench"
+                    Description="Benchmark otfft-rs on this machine and make a profile file"
+                    WorkingDirectory="APPLICATIONFOLDER" Icon="OtfftBench.ico" Advertise="yes" />
+        </File>
+      </Component>
+      <!-- the same command line as a console program, for scripts (D78) -->
+      <Component>
+        <File Source="$(SourceDir)\otfft-bench-cli.exe" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Source="$(SourceDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Source="$(SourceDir)\THIRD-PARTY-LICENSES.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
