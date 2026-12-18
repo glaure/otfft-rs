@@ -142,7 +142,7 @@ impl Pool {
             return;
         }
         // one core per thread, from the CPUs the caller may use, the caller's own core last
-        let cores = affinity::cores().filter(|c| !c.is_empty());
+        let cores = affinity::cores(self.threads).filter(|c| !c.is_empty());
         for i in 1..=self.threads {
             let inner = Arc::clone(&self.inner);
             let core = cores.as_ref().map(|c| c[(i - 1) % c.len()].clone());
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn the_threads_are_spread_over_the_cores_the_caller_may_use() {
         use crate::affinity::{CpuSet, allowed, cores};
-        let (Some(mine), Some(cores)) = (allowed(), cores()) else { return };
+        let (Some(mine), Some(cores)) = (allowed(), cores(usize::MAX)) else { return };
         let k = (cores.len() - 1).max(1);
         let pool = Pool::new(k);
         let seen: Vec<std::sync::Mutex<Option<CpuSet>>> = (0..=k).map(|_| std::sync::Mutex::new(None)).collect();
