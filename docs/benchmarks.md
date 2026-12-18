@@ -1993,3 +1993,24 @@ B66: phase 2's twiddle factors with AVX2 (D113)
     Ratios within 0.95 to 1.05 are noise (B65).
 *   **Also seen** (the same example, the scalar changes only, without AVX2; three runs): one thread 0.94x to 0.99x, 4 threads 0.92x to 1.01x.
 *   **Not claimed:** other machines; 12 and 24 threads; the inverse transform.
+
+B67: phase 1's gather with software prefetch or an AVX2 copy (D114, rejected)
+-----------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** the scratch example of B66 (not kept) on 1 and 4 threads: `ComplexFft::new(n).with_threads_from(t, 0)` `process` forward with `Scale::Length`, both buffers 16 bytes past a 64-byte line (`@16`) and on a line (`@64`); from 2^21 also `RealFft::new(n).with_threads(t)` `process_fwd`; median of 21 calls; `main` at 566d1ab and each variant built and run alternately, three runs each. Neither variant is kept.
+*   **Result** (ratio variant / `main`, mean of the three runs; complex @16, complex @64, real forward):
+
+    | N | threads | prefetch next strip | AVX2 copy |
+    |--:|--:|--|--|
+    | 2^19 | 1 | 1.06, 1.05 | 1.03, 1.04 |
+    | 2^19 | 4 | 1.05, 0.88 | 1.04, 1.09 |
+    | 2^20 | 1 | 1.09, 1.08 | 1.02, 1.02 |
+    | 2^20 | 4 | 1.12, 1.14 | 1.03, 1.06 |
+    | 2^21 | 1 | 1.01, 1.00, 1.06 | 1.04, 1.00, 1.01 |
+    | 2^21 | 4 | 0.90, 0.89, 1.03 | 1.04, 1.05, 1.02 |
+    | 2^22 | 1 | 1.09, 1.03, 1.01 | 1.01, 1.01, 0.99 |
+    | 2^22 | 4 | 1.01, 1.01, 0.93 | 0.99, 1.02, 1.03 |
+
+    `main` took 11.0 to 11.3 ms at 2^20 on one thread (@16). Ratios within 0.95 to 1.05 are noise (B65).
+*   **Not claimed:** other machines; 12 and 24 threads.
