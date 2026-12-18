@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- otfft-rs: the FFT butterfly, the step every FFT is made of -->
+  <g stroke="#338ced" stroke-width="16" stroke-linecap="round">
+    <line x1="56" y1="56" x2="200" y2="56"/>
+    <line x1="56" y1="200" x2="200" y2="200"/>
+    <line x1="56" y1="56" x2="200" y2="200"/>
+    <line x1="56" y1="200" x2="200" y2="56"/>
+  </g>
+  <g fill="#338ced">
+    <circle cx="56" cy="56" r="26"/>
+    <circle cx="56" cy="200" r="26"/>
+    <circle cx="200" cy="56" r="26"/>
+    <circle cx="200" cy="200" r="26"/>
+  </g>
+</svg>

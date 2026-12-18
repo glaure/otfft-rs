@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="96" alt="">
+
 # otfft-rs
 
 A Rust port of [OTFFT](http://wwwa.pikara.ne.jp/okojisan/otfft-en/download.html) by OK Ojisan

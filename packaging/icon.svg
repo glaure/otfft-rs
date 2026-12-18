@@ -1,4 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="48" fill="#1f2937"/>
-  <path d="M24 176 L64 176 L84 80 L108 200 L136 56 L164 176 L184 176 L204 120 L232 120" fill="none" stroke="#60a5fa" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- otfft-bench: the FFT butterfly on a tile; the edge keeps the tile visible on dark backgrounds -->
+  <rect x="3" y="3" width="250" height="250" rx="54" fill="#16202e" stroke="#3a4d68" stroke-width="6"/>
+  <g stroke="#338ced" stroke-width="16" stroke-linecap="round">
+    <line x1="72" y1="72" x2="184" y2="72"/>
+    <line x1="72" y1="184" x2="184" y2="184"/>
+    <line x1="72" y1="72" x2="184" y2="184"/>
+    <line x1="72" y1="184" x2="184" y2="72"/>
+  </g>
+  <g fill="#7cc4ff">
+    <circle cx="72" cy="72" r="22"/>
+    <circle cx="72" cy="184" r="22"/>
+    <circle cx="184" cy="72" r="22"/>
+    <circle cx="184" cy="184" r="22"/>
+  </g>
 </svg>

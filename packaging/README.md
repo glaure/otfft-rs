@@ -42,9 +42,16 @@ Starting an unsigned build (D69)
 
 Check a download against `SHA256SUMS` first (`sha256sum -c --ignore-missing SHA256SUMS`, or `Get-FileHash` on Windows).
 
+Icon
+----
+
+`icon.svg` is the app icon (the FFT butterfly on a tile; the bare mark is the library's logo, `docs/logo.svg`).
+`icons/make-icons.py` renders it with Inkscape into the PNGs, `otfft-bench.ico` (Windows: built into the
+executables by `bench-app/build.rs`, and the installer's icon) and `otfft-bench.icns` (the macOS bundle). The
+outputs are committed; run the script again after a change to `icon.svg`. The window loads the 256-pixel PNG.
+
 Not done
 --------
 
-*   An icon for Windows and macOS (the Linux AppImage uses `icon.svg`).
 *   Signing and notarisation (D69); a `.deb`.
 *   The profile address: set the repository variable `PROFILE_ADDRESS` (Settings, Secrets and variables, Variables) before a release.
