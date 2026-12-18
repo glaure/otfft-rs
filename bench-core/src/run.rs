@@ -53,6 +53,11 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind of a name of [`Kind::name`].
+    pub fn from_name(s: &str) -> Option<Kind> {
+        [Kind::Complex, Kind::Real].into_iter().find(|k| k.name() == s)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Complex => "complex",
@@ -543,6 +548,36 @@ impl Default for Options {
     fn default() -> Self {
         Options { sample_seconds: measure::SAMPLE_SECONDS, pin_and_raise: true, cpp: None, fftw: None }
     }
+}
+
+/// The jobs that have a noisy row in `p`: the kinds and lengths to measure again (UI-5).
+pub fn noisy_jobs(p: &Profile) -> Vec<Job> {
+    let mut jobs: Vec<Job> = Vec::new();
+    for m in p.measurements.iter().filter(|m| m.noisy) {
+        if let Some(kind) = Kind::from_name(&m.kind)
+            && !jobs.iter().any(|j| j.kind == kind && j.length == m.length)
+        {
+            jobs.push(Job { kind, length: m.length });
+        }
+    }
+    jobs
+}
+
+/// Puts each row of `rows` in place of the noisy row of `p` with the same kind, length, library,
+/// instruction set, class and threads, and returns how many it replaced (UI-5). Rows that were not
+/// noisy stay as they were, and a row of `rows` without a noisy match is not used.
+pub fn replace_noisy(p: &mut Profile, rows: &[Measurement]) -> usize {
+    let same = |a: &Measurement, b: &Measurement| {
+        a.kind == b.kind && a.length == b.length && a.library == b.library && a.isa == b.isa && a.class == b.class && a.threads == b.threads
+    };
+    let mut replaced = 0;
+    for new in rows {
+        if let Some(old) = p.measurements.iter_mut().find(|m| m.noisy && same(m, new)) {
+            *old = new.clone();
+            replaced += 1;
+        }
+    }
+    replaced
 }
 
 /// [`run`], with the measurements of each job handed out as it ends (UI-1).
