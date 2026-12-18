@@ -115,6 +115,11 @@ fn run_command(args: &[String]) -> i32 {
         (true, Some(cpu)) => eprintln!("pinned to logical CPU {cpu}, priority raised: {}", profile.settings.priority_raised),
         (true, None) => eprintln!("could not pin this thread; priority raised: {}", profile.settings.priority_raised),
     }
+    let logical = profile.machine.logical_cpus;
+    eprintln!("conditions: {}", profile.settings.power.summary(logical));
+    for w in profile.settings.power.warnings(logical) {
+        eprintln!("warning: {w}");
+    }
     if noisy > 0 {
         eprintln!("{noisy} measurement(s) are noisy (samples differ by more than 10%)");
     }
@@ -331,6 +336,7 @@ mod tests {
             pin_and_raise: false,
             pinned_cpu: None,
             priority_raised: false,
+            power: Default::default(),
         };
         let path = dir.join("profile.json");
         std::fs::write(&path, Profile::new(MachineInfo::detect(), settings, vec![], rows).to_json()).unwrap();

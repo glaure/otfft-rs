@@ -1,0 +1,545 @@
+//! The conditions of a run that can spoil a number (UI-5, D91): the power source, the power plan or
+//! governor, the CPUs the process may use, the kind of core the measuring thread is pinned to on a CPU
+//! with two kinds, and thermal throttling during the run. Read from the system without new
+//! dependencies; what a system does not give is `None`.
+
+use serde::{Deserialize, Serialize};
+
+/// Recorded in the profile's settings (`settings.power`); every key may be missing in a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Power {
+    /// `AC`, `battery`, or `AC (no battery)`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The power plan (Windows), the governor and its settings (Linux), Low Power Mode (macOS).
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// The power setting asks the CPU to save energy or not to boost, so it may run below full speed.
+    #[serde(default)]
+    pub saving: bool,
+    /// The logical CPUs this process may run on.
+    #[serde(default)]
+    pub allowed_cpus: Option<usize>,
+    /// `performance` or `efficiency`: the kind of core the thread was pinned to, on a CPU with both.
+    #[serde(default)]
+    pub core_kind: Option<String>,
+    /// Thermal throttling events the system counted during the run (Linux on Intel CPUs).
+    #[serde(default)]
+    pub throttle_events: Option<u64>,
+}
+
+/// The logical CPUs this process may use. Call it before the thread is pinned: on Linux it counts the
+/// CPUs of the calling thread.
+pub fn allowed_cpus() -> Option<usize> {
+    std::thread::available_parallelism().ok().map(|n| n.get())
+}
+
+/// The power source and plan, and the kind of `pinned_cpu`.
+pub fn read(allowed_cpus: Option<usize>, pinned_cpu: Option<usize>) -> Power {
+    let mut p = Power { allowed_cpus, ..Power::default() };
+    os::read(&mut p, pinned_cpu);
+    p
+}
+
+/// A counter of thermal throttling events, where the system has one: read it at the start and the end.
+pub fn throttle_count() -> Option<u64> {
+    os::throttle_count()
+}
+
+impl Power {
+    /// The conditions as one line, for example `AC · governor schedutil · 24 of 24 CPUs · performance core`.
+    pub fn summary(&self, logical_cpus: usize) -> String {
+        let mut parts = Vec::new();
+        parts.extend(self.source.clone());
+        parts.extend(self.plan.clone());
+        if let Some(a) = self.allowed_cpus {
+            parts.push(format!("{a} of {logical_cpus} CPUs allowed"));
+        }
+        if let Some(k) = &self.core_kind {
+            parts.push(format!("{k} core"));
+        }
+        match self.throttle_events {
+            Some(0) => parts.push("not throttled".to_string()),
+            Some(n) => parts.push(format!("throttled {n}×")),
+            None => {}
+        }
+        if parts.is_empty() { "not reported by this system".to_string() } else { parts.join(" · ") }
+    }
+
+    /// The conditions that make numbers lower or less steady than this machine can give, as sentences.
+    pub fn warnings(&self, logical_cpus: usize) -> Vec<String> {
+        let mut w = Vec::new();
+        if self.source.as_deref() == Some("battery") {
+            w.push("On battery power: the CPU may be held below its full speed.".to_string());
+        }
+        if self.saving {
+            w.push(format!(
+                "The power setting ({}) may hold the CPU below its full speed.",
+                self.plan.as_deref().unwrap_or("energy saving")
+            ));
+        }
+        if self.core_kind.as_deref() == Some("efficiency") {
+            w.push("The measuring thread ran on an efficiency core: a performance core is faster.".to_string());
+        }
+        if let Some(n) = self.throttle_events.filter(|&n| n > 0) {
+            w.push(format!("The CPU was throttled {n} time(s) during the run (too hot): later numbers may be lower."));
+        }
+        if let Some(a) = self.allowed_cpus.filter(|&a| a < logical_cpus) {
+            w.push(format!("This process may use only {a} of the {logical_cpus} logical CPUs."));
+        }
+        w
+    }
+}
+
+/// The CPUs of a Linux CPU list such as `0-3,8,10-11`.
+#[cfg(any(target_os = "linux", test))]
+fn cpu_list(s: &str) -> Vec<usize> {
+    let mut v = Vec::new();
+    for part in s.trim().split(',').filter(|p| !p.is_empty()) {
+        match part.split_once('-') {
+            Some((a, b)) => {
+                if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                    v.extend(a..=b);
+                }
+            }
+            None => v.extend(part.parse::<usize>().ok()),
+        }
+    }
+    v
+}
+
+/// The power source from the entries of `/sys/class/power_supply`: (type, online, status).
+#[cfg(any(target_os = "linux", test))]
+fn linux_source(supplies: &[(String, Option<String>, Option<String>)]) -> String {
+    let batteries: Vec<_> = supplies.iter().filter(|s| s.0 == "Battery").collect();
+    if batteries.is_empty() {
+        return "AC (no battery)".to_string();
+    }
+    let mains_online = supplies.iter().any(|s| s.0 != "Battery" && s.1.as_deref() == Some("1"));
+    let discharging = batteries.iter().any(|s| s.2.as_deref() == Some("Discharging"));
+    if !mains_online && discharging { "battery" } else { "AC" }.to_string()
+}
+
+/// The plan from the governor, the energy preference, the platform profile and the boost switch, and
+/// whether it saves energy. The governor alone is not counted: `powersave` is the normal default of the
+/// Intel and AMD drivers.
+#[cfg(any(target_os = "linux", test))]
+fn linux_plan(governor: Option<&str>, epp: Option<&str>, profile: Option<&str>, boost: Option<&str>) -> Option<(String, bool)> {
+    let mut parts = Vec::new();
+    let mut saving = false;
+    if let Some(g) = governor {
+        parts.push(format!("governor {g}"));
+    }
+    if let Some(e) = epp {
+        parts.push(format!("energy preference {e}"));
+        saving |= e == "power";
+    }
+    if let Some(p) = profile {
+        parts.push(format!("platform profile {p}"));
+        saving |= matches!(p, "low-power" | "quiet" | "cool");
+    }
+    if boost == Some("0") {
+        parts.push("boost off".to_string());
+        saving = true;
+    }
+    (!parts.is_empty()).then(|| (parts.join(", "), saving))
+}
+
+/// The kind of `cpu` from the CPU lists of the two kinds (Intel: `/sys/devices/cpu_atom/cpus` and
+/// `/sys/devices/cpu_core/cpus`), else from the capacity of every CPU (`cpu_capacity`, on Arm): the CPUs
+/// with the largest capacity are the performance cores. `None` when the CPU has one kind.
+#[cfg(any(target_os = "linux", test))]
+fn linux_core_kind(atom: Option<&str>, core: Option<&str>, capacities: &[(usize, u64)], cpu: usize) -> Option<String> {
+    if let (Some(atom), Some(core)) = (atom, core) {
+        if cpu_list(atom).contains(&cpu) {
+            return Some("efficiency".to_string());
+        }
+        if cpu_list(core).contains(&cpu) {
+            return Some("performance".to_string());
+        }
+    }
+    let max = capacities.iter().map(|c| c.1).max()?;
+    let min = capacities.iter().map(|c| c.1).min()?;
+    if max == min {
+        return None;
+    }
+    let mine = capacities.iter().find(|c| c.0 == cpu)?.1;
+    Some(if mine == max { "performance" } else { "efficiency" }.to_string())
+}
+
+/// The kind of `cpu` (in processor group 0) from the records of `GetSystemCpuSetInformation`: the
+/// highest efficiency class is the performance cores. `None` when every CPU has the same class.
+#[cfg(any(windows, test))]
+fn windows_core_kind(buf: &[u8], cpu: usize) -> Option<String> {
+    let mut classes = Vec::new();
+    let mut at = 0;
+    while at + 19 <= buf.len() {
+        let size = u32::from_le_bytes(buf[at..at + 4].try_into().ok()?) as usize;
+        let kind = u32::from_le_bytes(buf[at + 4..at + 8].try_into().ok()?);
+        if size == 0 {
+            break;
+        }
+        if kind == 0 {
+            let group = u16::from_le_bytes([buf[at + 12], buf[at + 13]]);
+            classes.push((group, buf[at + 14] as usize, buf[at + 18]));
+        }
+        at += size;
+    }
+    let max = classes.iter().map(|c| c.2).max()?;
+    let min = classes.iter().map(|c| c.2).min()?;
+    if max == min {
+        return None;
+    }
+    let mine = classes.iter().find(|c| c.0 == 0 && c.1 == cpu)?.2;
+    Some(if mine == max { "performance" } else { "efficiency" }.to_string())
+}
+
+/// The power source from `pmset -g ps`.
+#[cfg(any(target_os = "macos", test))]
+fn macos_source(text: &str) -> Option<String> {
+    let has_battery = text.contains("InternalBattery");
+    if text.contains("'Battery Power'") {
+        Some("battery".to_string())
+    } else if text.contains("'AC Power'") {
+        Some(if has_battery { "AC" } else { "AC (no battery)" }.to_string())
+    } else {
+        None
+    }
+}
+
+/// Low Power Mode from `pmset -g`: the plan and whether it saves energy.
+#[cfg(any(target_os = "macos", test))]
+fn macos_plan(text: &str) -> Option<(String, bool)> {
+    let line = text.lines().find(|l| l.split_whitespace().next() == Some("lowpowermode"))?;
+    let on = line.split_whitespace().nth(1) == Some("1");
+    Some((format!("Low Power Mode {}", if on { "on" } else { "off" }), on))
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    use super::{Power, linux_core_kind, linux_plan, linux_source};
+    use std::fs;
+    use std::path::Path;
+
+    pub fn read(p: &mut Power, pinned_cpu: Option<usize>) {
+        read_from(Path::new("/"), p, pinned_cpu);
+    }
+
+    pub fn throttle_count() -> Option<u64> {
+        throttle_from(Path::new("/"))
+    }
+
+    fn text(path: &Path) -> Option<String> {
+        fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    pub fn read_from(root: &Path, p: &mut Power, pinned_cpu: Option<usize>) {
+        let supplies: Vec<_> = fs::read_dir(root.join("sys/class/power_supply"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let d = e.path();
+                Some((text(&d.join("type"))?, text(&d.join("online")), text(&d.join("status"))))
+            })
+            .collect();
+        p.source = Some(linux_source(&supplies));
+
+        let cpus = root.join("sys/devices/system/cpu");
+        let freq = cpus.join(format!("cpu{}/cpufreq", pinned_cpu.unwrap_or(0)));
+        let boost = text(&cpus.join("cpufreq/boost")).or_else(|| text(&freq.join("boost")));
+        if let Some((plan, saving)) = linux_plan(
+            text(&freq.join("scaling_governor")).as_deref(),
+            text(&freq.join("energy_performance_preference")).as_deref(),
+            text(&root.join("sys/firmware/acpi/platform_profile")).as_deref(),
+            boost.as_deref(),
+        ) {
+            p.plan = Some(plan);
+            p.saving = saving;
+        }
+
+        if let Some(cpu) = pinned_cpu {
+            let capacities: Vec<(usize, u64)> = fs::read_dir(&cpus)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_str()?.strip_prefix("cpu")?.parse().ok()?;
+                    Some((n, text(&e.path().join("cpu_capacity"))?.parse().ok()?))
+                })
+                .collect();
+            p.core_kind = linux_core_kind(
+                text(&root.join("sys/devices/cpu_atom/cpus")).as_deref(),
+                text(&root.join("sys/devices/cpu_core/cpus")).as_deref(),
+                &capacities,
+                cpu,
+            );
+        }
+    }
+
+    /// The sum of `core_throttle_count` over the CPUs; `None` where the kernel has no such counter.
+    pub fn throttle_from(root: &Path) -> Option<u64> {
+        let counts: Vec<u64> = fs::read_dir(root.join("sys/devices/system/cpu"))
+            .ok()?
+            .flatten()
+            .filter_map(|e| text(&e.path().join("thermal_throttle/core_throttle_count"))?.parse().ok())
+            .collect();
+        (!counts.is_empty()).then(|| counts.iter().sum())
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use super::{Power, windows_core_kind};
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+
+    #[repr(C)]
+    #[derive(PartialEq, Eq)]
+    struct Guid {
+        d1: u32,
+        d2: u16,
+        d3: u16,
+        d4: [u8; 8],
+    }
+
+    /// The fixed identifier of the *Power saver* plan (its name is translated, its identifier is not).
+    const POWER_SAVER: Guid =
+        Guid { d1: 0xa184_1308, d2: 0x3541, d3: 0x4fab, d4: [0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a] };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
+        fn GetSystemCpuSetInformation(info: *mut u8, length: u32, returned: *mut u32, process: *mut c_void, flags: u32) -> i32;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "powrprof")]
+    unsafe extern "system" {
+        fn PowerGetActiveScheme(user_root: *mut c_void, scheme: *mut *mut Guid) -> u32;
+        fn PowerReadFriendlyName(
+            root: *mut c_void,
+            scheme: *const Guid,
+            subgroup: *const Guid,
+            setting: *const Guid,
+            buffer: *mut u8,
+            size: *mut u32,
+        ) -> u32;
+    }
+
+    pub fn read(p: &mut Power, pinned_cpu: Option<usize>) {
+        let mut s = SystemPowerStatus::default();
+        // SAFETY: `s` is a `repr(C)` SYSTEM_POWER_STATUS that the call fills; it keeps no pointer to it.
+        let battery_saver = if unsafe { GetSystemPowerStatus(&mut s) } != 0 {
+            p.source = match s.ac_line_status {
+                0 => Some("battery".to_string()),
+                1 if s.battery_flag & 128 != 0 => Some("AC (no battery)".to_string()),
+                1 => Some("AC".to_string()),
+                _ => None,
+            };
+            s.system_status_flag & 1 != 0
+        } else {
+            false
+        };
+
+        let mut scheme: *mut Guid = null_mut();
+        // SAFETY: on success the call stores a GUID it allocated in `scheme`, which is read here and then
+        // freed with `LocalFree`, as its documentation says. The name is read in two calls: the first
+        // with no buffer gives the size in bytes, the second fills a buffer of that size.
+        unsafe {
+            if PowerGetActiveScheme(null_mut(), &mut scheme) == 0 && !scheme.is_null() {
+                let mut size = 0u32;
+                let mut name = None;
+                if PowerReadFriendlyName(null_mut(), scheme, null(), null(), null_mut(), &mut size) == 0 && size > 0 {
+                    let mut buf = vec![0u8; size as usize];
+                    if PowerReadFriendlyName(null_mut(), scheme, null(), null(), buf.as_mut_ptr(), &mut size) == 0 {
+                        let units: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|&u| u != 0).collect();
+                        name = Some(String::from_utf16_lossy(&units));
+                    }
+                }
+                let saver = *scheme == POWER_SAVER;
+                LocalFree(scheme.cast());
+                let mut plan = format!("power plan {}", name.unwrap_or_else(|| "(no name)".to_string()));
+                if battery_saver {
+                    plan.push_str(", battery saver on");
+                }
+                p.plan = Some(plan);
+                p.saving = saver || battery_saver;
+            } else if battery_saver {
+                p.plan = Some("battery saver on".to_string());
+                p.saving = true;
+            }
+        }
+
+        if let Some(cpu) = pinned_cpu {
+            let mut length = 0u32;
+            // SAFETY: the first call has no buffer and only stores the length needed. The second gets a
+            // buffer of `u64` (aligned for the records) of at least that many bytes and its true length.
+            unsafe {
+                GetSystemCpuSetInformation(null_mut(), 0, &mut length, null_mut(), 0);
+                if length > 0 {
+                    let mut buf = vec![0u64; (length as usize).div_ceil(8)];
+                    if GetSystemCpuSetInformation(buf.as_mut_ptr().cast(), length, &mut length, null_mut(), 0) != 0 {
+                        let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_le_bytes()).take(length as usize).collect();
+                        p.core_kind = windows_core_kind(&bytes, cpu);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn throttle_count() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::{Power, macos_plan, macos_source};
+
+    fn pmset(args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("pmset").args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    pub fn read(p: &mut Power, _pinned_cpu: Option<usize>) {
+        p.source = pmset(&["-g", "ps"]).and_then(|t| macos_source(&t));
+        if let Some((plan, saving)) = pmset(&["-g"]).and_then(|t| macos_plan(&t)) {
+            p.plan = Some(plan);
+            p.saving = saving;
+        }
+    }
+
+    pub fn throttle_count() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+mod os {
+    pub fn read(_: &mut super::Power, _: Option<usize>) {}
+    pub fn throttle_count() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_lists_are_read() {
+        assert_eq!(cpu_list("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11]);
+        assert_eq!(cpu_list(""), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_linux_power_source_is_ac_unless_a_battery_discharges_without_mains() {
+        let s = |t: &str, online: Option<&str>, status: Option<&str>| (t.to_string(), online.map(Into::into), status.map(Into::into));
+        assert_eq!(linux_source(&[]), "AC (no battery)");
+        assert_eq!(linux_source(&[s("Mains", Some("1"), None), s("Battery", None, Some("Charging"))]), "AC");
+        assert_eq!(linux_source(&[s("Mains", Some("0"), None), s("Battery", None, Some("Discharging"))]), "battery");
+        assert_eq!(linux_source(&[s("Battery", None, Some("Full"))]), "AC");
+    }
+
+    #[test]
+    fn the_linux_plan_saves_energy_only_by_preference_profile_or_boost() {
+        assert_eq!(linux_plan(Some("powersave"), None, None, Some("1")), Some(("governor powersave".into(), false)));
+        assert_eq!(linux_plan(Some("schedutil"), Some("power"), None, None), Some(("governor schedutil, energy preference power".into(), true)));
+        assert_eq!(linux_plan(None, None, Some("low-power"), None), Some(("platform profile low-power".into(), true)));
+        assert_eq!(linux_plan(Some("performance"), None, None, Some("0")), Some(("governor performance, boost off".into(), true)));
+        assert_eq!(linux_plan(None, None, None, None), None);
+    }
+
+    #[test]
+    fn the_core_kind_is_known_only_on_a_cpu_with_two_kinds() {
+        assert_eq!(linux_core_kind(Some("16-23"), Some("0-15"), &[], 3).as_deref(), Some("performance"));
+        assert_eq!(linux_core_kind(Some("16-23"), Some("0-15"), &[], 17).as_deref(), Some("efficiency"));
+        let big_little = [(0, 446), (1, 446), (2, 1024), (3, 1024)];
+        assert_eq!(linux_core_kind(None, None, &big_little, 2).as_deref(), Some("performance"));
+        assert_eq!(linux_core_kind(None, None, &big_little, 0).as_deref(), Some("efficiency"));
+        assert_eq!(linux_core_kind(None, None, &[(0, 1024), (1, 1024)], 0), None);
+
+        // two records of GetSystemCpuSetInformation, 32 bytes each: CPU 0 class 1, CPU 1 class 0
+        let record = |cpu: u8, class: u8| {
+            let mut r = vec![0u8; 32];
+            r[0] = 32;
+            r[14] = cpu;
+            r[18] = class;
+            r
+        };
+        let buf = [record(0, 1), record(1, 0)].concat();
+        assert_eq!(windows_core_kind(&buf, 0).as_deref(), Some("performance"));
+        assert_eq!(windows_core_kind(&buf, 1).as_deref(), Some("efficiency"));
+        assert_eq!(windows_core_kind(&[record(0, 0), record(1, 0)].concat(), 0), None);
+    }
+
+    #[test]
+    fn macos_pmset_texts_are_read() {
+        assert_eq!(macos_source("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged;").as_deref(), Some("AC"));
+        assert_eq!(macos_source("Now drawing from 'Battery Power'\n -InternalBattery-0").as_deref(), Some("battery"));
+        assert_eq!(macos_source("Now drawing from 'AC Power'\n").as_deref(), Some("AC (no battery)"));
+        assert_eq!(macos_plan("System-wide power settings:\n lowpowermode         1\n"), Some(("Low Power Mode on".into(), true)));
+        assert_eq!(macos_plan(" lowpowermode 0\n"), Some(("Low Power Mode off".into(), false)));
+    }
+
+    #[test]
+    fn warnings_name_what_holds_the_cpu_back() {
+        let p = Power {
+            source: Some("battery".into()),
+            plan: Some("power plan Power saver".into()),
+            saving: true,
+            allowed_cpus: Some(4),
+            core_kind: Some("efficiency".into()),
+            throttle_events: Some(3),
+        };
+        let w = p.warnings(8);
+        assert_eq!(w.len(), 5, "{w:?}");
+        assert!(w[1].contains("Power saver"));
+        assert_eq!(p.summary(8), "battery · power plan Power saver · 4 of 8 CPUs allowed · efficiency core · throttled 3×");
+        let fine = Power { source: Some("AC".into()), allowed_cpus: Some(8), throttle_events: Some(0), ..Power::default() };
+        assert!(fine.warnings(8).is_empty());
+        assert_eq!(Power::default().summary(8), "not reported by this system");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_tree_gives_source_plan_kind_and_throttling() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("otfft-power-{}", std::process::id()));
+        let w = |p: &str, t: &str| {
+            let f = root.join(p);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, t).unwrap();
+        };
+        w("sys/class/power_supply/AC/type", "Mains\n");
+        w("sys/class/power_supply/AC/online", "0\n");
+        w("sys/class/power_supply/BAT0/type", "Battery\n");
+        w("sys/class/power_supply/BAT0/status", "Discharging\n");
+        w("sys/devices/system/cpu/cpu1/cpufreq/scaling_governor", "powersave\n");
+        w("sys/devices/system/cpu/cpu1/cpufreq/energy_performance_preference", "power\n");
+        w("sys/devices/system/cpu/cpu0/cpu_capacity", "1024\n");
+        w("sys/devices/system/cpu/cpu1/cpu_capacity", "512\n");
+        w("sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count", "2\n");
+        w("sys/devices/system/cpu/cpu1/thermal_throttle/core_throttle_count", "5\n");
+        let mut p = Power::default();
+        os::read_from(&root, &mut p, Some(1));
+        assert_eq!(p.source.as_deref(), Some("battery"));
+        assert_eq!(p.plan.as_deref(), Some("governor powersave, energy preference power"));
+        assert!(p.saving);
+        assert_eq!(p.core_kind.as_deref(), Some("efficiency"));
+        assert_eq!(os::throttle_from(&root), Some(7));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
