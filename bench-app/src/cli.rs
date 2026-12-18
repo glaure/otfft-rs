@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const USAGE: &str =
-    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--no-pin] [--repeat-noisy] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE]";
+    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--csv FILE] [--no-pin] [--repeat-noisy] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE] | profile-to-csv FILE [--out CSV]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -26,6 +26,7 @@ pub fn main(args: &[String]) -> i32 {
         Some("fetch-cpp") => fetch_command(&args[1..]),
         Some("fetch-fftw") => fetch_fftw_command(&args[1..]),
         Some("profile-to-tuning") => profile_to_tuning_command(&args[1..]),
+        Some("profile-to-csv") => profile_to_csv_command(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -43,6 +44,7 @@ fn describe_machine(m: &MachineInfo) -> String {
 fn run_command(args: &[String]) -> i32 {
     let mut preset = Preset::Quick;
     let mut out: Option<String> = None;
+    let mut csv: Option<String> = None;
     let mut options = Options::default();
     let mut repeat_noisy = false;
     let mut it = args.iter();
@@ -74,6 +76,7 @@ fn run_command(args: &[String]) -> i32 {
                 }
             },
             ("--out", Some(v)) => out = Some(v.clone()),
+            ("--csv", Some(v)) => csv = Some(v.clone()),
             ("--fftw-lib", Some(v)) => match Fftw::load(std::path::Path::new(v)) {
                 Ok(f) => {
                     eprintln!("FFTW {} loaded from {v}", f.version());
@@ -123,6 +126,13 @@ fn run_command(args: &[String]) -> i32 {
         eprintln!("profile written to {path}");
     } else {
         print!("{}", profile.to_json());
+    }
+    if let Some(path) = &csv {
+        if let Err(e) = std::fs::write(path, otfft_bench_core::csv::to_csv(&profile)) {
+            eprintln!("cannot write {path}: {e}");
+            return 1;
+        }
+        eprintln!("results written as CSV to {path}");
     }
     match (profile.settings.pin_and_raise, profile.settings.pinned_cpu) {
         (false, _) => eprintln!("not pinned, normal priority (--no-pin)"),
@@ -317,6 +327,39 @@ fn profile_to_tuning_command(args: &[String]) -> i32 {
                 return 1;
             }
             eprintln!("wrote {} entries to {o}", table.tuning.len());
+        }
+    }
+    0
+}
+
+/// `profile-to-csv FILE [--out CSV]` (UI-6): the measurements of a saved profile as CSV, to CSV or to
+/// standard output.
+fn profile_to_csv_command(args: &[String]) -> i32 {
+    let (file, out) = match args {
+        [f] => (f, None),
+        [f, o, c] if o == "--out" => (f, Some(c)),
+        [o, c, f] if o == "--out" => (f, Some(c)),
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    let profile = match std::fs::read_to_string(file).map_err(|e| e.to_string()).and_then(|t| Profile::from_json(&t).map_err(|e| e.to_string())) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{file}: {e}");
+            return 1;
+        }
+    };
+    let text = otfft_bench_core::csv::to_csv(&profile);
+    match out {
+        None => print!("{text}"),
+        Some(o) => {
+            if let Err(e) = std::fs::write(o, &text) {
+                eprintln!("cannot write {o}: {e}");
+                return 1;
+            }
+            eprintln!("wrote {} rows to {o}", profile.measurements.len());
         }
     }
     0

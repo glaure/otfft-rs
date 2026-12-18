@@ -68,7 +68,8 @@ Rules
     and the ratio to `otfft-rs`, by length, one line per library. A ratio above 1 means the other
     library is slower. The same data is exported as CSV (columns as the stdout of `four_way`).
     The wrong results of UI-3 are shown as such, not as a speed.
-    **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. *Bars* instead of *Lines* shows the same medians as grouped bars per length, each library's time divided by that of otfft-rs (D87; `the_bars_are_times_relative_to_otfft_rs_and_draw`). Missing: the CSV export. (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
+    **Built:** Complex and real as two views: a chart (log10 ns against log2 N; lines for the powers of two, dots for the other lengths; optionally a line per class), a table with the ratio `rustfft / otfft-rs` (`realfft` for real) and the fastest class with its time; wrong and noisy results are marked. *Bars* instead of *Lines* shows the same medians as grouped bars per length, each library's time divided by that of otfft-rs (D87; `the_bars_are_times_relative_to_otfft_rs_and_draw`). (`the_results_draw_for_a_standard_run_with_classes_and_real_kind` draws the frames.)
+    **CSV (D95):** *Export CSV...* in the status bar, `run --csv FILE` and `profile-to-csv FILE [--out CSV]` write every measurement of one run, one line each, with the header `library,kind,category,n,median_ns,isa,class,threads,correct,noisy`: the first five columns are those of `four_way` (the same library names, the categories `pow2`, `smooth` with no prime factor above 7, `prime`, and the median to 0.1 ns), so its tools read the file; lengths of a custom run that are none of these are `other`. A wrong result keeps its line with an empty median and `correct` false. Tests: `categories_are_those_of_four_way` (`bench-core/src/csv.rs`), `the_csv_has_the_columns_of_four_way_and_every_row` (`bench-core/tests/profile.rs`), `the_results_are_exported_as_csv` (`bench-app/src/app.rs`).
 *   **UI-7** `[built]` Comparison libraries are optional, each off until it is found, each marked
     in the window as *found (version)* or *not found (why)*:
     *   **RustFFT** and `realfft`: compiled into the app. Always available.
@@ -80,9 +81,10 @@ Rules
         or uses a copy the user points to; this repository builds no C++.
     A library that is not available costs nothing and does not stop the run.
     **Built (RustFFT, `realfft`, C++ OTFFT, FFTW):** the C++ library is loaded from a path (UI-22) and timed in place, forward, without scale, on one thread (`otfft_c_*_create_threads` with 1 thread, backend `AUTO`, which never picks AVX-512), as `fwd0` of otfft-rs; its result is checked against RustFFT or `realfft` like ours and its rows have `library: "otfft-cpp"`, the backend it used as `isa`, and its version in `libraries`. A length the library has no plan for gives no row. The window has a *C++ OTFFT* row under *Compare with* (UI-24: *Use*, *Get...*, *Choose file...*, the message) and the results get a line, a column and a ratio for it; the command line has `--cpp-lib FILE`. FFTW (UI-23) is loaded from its own `fftw_*` functions, planned with `FFTW_MEASURE` without a time limit, out of place (it keeps its input), one thread, no scale; complex gives `n` bins, real `n / 2 + 1` (r2c), both compared with RustFFT or `realfft` first; its rows have `library: "fftw"`, no `isa` (FFTW does not say), and its version text (for example `fftw-3.3.5-sse2-avx`, which names the SIMD code it has) in `libraries`. The window has an *FFTW* row of the same form and a line, a column and a ratio for it; the command line has `--fftw` (look for one) and `--fftw-lib FILE`. Thread counts are in UI-4 (D86). FFTW's planning with `FFTW_MEASURE` can take a long time for the longest lengths and cannot be cancelled while it runs.
-*   **UI-8** `[planned]` A comparison is only between numbers from one run on one machine, as in
+*   **UI-8** `[built]` A comparison is only between numbers from one run on one machine, as in
     AGENTS.md rule 9. The window and the exports never put in numbers from another machine, and the
     profile (UI-10) has every library's version next to its numbers.
+    **Built:** the window holds one run at a time and cannot open a profile, so its table, chart and ratios are always of one run on this machine; a repeat of noisy rows (D92) is the same machine and run settings. The CSV and the tuning table are made from one profile each. The profile lists every library with its version (`libraries`). Tests: `the_csv_has_the_columns_of_four_way_and_every_row`, `a_profile_round_trips_through_json`. Nothing enforces it for someone who joins exports by hand.
 
 ### Profile file
 
@@ -297,6 +299,7 @@ Decided
 *   D92: noisy rows are repeated by measuring their lengths again and replacing only them (UI-5).
 *   D93: one icon, the FFT butterfly, rendered into each system's format and committed (UI-14).
 *   D94: a `.deb` built with `dpkg-deb` alone, with the window's run-time libraries named by hand (UI-14).
+*   D95: the CSV export starts with the columns of `four_way` and adds the app's after them (UI-6).
 *   D96: the Windows installer is an MSI built with WiX 5.0.2, for the current user or all users (UI-14).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 

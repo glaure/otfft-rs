@@ -293,3 +293,28 @@ fn noisy_rows_are_measured_again_and_only_they_are_replaced() {
         }
     }
 }
+
+/// UI-6: the CSV has the columns of `four_way` first and one line per measurement; a wrong result has no median.
+#[test]
+fn the_csv_has_the_columns_of_four_way_and_every_row() {
+    use otfft_bench_core::csv::{HEADER, to_csv};
+    let mut p = small_profile();
+    p.measurements[1].correct = false;
+    p.measurements[1].median_ns = None;
+    let text = to_csv(&p);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], HEADER);
+    assert!(HEADER.starts_with("library,kind,category,n,median_ns,"), "the columns of four_way come first");
+    assert_eq!(lines.len(), 1 + p.measurements.len());
+    for (line, m) in lines[1..].iter().zip(&p.measurements) {
+        let f: Vec<&str> = line.split(',').collect();
+        assert_eq!(f.len(), 10, "{line}");
+        assert_eq!((f[0], f[1], f[3]), (m.library.as_str(), m.kind.as_str(), m.length.to_string().as_str()));
+        assert_eq!(f[2], if m.length == 1000 { "smooth" } else { "pow2" });
+        match m.median_ns.filter(|_| m.correct) {
+            Some(t) => assert!((f[4].parse::<f64>().unwrap() - t).abs() <= 0.05 + 1e-9, "{} against {t}", f[4]),
+            None => assert_eq!(f[4], "", "a wrong result has no time"),
+        }
+        assert_eq!(f[8], m.correct.to_string());
+    }
+}

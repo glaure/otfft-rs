@@ -2,6 +2,7 @@
 //! (`docs/spec/benchui.md`). No window here: the app and its command line use this crate.
 
 pub mod cpp;
+pub mod csv;
 pub mod custom;
 pub mod fetch;
 pub mod fftw;
