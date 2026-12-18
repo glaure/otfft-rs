@@ -126,6 +126,8 @@ pub struct App {
     /// The file the results on screen were opened from, not measured in this window (UI-25).
     opened: Option<PathBuf>,
     message: Note,
+    /// A picture of the window to write and then close, for the documentation (UI-26).
+    pub(crate) screenshot: Option<crate::shot::Screenshot>,
 }
 
 impl App {
@@ -147,6 +149,7 @@ impl App {
             fftw_get: GetFftw::default(),
             running: None,
             opened: None,
+            screenshot: None,
             last_run: None,
             profile: None,
             view: View::default(),
@@ -313,14 +316,15 @@ impl App {
 
     /// Shows a saved profile in place of the results (UI-25): its rows, charts and conditions, as they were
     /// measured. A repeat of its noisy rows is not offered, as they were measured elsewhere or earlier.
-    fn open_profile(&mut self, path: &std::path::Path) {
+    pub(crate) fn open_profile(&mut self, path: &std::path::Path) {
         if self.is_running() {
             return;
         }
         let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
         match read.and_then(|t| Profile::from_json(&t).map_err(|e| e.to_string())) {
             Ok(p) => {
-                self.message = Note::new(Tone::Ok, format!("Opened {}: {} measurements", path.display(), p.measurements.len()));
+                let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                self.message = Note::new(Tone::Ok, format!("Opened {name}: {} measurements", p.measurements.len()));
                 self.profile = Some(p);
                 self.saved = Some(path.to_path_buf());
                 self.opened = Some(path.to_path_buf());
@@ -393,6 +397,9 @@ impl App {
         });
         self.review_window(ui.ctx());
         self.csv_window(ui.ctx());
+        if let Some(shot) = &mut self.screenshot {
+            shot.frame(ui.ctx());
+        }
         self.get_window(ui.ctx());
         self.fftw_window(ui.ctx());
     }

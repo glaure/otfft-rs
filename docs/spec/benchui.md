@@ -281,6 +281,13 @@ Rules
     libraries'.
     **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`, `ctrl_s_saves_and_ctrl_o_waits_for_the_run`, and in `bench-app/src/settings.rs` `the_theme_is_read_from_its_line_and_anything_else_is_ignored`, `setting_the_theme_keeps_the_other_lines_and_has_one_theme_line`, `a_theme_saved_to_a_file_is_loaded_again`. Not tested: clicking the menus and the file dialog (the window was opened on Linux, GNOME on Wayland; the clicks were not reported).
 
+*   **UI-26** `[built]` The window can draw its own picture for the documentation (D105). With
+    `OTFFT_BENCH_SCREENSHOT=<file.png>` it opens the profile named by `OTFFT_BENCH_OPEN` (UI-25), draws ten
+    frames, writes what it shows as a PNG through eframe's screenshot command (`ViewportCommand::Screenshot`)
+    and closes; in the theme it would use. Nothing is uploaded. `docs/bench-app.png` in the README is made so.
+    The status bar and the note name the profile by its file name only, not its folder.
+    **Built:** `bench-app/src/shot.rs`. Test: `an_image_is_written_as_a_png_of_its_size_and_pixels`. The whole path (window, screenshot, PNG) was run on Linux (GNOME, Wayland) for the README picture; not on Windows or macOS.
+
 Decided
 -------
 
@@ -323,6 +330,7 @@ Decided
 *   D102: the C++ OTFFT's real transform is timed on threads like its complex one (UI-4).
 *   D103: a minimal menu bar for files and settings; a saved profile can be opened again (UI-25).
 *   D104: the theme is kept in a settings file of the app's own, not with eframe's persistence (UI-25).
+*   D105: the README picture is drawn by the app itself, from a saved profile (UI-26).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

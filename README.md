@@ -28,6 +28,23 @@ fft.process(&mut x, &mut scratch, otfft_rs::Direction::Forward, otfft_rs::Scale:
 `cargo test` runs the checks against the direct DFT sum, round trips, all scales and the refused
 inputs.
 
+## Benchmark app
+
+`otfft-bench` times otfft-rs against RustFFT, `realfft`, the C++ OTFFT and FFTW on your machine, checks
+every result, and saves a profile that can be sent as a GitHub issue (`docs/spec/benchui.md`).
+
+![otfft-bench showing a Standard run on a Ryzen 9 3900X: a chart of time per transform against N for
+otfft-rs, RustFFT, the C++ OTFFT and FFTW, and the table of times and ratios](docs/bench-app.png)
+
+```bash
+cargo run --release -p otfft-bench-app --bin otfft-bench          # the window
+cargo run --release -p otfft-bench-app --bin otfft-bench -- help  # the command line
+```
+
+The picture is a Standard profile of a Ryzen 9 3900X (Ubuntu 26.04.1, C++ OTFFT v11.6.0-rc3, FFTW 3.3.10),
+drawn by the app itself: `OTFFT_BENCH_OPEN=<profile.json> OTFFT_BENCH_SCREENSHOT=docs/bench-app.png otfft-bench`
+(UI-26).
+
 ## Documentation
 
 - [docs/spec/](docs/spec/README.md): what the crate does, rule by rule, with status tags and the tests

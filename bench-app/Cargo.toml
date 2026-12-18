@@ -16,6 +16,8 @@ egui = "0.38.1"
 egui_plot = "0.39.0"
 otfft-bench-core = { path = "../bench-core" }
 rfd = "0.18.0"
+# writes the window's picture for the README (UI-26, D105); the same crate and features eframe builds
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 # puts the icon into the Windows executables (build.rs, D93)
 [target.'cfg(windows)'.build-dependencies]

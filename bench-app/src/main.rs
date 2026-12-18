@@ -17,6 +17,7 @@ mod app;
 mod cli;
 mod clock;
 mod settings;
+mod shot;
 mod style;
 #[cfg(windows)]
 mod console;
@@ -46,6 +47,13 @@ fn main() {
         }
         let mut app = app::App::new();
         app.find_fftw();
+        // a picture for the documentation (UI-26): show a saved profile, write the window as a PNG, close
+        if let Some(shot) = shot::Screenshot::from_env() {
+            if let Some(profile) = shot::Screenshot::profile_to_open() {
+                app.open_profile(&profile);
+            }
+            app.screenshot = Some(shot);
+        }
         Ok(Box::new(app))
     })) {
         eprintln!("cannot open the window: {e}");
