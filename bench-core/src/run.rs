@@ -655,6 +655,7 @@ fn run_events(
         (None, sched::Conditions::default())
     };
     let mut power = power::read(allowed_cpus, conditions.pinned_cpu);
+    let mut clock = power::ClockWatch::default();
     let libs = Libs { cpp: options.cpp.as_deref(), fftw: options.fftw.as_deref() };
     let mut measurements = Vec::new();
     for (i, &job) in jobs.iter().enumerate() {
@@ -665,6 +666,10 @@ fn run_events(
         events(Event::Started(Progress { done: i, total: jobs.len(), kind: job.kind.name(), length: job.length, fraction }));
         let first = measurements.len();
         timed_job(job, scope, meter, &libs, &mut measurements);
+        // the clock of the pinned CPU right after it worked (UI-5, D97); not while the pin is let go
+        if let (Some(_), Some(cpu)) = (&guard, conditions.pinned_cpu) {
+            clock.sample(cpu);
+        }
         if job.kind == Kind::Complex && !scope.threads.is_empty() && job.length >= ComplexFft::THREADS_MIN_LEN {
             // the threads of a plan must be free to use other CPUs: let go of the pin for these rows (D82)
             if guard.take().is_some() {
@@ -677,6 +682,7 @@ fn run_events(
         events(Event::Measured(&measurements[first..]));
     }
     drop(guard);
+    clock.finish(&mut power);
     if let (Some(a), Some(b)) = (throttle_start, power::throttle_count()) {
         power.throttle_events = Some(b.saturating_sub(a));
     }
