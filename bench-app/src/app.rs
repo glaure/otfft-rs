@@ -133,6 +133,8 @@ pub struct App {
     /// The text of the profile shown for review before it is written (UI-11).
     review: Option<String>,
     save_path: String,
+    /// The file the results go to as CSV, while the export dialog is open (UI-6).
+    csv_path: Option<String>,
     saved: Option<PathBuf>,
     message: Note,
 }
@@ -161,6 +163,7 @@ impl App {
             cancelled: false,
             review: None,
             save_path: String::new(),
+            csv_path: None,
             saved: None,
             message: Note::default(),
         }
@@ -354,6 +357,7 @@ impl App {
             }
         });
         self.review_window(ui.ctx());
+        self.csv_window(ui.ctx());
         self.get_window(ui.ctx());
         self.fftw_window(ui.ctx());
     }
@@ -767,6 +771,13 @@ impl App {
                 if style::primary(ui, can_save, "Save profile...") {
                     self.open_review();
                 }
+                if ui.add_enabled(can_save, egui::Button::new("Export CSV...")).clicked()
+                    && let Some(p) = &self.profile
+                {
+                    let dir = std::env::current_dir().unwrap_or_default();
+                    let name = share::file_name(p, &share::today()).replacen("otfft-profile-", "otfft-results-", 1).replace(".json", ".csv");
+                    self.csv_path = Some(dir.join(name).to_string_lossy().into_owned());
+                }
                 let Some(p) = &self.profile else { return };
                 let subject = share::mail_subject(p);
                 let saved = self.saved.clone();
@@ -797,6 +808,39 @@ impl App {
             });
         });
         ui.add_space(2.0);
+    }
+
+    /// Writes the results as CSV (UI-6) to `csv_path`.
+    fn export_csv(&mut self) {
+        let (Some(p), Some(path)) = (&self.profile, self.csv_path.take()) else { return };
+        self.message = match std::fs::write(&path, otfft_bench_core::csv::to_csv(p)) {
+            Ok(()) => Note::new(Tone::Ok, format!("Exported {} rows to {path}", p.measurements.len())),
+            Err(e) => Note::new(Tone::Error, format!("Cannot write {path}: {e}")),
+        };
+    }
+
+    /// Where the CSV goes; the columns are said before anything is written (UI-6).
+    fn csv_window(&mut self, ctx: &egui::Context) {
+        let Some(mut path) = self.csv_path.clone() else { return };
+        let (mut export, mut cancel) = (false, false);
+        style::dialog("Export CSV").show(ctx, |ui| {
+            ui.label("Every measurement of this run, one line each. The first five columns are those of the four_way benchmark, so the files can be put side by side.");
+            hint(ui, otfft_bench_core::csv::HEADER);
+            ui.horizontal(|ui| {
+                ui.label("File");
+                ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
+            });
+            style::footer(ui, |ui| {
+                export = style::primary(ui, !path.trim().is_empty(), "Export");
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        self.csv_path = Some(path);
+        if export {
+            self.export_csv();
+        } else if cancel {
+            self.csv_path = None;
+        }
     }
 
     /// What will be written, shown before anything is (UI-11).
@@ -1420,6 +1464,27 @@ mod tests {
         frame(&mut app, &ctx);
         app.view.kind = "real".to_string();
         frame(&mut app, &ctx);
+    }
+
+    /// UI-6: the results are written as CSV from the window.
+    #[test]
+    fn the_results_are_exported_as_csv() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, complex_jobs(&[16, 64]), 0.0005);
+        while app.is_running() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        let path = std::env::temp_dir().join(format!("otfft-bench-test-{}.csv", std::process::id()));
+        app.csv_path = Some(path.to_string_lossy().into_owned());
+        frame(&mut app, &ctx);
+        app.export_csv();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(text, otfft_bench_core::csv::to_csv(app.profile.as_ref().unwrap()));
+        assert_eq!(text.lines().count(), 1 + 4);
+        assert!(app.csv_path.is_none() && app.message.contains("Exported 4 rows"), "{}", &*app.message);
     }
 
     /// UI-5: after a run with noisy rows the window offers to repeat them, and only they are replaced.
