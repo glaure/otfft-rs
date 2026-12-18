@@ -129,6 +129,46 @@ fn a_plan_on_two_threads_gives_the_transform_of_one() {
     std::thread::sleep(std::time::Duration::from_millis(500));
 }
 
+/// D102: the real plan on two threads gives the transform of one, and the direct sum at sampled bins.
+#[test]
+fn a_real_plan_on_two_threads_gives_the_transform_of_one_and_the_direct_sum() {
+    let Some(cpp) = library() else { return };
+    let n = 1usize << 16;
+    let x: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin() + 0.1 * (i % 7) as f64).collect();
+    let run = |threads| {
+        let plan = cpp.real_plan_threads(n, threads).expect("plan");
+        let mut input = cpp.buffer(n).unwrap();
+        input.as_mut_slice().copy_from_slice(&x);
+        let mut out = cpp.buffer(2 * n).unwrap();
+        plan.fwd0(&input, &mut out).unwrap();
+        out.as_slice().to_vec()
+    };
+    let (one, two) = (run(1), run(2));
+    let err: f64 = one.iter().zip(&two).map(|(a, b)| (a - b).powi(2)).sum();
+    let size: f64 = one.iter().map(|a| a * a).sum();
+    assert!(size > 0.0 && (err / size).sqrt() < 1e-12);
+    for k in [0usize, 1, 7, 1000, n / 2 - 1, n / 2, n / 2 + 5, n - 1] {
+        let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (j, &v)| {
+            let t = -2.0 * std::f64::consts::PI * ((j * k) % n) as f64 / n as f64;
+            (re + v * t.cos(), im + v * t.sin())
+        });
+        let scale = n as f64; // fwd0 has no scale
+        assert!((two[2 * k] - re).abs() < 1e-9 * scale && (two[2 * k + 1] - im).abs() < 1e-9 * scale, "bin {k}");
+    }
+    assert!(cpp.real_plan_threads(n, 0).is_err());
+}
+
+/// D102: the real transform from 2^20 gets a row of the C++ library for each thread count.
+#[test]
+fn a_real_run_with_threads_has_a_row_of_the_library_for_the_count() {
+    let Some(cpp) = library() else { return };
+    let libs = otfft_bench_core::run::Libs { cpp: Some(&cpp), ..Default::default() };
+    let scope = otfft_bench_core::run::Scope { threads: vec![2], samples: 3, ..Default::default() };
+    let rows = otfft_bench_core::run::real_thread_rows(1 << 20, &scope, 0.0005, &libs);
+    let row = rows.iter().find(|m| m.library == otfft_bench_core::run::CPP).expect("a row");
+    assert!(row.correct && row.kind == "real" && row.threads == 2 && row.median_ns.is_some());
+}
+
 #[test]
 fn a_run_with_threads_has_a_row_of_the_library_for_the_count() {
     let Some(cpp) = library() else { return };

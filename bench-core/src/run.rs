@@ -299,8 +299,8 @@ pub fn has_thread_rows(job: Job) -> bool {
 /// The rows of the real transform on several threads at the power of two `n` from
 /// `2 * ComplexFft::THREADS_MIN_LEN` (UI-4, D98), for each count in `scope.threads`:
 /// `RealFft::new(n).with_threads(t)`, with `scope.classes` every class on the detected instruction set, and
-/// FFTW of `libs` where it has its threads library (D101); the C++ OTFFT has no real transform on threads
-/// here. The caller must not have pinned itself.
+/// the C++ OTFFT (D102) and FFTW of `libs`, FFTW where it has its threads library (D101). The caller must not
+/// have pinned itself.
 pub fn real_thread_rows(n: usize, scope: &Scope, sample_seconds: f64, libs: &Libs) -> Vec<Measurement> {
     let mut out = Vec::new();
     let meter = Meter { sample_seconds, samples: scope.samples, cancel: &NEVER };
@@ -362,7 +362,7 @@ fn timed_thread_rows(job: Job, scope: &Scope, meter: Meter, libs: &Libs, out: &m
     Some(())
 }
 
-/// The real transform on threads: `new`, with classes each class on the detected instruction set, and FFTW.
+/// The real transform on threads: `new`, with classes each class on the detected instruction set, C++ and FFTW.
 fn real_threads(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
     let x = measure::random(n);
     let rplan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
@@ -382,6 +382,9 @@ fn real_threads(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Ve
             if fft.threads() == t {
                 out.push(Measurement { threads: t, ..time_real(&fft, class, &x, &want, meter)? });
             }
+        }
+        if let Some(cpp) = libs.cpp {
+            out.extend(cpp_real(cpp, n, t, &x, &want, meter));
         }
         if let Some(fftw) = libs.fftw.filter(|f| f.has_threads()) {
             out.extend(fftw_real(fftw, n, t, &x, &want, meter));
@@ -517,9 +520,9 @@ fn cpp_complex(cpp: &Cpp, n: usize, threads: usize, src: &[Complex], want: &[Com
     Some(Measurement { threads, ..measurement(Kind::Complex, CPP, n, Some(plan.isa().to_string()), None, samples) })
 }
 
-/// C++ OTFFT, real: `n` doubles in, all `n` bins out, as `fwd0` of otfft-rs.
-fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
-    let plan = cpp.real_plan(n).ok()?;
+/// C++ OTFFT, real: `n` doubles in, all `n` bins out, as `fwd0` of otfft-rs, on `threads` threads (D102).
+fn cpp_real(cpp: &Cpp, n: usize, threads: usize, x: &[f64], want: &[Complex64], meter: Meter) -> Option<Measurement> {
+    let plan = cpp.real_plan_threads(n, threads).ok()?;
     let mut input = cpp.buffer(n).ok()?;
     let mut out = cpp.buffer(2 * n).ok()?;
     input.as_mut_slice().copy_from_slice(x);
@@ -533,7 +536,7 @@ fn cpp_real(cpp: &Cpp, n: usize, x: &[f64], want: &[Complex64], meter: Meter) ->
     } else {
         None
     };
-    Some(measurement(Kind::Real, CPP, n, Some(plan.isa().to_string()), None, samples))
+    Some(Measurement { threads, ..measurement(Kind::Real, CPP, n, Some(plan.isa().to_string()), None, samples) })
 }
 
 fn real_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Measurement>) -> Option<()> {
@@ -568,7 +571,7 @@ fn real_job(n: usize, scope: &Scope, meter: Meter, libs: &Libs, out: &mut Vec<Me
         out.push(measurement(Kind::Real, "realfft", n, None, None, Some(theirs)));
     }
     if let Some(cpp) = libs.cpp {
-        out.extend(cpp_real(cpp, n, &x, &want, meter));
+        out.extend(cpp_real(cpp, n, 1, &x, &want, meter));
     }
     if let Some(fftw) = libs.fftw {
         out.extend(fftw_real(fftw, n, 1, &x, &want, meter));

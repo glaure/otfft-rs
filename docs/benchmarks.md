@@ -1741,3 +1741,24 @@ B56: the real FFT on threads, otfft-rs and FFTW (D101)
     | 2^22 | 39.8 ms | 24.9 ms | 24.3 ms | 13.5 ms | 17.3 ms | 12.7 ms |
 
 *   **Not claimed:** other machines; the inverse transform; the C++ OTFFT (not timed on threads for the real transform). otfft-rs writes all N bins and FFTW N/2 + 1 (RFFT-1), which is part of the difference.
+
+B57: the real FFT on threads, otfft-rs, the C++ OTFFT and FFTW (D102)
+---------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT `v11.6.0-rc3` (`libotfft_c.so`, the release's Linux build, backend `AUTO`), FFTW `fftw-3.3.10-sse2-avx` with `libfftw3_threads`.
+*   **Command:** a scratch example (not kept) calling `otfft_bench_core::run::measure_scoped` for one thread and `real_thread_rows` with both libraries loaded for 4 and 12 threads, 50 ms samples, 7 samples each; forward (`fwd0`, FFTW r2c), results checked against `realfft`; one run, none flagged noisy.
+*   **Result** (median):
+
+    | N | threads | otfft-rs | C++ OTFFT | FFTW |
+    |--:|--:|--:|--:|--:|
+    | 2^20 | 1 | 7.59 ms | 5.25 ms | 4.88 ms |
+    | 2^20 | 4 | 5.01 ms | 2.20 ms | 2.52 ms |
+    | 2^20 | 12 | 3.95 ms | 1.86 ms | 2.18 ms |
+    | 2^21 | 1 | 18.6 ms | 12.4 ms | 10.3 ms |
+    | 2^21 | 4 | 9.91 ms | 5.60 ms | 7.15 ms |
+    | 2^21 | 12 | 8.22 ms | 4.68 ms | 6.03 ms |
+    | 2^22 | 1 | 42.4 ms | 28.7 ms | 24.7 ms |
+    | 2^22 | 4 | 23.7 ms | 12.6 ms | 12.5 ms |
+    | 2^22 | 12 | 18.8 ms | 10.8 ms | 14.8 ms |
+
+*   **Not claimed:** other machines; the inverse transform; why the C++ library gains more from threads. FFTW writes N/2 + 1 bins, the other two N (RFFT-1).

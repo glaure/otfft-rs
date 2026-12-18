@@ -196,7 +196,19 @@ impl Cpp {
 
     /// A real plan of even length `n` on one thread.
     pub fn real_plan(&self, n: usize) -> Result<RealPlan<'_>, CppError> {
-        let (plan, status) = self.create(self.real_create, n, 1);
+        self.real_plan_threads(n, 1)
+    }
+
+    /// A real plan of even length `n` on at most `threads` threads (CAPI-9, D102); short lengths stay on one.
+    pub fn real_plan_threads(&self, n: usize, threads: usize) -> Result<RealPlan<'_>, CppError> {
+        // 0 would mean "whatever OpenMP is set to"
+        if threads == 0 {
+            return Err(CppError::Status("zero threads".to_string()));
+        }
+        if threads > 1 {
+            self.kept.call_once(|| keep_loaded(&self.path));
+        }
+        let (plan, status) = self.create(self.real_create, n, threads);
         if plan.is_null() {
             return Err(self.status(status));
         }
