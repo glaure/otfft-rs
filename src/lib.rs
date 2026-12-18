@@ -534,6 +534,21 @@ impl ComplexFft {
         self
     }
 
+    /// Runs `f(0)` to `f(pieces - 1)`, on the kept threads of a two-phase plan (D109), otherwise each
+    /// piece after the first on a thread of its own and the first on the calling thread.
+    pub(crate) fn run_pieces(&self, pieces: usize, f: &(dyn Fn(usize) + Sync)) {
+        match &self.threaded {
+            Some(t) if pieces > 1 => t.run_pieces(pieces, f),
+            _ if pieces <= 1 => (0..pieces).for_each(f),
+            _ => std::thread::scope(|s| {
+                for p in 1..pieces {
+                    s.spawn(move || f(p));
+                }
+                f(0);
+            }),
+        }
+    }
+
     /// The number of threads a call uses: 1 unless `with_threads` made a two-phase plan.
     pub fn threads(&self) -> usize {
         self.threaded.as_ref().map_or(1, |t| t.threads())

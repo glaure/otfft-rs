@@ -1825,3 +1825,25 @@ B60: the threads of a two-phase plan kept and on their own cores (D108)
     One thread starts no thread and is the same code: 0.95x to 1.02x, the noise.
 *   **Also seen:** the pool without pinning (four runs each against D107, same example): 4 threads 0.64x to 0.75x, 24 threads 0.81x to 0.96x, 12 threads 0.95x to 0.99x except 2^20 with 1.15x (2.72 to 4.60 ms). 101 calls per plan at 2^20 on 12 threads, six plans, reading the CPU of each thread from `/proc/self/task`: without pinning, median 2.35 to 2.55 ms for the plans with no two threads on one core and 2.80 to 3.64 ms for those with one or two pairs; with a spin of 200 us before sleeping the same; pinned, no pair shared a core and the median was 1.93 to 2.16 ms.
 *   **Not claimed:** other machines, Windows (only compiled), macOS (not pinned); the inverse transform; why 4 pinned threads gain less than 4 unpinned ones.
+
+B61: the split steps of the real FFT on the kept threads (D109)
+---------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept): `RealFft::new(n).with_threads(t)`, median of 31 calls of `process_fwd` and of `process_inv` (the inverse with a copy of the spectrum before each call, timed with it), no scale; built before (D108) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, ms; the ratio is after / before):
+
+    | N | threads | fwd before | fwd after | ratio | inv before | inv after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^20 | 4 | 3.40 | 3.29 | 0.97 | 6.28 | 5.42 | 0.86 |
+    | 2^20 | 12 | 2.07 | 2.06 | 1.00 | 4.49 | 4.06 | 0.90 |
+    | 2^20 | 24 | 2.47 | 2.17 | 0.88 | 4.99 | 4.07 | 0.82 |
+    | 2^21 | 4 | 7.93 | 8.40 | 1.06 | 13.78 | 13.52 | 0.98 |
+    | 2^21 | 12 | 4.96 | 4.40 | 0.89 | 10.04 | 9.16 | 0.91 |
+    | 2^21 | 24 | 5.49 | 5.06 | 0.92 | 11.10 | 10.46 | 0.94 |
+    | 2^22 | 4 | 21.99 | 23.38 | 1.06 | 30.69 | 31.63 | 1.03 |
+    | 2^22 | 12 | 14.23 | 14.06 | 0.99 | 24.38 | 22.74 | 0.93 |
+    | 2^22 | 24 | 15.48 | 14.62 | 0.94 | 26.31 | 24.21 | 0.92 |
+
+    The forward on 4 threads at 2^21: 7.90 to 7.94 ms before, 8.37 to 8.45 ms after, so that loss is not noise; at 2^22 the runs overlap more (21.2 to 22.5 and 22.7 to 23.8 ms).
+*   **Not claimed:** other machines; the cause of the loss on 4 threads.
