@@ -20,6 +20,8 @@ env:
   RUSTFLAGS: -D warnings
   # the address that receives profiles (UI-12): the repository variable PROFILE_ADDRESS; empty means none
   OTFFT_BENCH_PROFILE_ADDRESS: ${{ vars.PROFILE_ADDRESS }}
+  # the MSI is built with this WiX and its UI extension (D96)
+  WIX_VERSION: 5.0.2
 
 jobs:
   package:
@@ -73,6 +75,16 @@ jobs:
             cargo build --release --locked -p otfft-bench-app
           fi
 
+      - name: Install WiX (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version "$WIX_VERSION"
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Add the WiX UI extension (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          wix --version
+          wix extension add --global "WixToolset.UI.wixext/$WIX_VERSION"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -91,11 +103,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem dist -Filter '*-setup.exe').FullName
-          $dir = Join-Path $env:RUNNER_TEMP 'otfft-bench-installed'
-          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait
+          # without the dialog the MSI installs for the current user, into %LocalAppData%\Programs (D96)
+          $msi = (Get-ChildItem dist -Filter '*.msi').FullName
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "msiexec exit code $($p.ExitCode)" }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\otfft-bench'
+          Get-ChildItem $dir | Format-Table Name, Length
           if (-not (Test-Path "$dir\otfft-bench.exe")) { throw 'the installer did not install the app' }
           if (-not (Test-Path "$dir\otfft-bench-cli.exe")) { throw 'the installer did not install the console program' }
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\otfft-bench.lnk'
+          if (-not (Test-Path $lnk)) { throw 'no Start menu entry' }
           # the console program: a shell waits for it, and its exit code is the result
           & "$dir\otfft-bench-cli.exe" run --preset quick --out profile.json
           if ($LASTEXITCODE -ne 0) { throw "the installed console program failed: $LASTEXITCODE" }
@@ -112,9 +129,10 @@ jobs:
           }
           if ((Get-Subsystem "$dir\otfft-bench.exe") -ne 2) { throw 'otfft-bench.exe is not a window program' }
           if ((Get-Subsystem "$dir\otfft-bench-cli.exe") -ne 3) { throw 'otfft-bench-cli.exe is not a console program' }
-          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
-          Start-Sleep -Seconds 2
-          if (Test-Path "$dir\otfft-bench.exe") { throw 'the uninstaller left the app behind' }
+          $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; throw "uninstall exit code $($p.ExitCode)" }
+          if (Test-Path "$dir\otfft-bench.exe") { throw 'the uninstall left the app behind' }
+          if (Test-Path $lnk) { throw 'the uninstall left the Start menu entry behind' }
       - name: Smoke test, installed (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -167,7 +185,7 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: |
-            dist/*.exe
+            dist/*.msi
             dist/*.zip
             dist/*.AppImage
             dist/*.deb

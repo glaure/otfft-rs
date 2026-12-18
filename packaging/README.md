@@ -8,7 +8,7 @@ pre-release with the files and `SHA256SUMS`.
 
 | System | File | Made by |
 | ------ | ---- | ------- |
-| Windows x86-64 | `otfft-bench-<v>-windows-x86_64-setup.exe` (per user, no administrator rights, Start menu entry, uninstaller), `...-portable.zip` | `windows/make-installer.ps1` with Inno Setup |
+| Windows x86-64 | `otfft-bench-<v>-windows-x86_64.msi` (for the current user without administrator rights, or for all users; Start menu entry; removed in *Installed apps*), `...-portable.zip` | `windows/make-installer.ps1` with WiX 5.0.2 |
 | Linux x86-64, AArch64 | `otfft-bench-<v>-linux-<arch>.AppImage`, `.tar.gz` | `linux/make-appimage.sh` |
 | Linux x86-64, AArch64 (Debian, Ubuntu) | `otfft-bench-<v>-linux-<arch>.deb` | `linux/make-deb.sh` |
 | macOS | `otfft-bench-<v>-macos-universal.dmg` | `macos/make-dmg.sh` |
@@ -28,15 +28,22 @@ cargo about generate packaging/about.hbs --config packaging/about.toml --manifes
 cargo build --release --locked -p otfft-bench-app
 packaging/linux/make-appimage.sh "$(packaging/version.sh)" x86_64      # Linux
 packaging/macos/make-dmg.sh "$(packaging/version.sh)"                  # macOS: needs both apple-darwin targets built
-packaging/windows/make-installer.ps1 -Version (packaging/version.sh)   # Windows: needs Inno Setup 6
+packaging/windows/make-installer.ps1 -Version (packaging/version.sh)   # Windows: needs WiX 5.0.2, see below
 ```
 
-The files end up in `dist/`.
+The files end up in `dist/`. WiX for the Windows installer (D96), once per machine:
+
+```powershell
+dotnet tool install --global wix --version 5.0.2
+wix extension add --global WixToolset.UI.wixext/5.0.2
+```
 
 Starting an unsigned build (D69)
 --------------------------------
 
-*   **Windows:** SmartScreen says "Windows protected your PC": *More info*, then *Run anyway*.
+*   **Windows:** SmartScreen says "Windows protected your PC": *More info*, then *Run anyway*. The installer asks
+    whether to install for you alone (no administrator rights, into `%LocalAppData%\Programs\otfft-bench`) or for all
+    users; `msiexec /i otfft-bench-*.msi /qn` installs for you alone without questions.
 *   **macOS:** Gatekeeper refuses an app from the internet that is not notarised: open the `.dmg`, drag the app to
     Applications, then right-click it and choose *Open* (once), or run `xattr -d com.apple.quarantine /Applications/otfft-bench.app`.
 *   **Debian, Ubuntu:** `sudo apt install ./otfft-bench-*.deb`; the app is then in the application menu, with its icon, and
