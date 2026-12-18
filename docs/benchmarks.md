@@ -1920,3 +1920,28 @@ B63: otfft-rs, the C++ OTFFT and FFTW on 1 to 24 threads after D107 to D110
     The two runs differ by up to 28% in a cell (the real transform at 2^22 on 4 threads) and by under 10% in most, so the ratios hold to about 0.1 to 0.2.
 *   **Seen:** on 12 threads the real transform takes 1.04x to 1.06x of the C++ OTFFT's time at 2^20 and 2^21 (B57, before D106 to D110: 2.1x at 2^20). On one thread otfft-rs takes 1.45x to 1.84x of the C++ time from 2^20, and at 2^22 about 2x on every thread count, so the gap there is in the one-thread transform, not in the threads.
 *   **Not claimed:** other machines; the inverse transform; why the C++ library is faster on one thread from 2^20.
+
+B64: the tiles of a plan from `new` with the class of their length (D111)
+-------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** the scratch example of B60 (not kept) at 2^19 to 2^22: `ComplexFft::new(n).with_threads_from(t, 0)` `process` forward and `RealFft::new(n).with_threads(t)` `process_fwd`, no scale, median of 31 calls; built before (`main` at 59e5143) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, ms; the ratio is after / before):
+
+    | N | threads | complex before | after | ratio | real fwd before | after | ratio |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 1 | 4.96 | 4.95 | 1.00 | | | |
+    | 2^20 | 1 | 14.54 | 12.31 | 0.85 | 7.19 | 7.09 | 0.99 |
+    | 2^20 | 4 | 3.99 | 3.23 | 0.81 | 2.68 | 2.64 | 0.98 |
+    | 2^20 | 12 | 1.83 | 1.86 | 1.02 | 1.99 | 2.04 | 1.03 |
+    | 2^21 | 1 | 30.37 | 26.56 | 0.87 | 17.64 | 16.05 | 0.91 |
+    | 2^21 | 4 | 12.23 | 11.22 | 0.92 | 6.21 | 5.71 | 0.92 |
+    | 2^21 | 12 | 7.77 | 7.57 | 0.97 | 4.43 | 4.34 | 0.98 |
+    | 2^22 | 1 | 69.45 | 63.05 | 0.91 | 40.08 | 36.00 | 0.90 |
+    | 2^22 | 4 | 30.09 | 27.41 | 0.91 | 18.45 | 18.00 | 0.98 |
+    | 2^22 | 12 | 19.71 | 20.57 | 1.04 | 14.97 | 14.12 | 0.94 |
+    | 2^22 | 24 | 21.46 | 21.98 | 1.02 | 17.12 | 17.12 | 1.00 |
+
+    At 2^19 the tiles were `Dif4` before too (the class of the plan up to 2^19), and the real FFT of 2^20 uses a half plan of 2^19: both unchanged, as expected. The runs of one build differ by up to about 10% on 12 and 24 threads (for example 19.62 to 22.32 ms at 2^22, after), so those ratios are noise.
+*   **Also seen** (scratch timers in the one-thread transform before the change, median of 21 calls): at 2^20, of 15.4 ms, the transforms in the tiles 6.8 ms (0.32 ns per value and stage), gathering into the tiles 2.5 ms, the twiddle factors and gathering of phase 2 3.1 ms, scattering back 2.9 ms; two copies of the data 2.6 ms. Every class at 2^20 / 2^21 / 2^22 as the class of the two-phase transform on one thread: `Dif4` 13.2 / 25.7 / 61.8 ms, `Dif8` 16.3 / 31.3 / 69.5, `Dif16` 15.8 / 34.7 / 80.4, `Dit4` 13.6 / 26.3 / 60.0, `Dit8` 16.0 / 35.8 / 77.1, `Dit16` 17.7 / 46.3 / 112.7; in the cache at 2^13 (ns per value and stage) `Dif4` 0.228, `Dif8` 0.347, `Dit4` 0.235.
+*   **Not claimed:** other machines; the inverse transform.

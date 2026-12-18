@@ -19,7 +19,7 @@
 //! `TwoPhase::run`.
 
 use crate::pool::Pool;
-use crate::{Complex, ComplexFft};
+use crate::{Complex, ComplexFft, Kernel};
 
 /// The data of a threaded plan: the shape and the plans of the two tiles.
 #[derive(Clone, Debug)]
@@ -30,7 +30,8 @@ pub(crate) struct TwoPhase {
     r: usize,
     /// Strip width: values in a piece of a strided row.
     c: usize,
-    /// Plans of length `m c` and `r c`: the class and instruction set of the whole plan.
+    /// Plans of length `m c` and `r c`: the instruction set of the whole plan, and its class or the
+    /// default class of the tile length (D111).
     plan_m: ComplexFft,
     plan_r: ComplexFft,
     /// `exp(-2 pi i j m / n)` for `j < r`: with the first `m` entries of the plan's table, `W_N^e` for
@@ -97,13 +98,16 @@ impl Shared {
 }
 
 impl TwoPhase {
-    /// For a power of two `n` of at least 4. The tile plans have the class and instruction set of
-    /// `plan`.
+    /// For a power of two `n` of at least 4. The tile plans have the instruction set of `plan`, and its
+    /// class if it was chosen, else the class `new` picks for the tile length (D111).
     pub(crate) fn new(plan: &ComplexFft, threads: usize) -> Self {
         let n = plan.n;
         let (logm, c) = shape(n.trailing_zeros(), threads);
         let (m, r) = (1usize << logm, n >> logm);
-        let tile = |len| ComplexFft::with_kernel_isa(len, plan.kernel, plan.isa).expect("tile plan");
+        // a plan of `new` gets the class `new` picks for the tile length (D111: the tiles are in the
+        // cache, where `Dif8`, the class of the long plain plan, is slow); a chosen class is kept
+        let kernel = |len| if plan.default_kernel { Kernel::default_for_isa(len, plan.isa) } else { plan.kernel };
+        let tile = |len| ComplexFft::with_kernel_isa(len, kernel(len), plan.isa).expect("tile plan");
         // strips per thread, in whole strips: the columns each thread does in a phase
         let per = |strips: usize| strips.div_ceil(threads.clamp(1, strips)) * c;
         let (cols1, cols2) = (per(r / c), per(m / c));
@@ -201,5 +205,26 @@ impl TwoPhase {
             }
         };
         self.pool.run(&work);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ComplexFft, Kernel};
+
+    /// D111: a plan of `new` runs its tiles with the class `new` picks for the tile length; a plan with a
+    /// chosen class keeps that class in its tiles.
+    #[test]
+    fn the_tiles_of_a_new_plan_take_the_class_of_their_length() {
+        for log2 in [19, 20, 21, 22] {
+            let plan = ComplexFft::new(1 << log2).unwrap().with_threads_from(2, 0);
+            let tp = plan.threaded.as_ref().expect("two-phase");
+            for tile in [&tp.plan_m, &tp.plan_r] {
+                assert_eq!(tile.kernel, Kernel::default_for_isa(tile.n, plan.isa), "2^{log2}");
+            }
+            let chosen = ComplexFft::with_kernel_isa(1 << log2, Kernel::Dit8, plan.isa).unwrap().with_threads_from(2, 0);
+            let tp = chosen.threaded.as_ref().expect("two-phase");
+            assert!(tp.plan_m.kernel == Kernel::Dit8 && tp.plan_r.kernel == Kernel::Dit8, "2^{log2}");
+        }
     }
 }

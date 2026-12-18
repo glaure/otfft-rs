@@ -369,6 +369,9 @@ pub struct ComplexFft {
     /// Whether `process` runs the register transform `small_dft` of `avx2` (a plan from `new`,
     /// lengths 16 and 32, with AVX2).
     small_simd: bool,
+    /// Whether the class is the one `new` picks (`Kernel::default_for_isa`): the tiles of a two-phase plan
+    /// then get the class `new` picks for the tile length (D111); a plan with a chosen class keeps it there.
+    default_kernel: bool,
 }
 
 impl ComplexFft {
@@ -385,6 +388,7 @@ impl ComplexFft {
         let mut plan = Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)?;
         plan.small_simd = cfg!(target_arch = "x86_64") && matches!(plan.isa, Isa::Avx2 | Isa::Avx2Fma) && matches!(n, 16 | 32);
         plan.straight = small::has(n) && !plan.small_simd;
+        plan.default_kernel = true;
         // the lengths where the two-phase transform on one thread is faster (D50, B32)
         Ok(plan.with_threads(1))
     }
@@ -405,6 +409,7 @@ impl ComplexFft {
                 threaded: None, two_mixed: None,
                 straight: false,
                 small_simd: false,
+                default_kernel: false,
             });
         };
         // AVX2, else SSE2 (D65), else scalar stages; NEON is not chosen (D34, D65)
@@ -418,7 +423,7 @@ impl ComplexFft {
 
     fn mixed_plan(n: usize, radices: Vec<usize>, isa: Isa) -> Self {
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        let plan = ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false };
+        let plan = ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false, default_kernel: false };
         // the lengths where the two-phase transform on one thread is faster (D60, B46)
         plan.with_threads(1)
     }
@@ -457,7 +462,7 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false, default_kernel: false })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
