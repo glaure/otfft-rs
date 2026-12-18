@@ -70,6 +70,44 @@ fn the_machine_summary_is_filled() {
     assert_eq!(clean_brand("  Intel(R)   Core(TM)  i7 "), "Intel(R) Core(TM) i7");
 }
 
+/// UI-9: what the system gives on the systems of CI and here; checked for being consistent, not for a CPU.
+#[test]
+fn the_machine_summary_has_the_cores_caches_memory_and_system() {
+    let m = MachineInfo::detect();
+    if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
+        let p = m.physical_cores.expect("physical cores");
+        assert!(p >= 1 && p <= m.logical_cpus.max(p), "{p} cores, {} logical", m.logical_cpus);
+        assert!(m.memory_bytes.expect("memory") >= 256 << 20);
+        assert!(m.os_version.as_deref().is_some_and(|v| !v.is_empty()));
+        assert!(m.caches.iter().any(|c| c.level == 1), "an L1 cache: {:?}", m.caches);
+        assert!(m.caches.iter().all(|c| c.size_bytes >= 1024 && (1..=4).contains(&c.level)));
+    }
+    if cfg!(target_arch = "x86_64") {
+        assert!(m.cpu_vendor.as_deref().is_some_and(|v| v.len() == 12), "{:?}", m.cpu_vendor);
+        assert!(m.cpu_family.is_some() && m.cpu_model.is_some() && m.cpu_stepping.is_some());
+    }
+    let labels: Vec<&str> = m.details().iter().map(|d| d.0).collect();
+    for l in ["CPU", "Cores", "System", "Instruction sets", "Flags"] {
+        assert!(labels.contains(&l), "{l} in {labels:?}");
+    }
+    assert_eq!(otfft_bench_core::machine::binary_size(32 << 10), "32 KiB");
+    assert_eq!(otfft_bench_core::machine::binary_size(31_729_636 * 1024), "30.3 GiB");
+}
+
+/// UI-10: a file written before the keys of UI-9 were added still reads.
+#[test]
+fn a_profile_without_the_newer_machine_keys_still_reads() {
+    let p = small_profile();
+    let mut v: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    let machine = v["machine"].as_object_mut().unwrap();
+    for key in ["cpu_vendor", "cpu_family", "cpu_model", "cpu_stepping", "midr", "physical_cores", "caches", "memory_bytes", "os_version", "emulation"] {
+        machine.remove(key);
+    }
+    let old = Profile::from_json(&v.to_string()).expect("an older file reads");
+    assert_eq!(old.machine.cpu_brand, p.machine.cpu_brand);
+    assert!(old.machine.caches.is_empty() && old.machine.physical_cores.is_none());
+}
+
 #[test]
 fn a_wrong_result_is_not_correct_and_a_right_one_is() {
     let a = [(1.0, 2.0), (3.0, -4.0)];
