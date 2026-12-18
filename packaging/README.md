@@ -10,6 +10,7 @@ pre-release with the files and `SHA256SUMS`.
 | ------ | ---- | ------- |
 | Windows x86-64 | `otfft-bench-<v>-windows-x86_64-setup.exe` (per user, no administrator rights, Start menu entry, uninstaller), `...-portable.zip` | `windows/make-installer.ps1` with Inno Setup |
 | Linux x86-64, AArch64 | `otfft-bench-<v>-linux-<arch>.AppImage`, `.tar.gz` | `linux/make-appimage.sh` |
+| Linux x86-64, AArch64 (Debian, Ubuntu) | `otfft-bench-<v>-linux-<arch>.deb` | `linux/make-deb.sh` |
 | macOS | `otfft-bench-<v>-macos-universal.dmg` | `macos/make-dmg.sh` |
 
 On Windows two programs are installed (D78): `otfft-bench.exe` is the window program (no console window) and
@@ -38,7 +39,11 @@ Starting an unsigned build (D69)
 *   **Windows:** SmartScreen says "Windows protected your PC": *More info*, then *Run anyway*.
 *   **macOS:** Gatekeeper refuses an app from the internet that is not notarised: open the `.dmg`, drag the app to
     Applications, then right-click it and choose *Open* (once), or run `xattr -d com.apple.quarantine /Applications/otfft-bench.app`.
+*   **Debian, Ubuntu:** `sudo apt install ./otfft-bench-*.deb`; the app is then in the application menu, with its icon, and
+    `otfft-bench` is on the PATH. `sudo apt remove otfft-bench` removes it.
 *   **Linux:** `chmod +x otfft-bench-*.AppImage`, then run it (an AppImage needs FUSE 2; without it run it with `--appimage-extract-and-run`).
+    On GNOME with Wayland an AppImage shows a generic icon in the dock unless a tool such as AppImageLauncher registers it:
+    the dock takes the icon from an installed `.desktop` file, which the `.deb` brings.
 
 Check a download against `SHA256SUMS` first (`sha256sum -c --ignore-missing SHA256SUMS`, or `Get-FileHash` on Windows).
 
