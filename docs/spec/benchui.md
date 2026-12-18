@@ -270,14 +270,16 @@ Rules
 *   **UI-25** `[built]` A minimal menu bar above the header (D103). *File*: *Open profile...* (a saved
     profile in place of the results, UI-8), *Save profile...* (UI-11), *Export CSV...* (UI-6), *Report on
     GitHub* and *Show file* (UI-12), *Quit* (cancels a run first). *Settings*: *Pin to one CPU and raise
-    priority* (D76; the run panel says when it is off) and the theme: *System*, *Light* or *Dark*. Nothing
+    priority* (D76; the run panel says when it is off) and the theme: *System*, *Light* or *Dark*, kept for the
+    next start in `settings.txt` in the app's data folder (D104). Ctrl+O and Ctrl+S (Cmd on macOS) do what
+    *Open profile...* and *Save profile...* do, when those can; the menu shows the keys. Nothing
     else: the run and the libraries to compare with stay in the left panel. The file actions are not in the
     status bar any more. An opened profile shows its rows, charts and conditions as they were saved, says
     which file and machine it came from, warns when that is not this machine, and can be saved again,
     exported or reported; *Repeat N noisy* is not offered for it, and a new run replaces it. A file that is
     not a profile leaves what is shown and says why. Opening uses the file dialog on its own thread, like the
     libraries'.
-    **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`. Not tested: clicking the menus and the file dialog (the window was opened on Linux, GNOME on Wayland; the clicks were not reported). The theme is not kept between starts.
+    **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`, `ctrl_s_saves_and_ctrl_o_waits_for_the_run`, and in `bench-app/src/settings.rs` `the_theme_is_read_from_its_line_and_anything_else_is_ignored`, `setting_the_theme_keeps_the_other_lines_and_has_one_theme_line`, `a_theme_saved_to_a_file_is_loaded_again`. Not tested: clicking the menus and the file dialog (the window was opened on Linux, GNOME on Wayland; the clicks were not reported).
 
 Decided
 -------
@@ -320,6 +322,7 @@ Decided
 *   D101: FFTW's real transform is timed on threads like its complex one (UI-4).
 *   D102: the C++ OTFFT's real transform is timed on threads like its complex one (UI-4).
 *   D103: a minimal menu bar for files and settings; a saved profile can be opened again (UI-25).
+*   D104: the theme is kept in a settings file of the app's own, not with eframe's persistence (UI-25).
 *   Still to record as `Dn` once made: the profile format (UI-10).
 
 Questions

@@ -365,6 +365,7 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll();
         self.poll_picking(ui.ctx());
+        self.shortcuts(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -396,16 +397,37 @@ impl App {
         self.fftw_window(ui.ctx());
     }
 
+    /// Whether a file can be opened now: not during a run or while a file dialog is open.
+    fn can_open(&self) -> bool {
+        !self.is_running() && self.picking.is_none()
+    }
+
+    /// Whether there are results to save or export.
+    fn has_results(&self) -> bool {
+        self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !self.is_running()
+    }
+
+    /// Ctrl+O and Ctrl+S (Cmd on macOS) do what *Open profile...* and *Save profile...* do (UI-25).
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) && self.can_open() {
+            self.choose_file(Pick::Profile);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&SAVE)) && self.has_results() && self.review.is_none() {
+            self.open_review();
+        }
+    }
+
     /// The menu bar (UI-25): files under *File*, how to measure and how it looks under *Settings*.
     fn menu(&mut self, ui: &mut egui::Ui) {
         let running = self.is_running();
-        let has_results = self.profile.as_ref().is_some_and(|p| !p.measurements.is_empty()) && !running;
+        let has_results = self.has_results();
+        let (open_keys, save_keys) = (ui.ctx().format_shortcut(&OPEN), ui.ctx().format_shortcut(&SAVE));
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.add_enabled(!running && self.picking.is_none(), egui::Button::new("Open profile...")).clicked() {
+                if ui.add_enabled(self.can_open(), egui::Button::new("Open profile...").shortcut_text(open_keys)).clicked() {
                     self.choose_file(Pick::Profile);
                 }
-                if ui.add_enabled(has_results, egui::Button::new("Save profile...")).clicked() {
+                if ui.add_enabled(has_results, egui::Button::new("Save profile...").shortcut_text(save_keys)).clicked() {
                     self.open_review();
                 }
                 if ui.add_enabled(has_results, egui::Button::new("Export CSV...")).clicked() {
@@ -448,6 +470,12 @@ impl App {
                 ui.radio_value(&mut theme, egui::ThemePreference::Dark, "Dark");
                 if theme != before {
                     ui.ctx().set_theme(theme);
+                    // kept for the next start (D104); a failure only costs that
+                    if let Some(file) = crate::settings::path()
+                        && let Err(e) = crate::settings::save_theme(&file, theme)
+                    {
+                        self.message = Note::new(Tone::Warn, format!("The theme is not kept for the next start: {e}"));
+                    }
                 }
             });
         });
@@ -1425,6 +1453,10 @@ fn thread_table(ui: &mut egui::Ui, p: &Profile, kind: &str) {
     });
 }
 
+/// *Open profile...* and *Save profile...* from the keyboard: Ctrl, or Cmd on macOS (UI-25).
+const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+const SAVE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+
 /// Says where results opened from a file come from, and warns when they are another machine's (UI-25).
 fn opened_note(ui: &mut egui::Ui, path: &std::path::Path, p: &Profile, here: &MachineInfo) {
     let m = &p.machine;
@@ -1598,6 +1630,39 @@ mod tests {
         }
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&bad);
+    }
+
+    /// The input of one frame with a key pressed together with Ctrl (Cmd on macOS).
+    fn command_key(key: egui::Key) -> egui::RawInput {
+        let modifiers = egui::Modifiers::COMMAND;
+        egui::RawInput {
+            events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }],
+            ..Default::default()
+        }
+    }
+
+    /// UI-25: Ctrl+S opens the save review once there are results; Ctrl+O opens no dialog during a run.
+    #[test]
+    fn ctrl_s_saves_and_ctrl_o_waits_for_the_run() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        let press = |app: &mut App, key| {
+            let mut out = ctx.run_ui(command_key(key), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        press(&mut app, egui::Key::S);
+        assert!(app.review.is_none(), "nothing to save yet");
+        app.start_with(&ctx, complex_jobs(&[16]), 0.0005);
+        press(&mut app, egui::Key::O);
+        assert!(app.picking.is_none(), "no file dialog during a run");
+        let t0 = std::time::Instant::now();
+        while app.is_running() {
+            assert!(t0.elapsed().as_secs() < 30, "the run did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        press(&mut app, egui::Key::S);
+        assert!(app.review.is_some(), "Ctrl+S opens the review of what will be saved");
     }
 
     /// UI-25: the window, its menu bar included, draws with each theme the Settings menu offers.
