@@ -57,7 +57,15 @@ Rules
     12 threads, 0.62x to 0.97x on 4 and 0.68x to 0.89x on 24 (B60); cores chosen across the cache groups (D110): 0.66x to 0.77x of
     that on 4 threads from 2^20, 1.06x at 2^19, 12 and 24 threads within the noise (B62). Tiles of a plan of `new` with the class of their length (D111): one thread
     0.85x to 0.91x of the earlier time at 2^20 to 2^22, 4 threads 0.81x to 0.92x, 12 and 24 threads within the noise
-    (B64; `the_tiles_of_a_new_plan_take_the_class_of_their_length` in `src/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
+    (B64; `the_tiles_of_a_new_plan_take_the_class_of_their_length` in `src/threads.rs`). Strips placed by the
+    buffers' address (D112): from 2^21 on x86-64 the rows of each strip start on a 64-byte line and are written with
+    non-temporal stores and an `sfence` before the barrier; below 2^21 on one thread they start 16 bytes past a line,
+    with plain stores; the result is the same for every placement of the buffers
+    (`every_alignment_of_the_buffers_gives_the_dft` in `tests/threads.rs`: every bin against the direct sum up to
+    2^12, 2^20 and 2^21 against the plain plan and sample bins against the direct sum;
+    `a_streamed_row_is_the_plain_row` and `the_strips_start_where_the_rows_fall_on_the_line` in `src/threads.rs`).
+    Speed: 0.65x to 0.90x of the earlier time from 2^21 on 1, 4 and 12 threads; 2^19 and 2^20 with a buffer 16 bytes
+    past a line within the noise, with a buffer on a line on one thread 0.73x at 2^19 and 0.76x at 2^20 (B65). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,
