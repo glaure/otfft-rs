@@ -15,6 +15,7 @@
 
 mod app;
 mod cli;
+mod clock;
 mod style;
 #[cfg(windows)]
 mod console;

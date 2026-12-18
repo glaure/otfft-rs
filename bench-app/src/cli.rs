@@ -104,8 +104,14 @@ fn run_command(args: &[String]) -> i32 {
         }
     }
     let cancel = AtomicBool::new(false);
+    let started = std::time::Instant::now();
     let mut profile = run(preset, &preset.jobs(), &options, &cancel, &mut |p| {
-        eprintln!("[{}/{}] {} N = {}", p.done + 1, p.total, p.kind, p.length);
+        // the time left from the share of the work done (UI-1, D83), and when that is (D99)
+        let left = match crate::clock::estimate_total(started.elapsed(), p.fraction) {
+            Some(total) => format!("  ({})", crate::clock::time_left(Some(total), started.elapsed(), crate::clock::seconds_of_day())),
+            None => String::new(),
+        };
+        eprintln!("[{}/{}] {} N = {}{left}", p.done + 1, p.total, p.kind, p.length);
     });
     let again = noisy_jobs(&profile);
     if repeat_noisy && !again.is_empty() {
