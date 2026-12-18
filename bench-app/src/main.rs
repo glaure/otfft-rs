@@ -14,6 +14,7 @@
 
 mod app;
 mod cli;
+mod style;
 #[cfg(windows)]
 mod console;
 
@@ -25,10 +26,11 @@ fn main() {
         std::process::exit(cli::main(&args));
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 620.0]).with_title("otfft-bench"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([900.0, 560.0]).with_title("otfft-bench"),
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("otfft-bench", options, Box::new(|_| {
+    if let Err(e) = eframe::run_native("otfft-bench", options, Box::new(|cc| {
+        style::apply(&cc.egui_ctx);
         let mut app = app::App::new();
         app.find_fftw();
         Ok(Box::new(app))
