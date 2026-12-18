@@ -26,6 +26,65 @@ pub struct Power {
     /// Thermal throttling events the system counted during the run (Linux on Intel CPUs).
     #[serde(default)]
     pub throttle_events: Option<u64>,
+    /// The clock of the pinned CPU after each length, in MHz: the peak and the lowest after it of the
+    /// largest fall (Linux, Windows; read only while the thread is pinned).
+    #[serde(default)]
+    pub clock_peak_mhz: Option<u32>,
+    #[serde(default)]
+    pub clock_low_mhz: Option<u32>,
+    /// The system reported that it held the CPU below its full speed (Windows: a processor's clock
+    /// limit below its maximum; macOS: `CPU_Speed_Limit` below 100).
+    #[serde(default)]
+    pub speed_limited: bool,
+}
+
+/// A fall of the clock by this share of its peak is warned about.
+pub const CLOCK_FALL: f64 = 0.15;
+
+/// The clock of the pinned CPU over a run (UI-5, D97): the largest fall from an earlier peak to a later
+/// low, so that the clock rising at the start of a run is not taken for a fall.
+#[derive(Clone, Debug, Default)]
+pub struct ClockWatch {
+    peak: u32,
+    low: u32,
+    best: Option<(u32, u32)>,
+    limited: bool,
+}
+
+impl ClockWatch {
+    /// Reads the clock of `cpu` now; call it after a length, while the thread is pinned to `cpu`.
+    pub fn sample(&mut self, cpu: usize) {
+        if let Some((mhz, limited)) = os::clock(cpu) {
+            self.add(mhz, limited);
+        }
+    }
+
+    fn add(&mut self, mhz: u32, limited: bool) {
+        self.limited |= limited;
+        if mhz == 0 {
+            return;
+        }
+        if mhz > self.peak {
+            self.peak = mhz;
+            self.low = mhz;
+        } else {
+            self.low = self.low.min(mhz);
+        }
+        // the largest fall; with equal falls (none at all, say) the higher peak
+        let key = |(peak, low): (u32, u32)| (peak - low, peak);
+        if self.best.is_none_or(|b| key((self.peak, self.low)) > key(b)) {
+            self.best = Some((self.peak, self.low));
+        }
+    }
+
+    /// Writes what was seen into `p`, with a last look at the speed limit where the system has one.
+    pub fn finish(self, p: &mut Power) {
+        if let Some((peak, low)) = self.best {
+            p.clock_peak_mhz = Some(peak);
+            p.clock_low_mhz = Some(low);
+        }
+        p.speed_limited = self.limited || os::limited_now().unwrap_or(false);
+    }
 }
 
 /// The logical CPUs this process may use. Call it before the thread is pinned: on Linux it counts the
@@ -63,6 +122,14 @@ impl Power {
             Some(n) => parts.push(format!("throttled {n}×")),
             None => {}
         }
+        match (self.clock_peak_mhz, self.clock_low_mhz) {
+            (Some(peak), Some(low)) if low < peak => parts.push(format!("clock {peak} to {low} MHz")),
+            (Some(peak), _) => parts.push(format!("clock {peak} MHz")),
+            _ => {}
+        }
+        if self.speed_limited {
+            parts.push("speed limited".to_string());
+        }
         if parts.is_empty() { "not reported by this system".to_string() } else { parts.join(" · ") }
     }
 
@@ -80,6 +147,14 @@ impl Power {
         }
         if self.core_kind.as_deref() == Some("efficiency") {
             w.push("The measuring thread ran on an efficiency core: a performance core is faster.".to_string());
+        }
+        if let (Some(peak), Some(low)) = (self.clock_peak_mhz, self.clock_low_mhz)
+            && f64::from(low) <= f64::from(peak) * (1.0 - CLOCK_FALL)
+        {
+            w.push(format!("The CPU clock fell from {peak} to {low} MHz during the run (heat or a power limit): later numbers may be lower."));
+        }
+        if self.speed_limited {
+            w.push("The system held the CPU below its full speed during the run (a thermal or power limit).".to_string());
         }
         if let Some(n) = self.throttle_events.filter(|&n| n > 0) {
             w.push(format!("The CPU was throttled {n} time(s) during the run (too hot): later numbers may be lower."));
@@ -207,6 +282,14 @@ fn macos_source(text: &str) -> Option<String> {
     }
 }
 
+/// Whether `pmset -g therm` reports a CPU speed limit below 100 (Intel Macs; Apple Silicon has no such line).
+#[cfg(any(target_os = "macos", test))]
+fn macos_speed_limited(text: &str) -> Option<bool> {
+    let line = text.lines().find(|l| l.trim_start().starts_with("CPU_Speed_Limit"))?;
+    let value: u32 = line.split('=').nth(1)?.trim().parse().ok()?;
+    Some(value < 100)
+}
+
 /// Low Power Mode from `pmset -g`: the plan and whether it saves energy.
 #[cfg(any(target_os = "macos", test))]
 fn macos_plan(text: &str) -> Option<(String, bool)> {
@@ -227,6 +310,21 @@ mod os {
 
     pub fn throttle_count() -> Option<u64> {
         throttle_from(Path::new("/"))
+    }
+
+    /// The clock of `cpu` in MHz: the kernel's measured average where it has one, else the current one.
+    pub fn clock(cpu: usize) -> Option<(u32, bool)> {
+        clock_from(Path::new("/"), cpu).map(|mhz| (mhz, false))
+    }
+
+    pub fn limited_now() -> Option<bool> {
+        None
+    }
+
+    pub fn clock_from(root: &Path, cpu: usize) -> Option<u32> {
+        let freq = root.join(format!("sys/devices/system/cpu/cpu{cpu}/cpufreq"));
+        let khz: u64 = text(&freq.join("cpuinfo_avg_freq")).or_else(|| text(&freq.join("scaling_cur_freq")))?.parse().ok()?;
+        u32::try_from(khz / 1000).ok()
     }
 
     fn text(path: &Path) -> Option<String> {
@@ -325,8 +423,29 @@ mod os {
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
     }
 
+    /// PROCESSOR_POWER_INFORMATION, one per logical processor.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct ProcessorPowerInformation {
+        number: u32,
+        max_mhz: u32,
+        current_mhz: u32,
+        mhz_limit: u32,
+        max_idle_state: u32,
+        current_idle_state: u32,
+    }
+
+    const PROCESSOR_INFORMATION: i32 = 11;
+    const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetActiveProcessorCount(group: u16) -> u32;
+    }
+
     #[link(name = "powrprof")]
     unsafe extern "system" {
+        fn CallNtPowerInformation(level: i32, input: *const c_void, input_len: u32, output: *mut c_void, output_len: u32) -> i32;
         fn PowerGetActiveScheme(user_root: *mut c_void, scheme: *mut *mut Guid) -> u32;
         fn PowerReadFriendlyName(
             root: *mut c_void,
@@ -402,15 +521,48 @@ mod os {
     pub fn throttle_count() -> Option<u64> {
         None
     }
+
+    /// The current clock of `cpu` (processor group 0) and whether its limit is below its maximum.
+    pub fn clock(cpu: usize) -> Option<(u32, bool)> {
+        // SAFETY: the count takes a plain number. The buffer holds one `repr(C)`
+        // PROCESSOR_POWER_INFORMATION per active processor, and its length in bytes is passed, so the
+        // call writes inside it; no pointer is kept after the call.
+        unsafe {
+            let n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) as usize;
+            if n == 0 {
+                return None;
+            }
+            let mut info = vec![ProcessorPowerInformation::default(); n];
+            let len = (n * size_of::<ProcessorPowerInformation>()) as u32;
+            if CallNtPowerInformation(PROCESSOR_INFORMATION, null(), 0, info.as_mut_ptr().cast(), len) != 0 {
+                return None;
+            }
+            let p = info.iter().find(|p| p.number as usize == cpu)?;
+            Some((p.current_mhz, p.mhz_limit > 0 && p.mhz_limit < p.max_mhz))
+        }
+    }
+
+    pub fn limited_now() -> Option<bool> {
+        None
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{Power, macos_plan, macos_source};
+    use super::{Power, macos_plan, macos_source, macos_speed_limited};
 
     fn pmset(args: &[&str]) -> Option<String> {
         let out = std::process::Command::new("pmset").args(args).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// macOS does not pin the thread (D76), so there is no one CPU to read the clock of.
+    pub fn clock(_cpu: usize) -> Option<(u32, bool)> {
+        None
+    }
+
+    pub fn limited_now() -> Option<bool> {
+        pmset(&["-g", "therm"]).and_then(|t| macos_speed_limited(&t))
     }
 
     pub fn read(p: &mut Power, _pinned_cpu: Option<usize>) {
@@ -430,6 +582,12 @@ mod os {
 mod os {
     pub fn read(_: &mut super::Power, _: Option<usize>) {}
     pub fn throttle_count() -> Option<u64> {
+        None
+    }
+    pub fn clock(_: usize) -> Option<(u32, bool)> {
+        None
+    }
+    pub fn limited_now() -> Option<bool> {
         None
     }
 }
@@ -495,6 +653,36 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_watch_finds_the_largest_fall_after_a_peak_not_the_ramp_up() {
+        let watch = |samples: &[u32]| {
+            let mut w = ClockWatch::default();
+            for &s in samples {
+                w.add(s, false);
+            }
+            let mut p = Power::default();
+            w.finish(&mut p);
+            (p.clock_peak_mhz, p.clock_low_mhz)
+        };
+        assert_eq!(watch(&[2200, 3800, 4200, 4200]), (Some(4200), Some(4200)), "rising at the start is no fall");
+        assert_eq!(watch(&[2200, 4200, 4100, 3500, 3900]), (Some(4200), Some(3500)));
+        assert_eq!(watch(&[4000, 3900, 4300, 3400]), (Some(4300), Some(3400)), "the larger fall after the second peak");
+        assert_eq!(watch(&[4300, 3400, 4400, 4300]), (Some(4300), Some(3400)), "a later, smaller fall does not hide it");
+        assert_eq!(watch(&[]), (None, None));
+        let mut w = ClockWatch::default();
+        w.add(3000, true);
+        let mut p = Power::default();
+        w.finish(&mut p);
+        assert!(p.speed_limited);
+    }
+
+    #[test]
+    fn macos_speed_limit_is_read_from_pmset_therm() {
+        assert_eq!(macos_speed_limited("CPU_Scheduler_Limit \t= 100\nCPU_Available_CPUs \t= 8\nCPU_Speed_Limit \t= 80\n"), Some(true));
+        assert_eq!(macos_speed_limited("CPU_Speed_Limit \t= 100\n"), Some(false));
+        assert_eq!(macos_speed_limited("Note: No thermal warning level has been recorded\n"), None);
+    }
+
+    #[test]
     fn warnings_name_what_holds_the_cpu_back() {
         let p = Power {
             source: Some("battery".into()),
@@ -503,11 +691,19 @@ mod tests {
             allowed_cpus: Some(4),
             core_kind: Some("efficiency".into()),
             throttle_events: Some(3),
+            clock_peak_mhz: Some(4200),
+            clock_low_mhz: Some(3400),
+            speed_limited: true,
         };
         let w = p.warnings(8);
-        assert_eq!(w.len(), 5, "{w:?}");
+        assert_eq!(w.len(), 7, "{w:?}");
         assert!(w[1].contains("Power saver"));
-        assert_eq!(p.summary(8), "battery · power plan Power saver · 4 of 8 CPUs allowed · efficiency core · throttled 3×");
+        assert_eq!(
+            p.summary(8),
+            "battery · power plan Power saver · 4 of 8 CPUs allowed · efficiency core · throttled 3× · clock 4200 to 3400 MHz · speed limited"
+        );
+        let small_fall = Power { clock_peak_mhz: Some(4200), clock_low_mhz: Some(3800), ..Power::default() };
+        assert!(small_fall.warnings(8).is_empty(), "a 10% fall is not warned about");
         let fine = Power { source: Some("AC".into()), allowed_cpus: Some(8), throttle_events: Some(0), ..Power::default() };
         assert!(fine.warnings(8).is_empty());
         assert_eq!(Power::default().summary(8), "not reported by this system");
@@ -540,6 +736,10 @@ mod tests {
         assert!(p.saving);
         assert_eq!(p.core_kind.as_deref(), Some("efficiency"));
         assert_eq!(os::throttle_from(&root), Some(7));
+        w("sys/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq", "3600000\n");
+        assert_eq!(os::clock_from(&root, 1), Some(3600), "the current clock where there is no average");
+        w("sys/devices/system/cpu/cpu1/cpufreq/cpuinfo_avg_freq", "3205466\n");
+        assert_eq!(os::clock_from(&root, 1), Some(3205), "the measured average first");
         fs::remove_dir_all(&root).unwrap();
     }
 }
