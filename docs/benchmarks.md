@@ -2288,3 +2288,24 @@ B77: the work space of `process` off the data's 4 KB grid (D124)
 *   **The 2^10 row** was measured with the extra values (the first version started them at 1024); it shows no gain, so they start at 2048.
 *   **Also seen** (scratch probes with timers around each stage, not kept): the `Dif8` stage with stride 512 at 2^14 took 28.3 µs with the work space on the data's 4 KB grid and 10.0 µs moved by 512 bytes, the last stage at 2^15 (stride 4096) 38 and 13 µs; a move by 64 bytes made the last stage at 2^15 102 µs in one run. `Dif4` per stage did not change with the move in that probe.
 *   **Not claimed:** other machines; threads; the real FFT (its half plan does not get the placement).
+
+B78: a padded work space for the real FFT's half plan, and `Dif8` as the default at 2^11 and 2^17 (D125, rejected)
+------------------------------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** scratch examples (not kept) with `otfft_bench_measure::measure_samples` (7 samples of 10 ms), one thread, `Scale::None`, against the C++ library's `fwd0` / `inv`, on `main` at 75ce9b4. (1) `RealFft::new(n)` `process_fwd` / `process_inv` at 2^11 to 2^19, the half plan in the output's upper half and in a padded thread-local buffer (switched by an environment variable in one build), two rounds. (2) `ComplexFft::new(n)` at 2^10 to 2^21 and `RealFft::new(n)` at 2^12 and 2^18, with `Dif4` (before) and `Dif8` (after) as the default at 2^11 and 2^17, built alternately, three rounds.
+*   **Result** (1), µs, output half -> padded buffer: forward 2^11 3.0 -> 2.8 (0.95), 2^12 6.5 -> 6.4, 2^13 12.3 -> 12.2, 2^14 31.2 -> 31.0, 2^15 64.5 -> 65.5, 2^16 133.4 -> 136.8 (1.03), 2^17 274.2 -> 271.8, 2^18 649.9 -> 662.3, 2^19 1543 -> 1896 (1.23); inverse 0.96x to 1.04x from 2^11 to 2^18, 2^19 1871 -> 2220 (1.19).
+*   **Result** (2), µs, mean of the three rounds, `Dif4` -> `Dif8` default:
+
+    | | forward | inverse |
+    |--|--|--|
+    | complex 2^11 | 4.7 -> 4.3 (0.92) | 4.7 -> 4.3 (0.91) |
+    | complex 2^17 | 503.8 -> 523.0 (1.04) | 525.0 -> 535.2 (1.02) |
+    | complex 2^20 (tiles of 2^11) | 10908 -> 12772 (1.17) | 11052 -> 12319 (1.11) |
+    | complex 2^21 (tiles of 2^11) | 20686 -> 21978 (1.06) | 20781 -> 22661 (1.09) |
+    | real 2^12 (half plan 2^11) | 6.8 -> 8.9 (1.30) | 7.3 -> 6.5 (0.89) |
+    | real 2^18 (half plan 2^17) | 651.6 -> 1117.1 (1.71) | 714.3 -> 1170.7 (1.64) |
+
+    The lengths whose plans did not change moved by 0.99x to 1.08x between the builds.
+*   **Also seen:** with one thread, the real FFT is within 1.00x to 1.06x of the C++ time at 2^17 and 2^18, and faster at 2^13 and 2^19 (0.59x to 0.84x); the C++ complex transform took 2.19 ms forward at 2^18 against 1.12 ms for ours.
+*   **Not claimed:** other machines; threads.
