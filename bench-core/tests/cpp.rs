@@ -84,6 +84,49 @@ fn a_real_plan_gives_the_whole_spectrum() {
     }
 }
 
+/// The inverse sum `sum_j x_j e^(+2 pi i j k / n)`, no scale.
+fn idft(x: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    dft(&x.iter().map(|&(a, b)| (a, -b)).collect::<Vec<_>>()).into_iter().map(|(a, b)| (a, -b)).collect()
+}
+
+#[test]
+fn a_complex_plan_inverts_without_scale_as_the_direct_sum() {
+    let Some(cpp) = library() else { return };
+    for n in [1usize, 2, 8, 12, 17, 64, 100] {
+        let x: Vec<(f64, f64)> = (0..n).map(|i| ((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos())).collect();
+        let plan = cpp.complex_plan(n).expect("plan");
+        let mut buf = cpp.buffer(2 * n).expect("buffer");
+        for (d, p) in buf.as_mut_slice().as_chunks_mut::<2>().0.iter_mut().zip(&x) {
+            d[0] = p.0;
+            d[1] = p.1;
+        }
+        plan.inv(&mut buf).expect("transform");
+        for (got, want) in buf.as_slice().as_chunks::<2>().0.iter().zip(idft(&x)) {
+            assert!((got[0] - want.0).abs() < 1e-9 && (got[1] - want.1).abs() < 1e-9, "n = {n}");
+        }
+    }
+}
+
+#[test]
+fn a_real_plan_inverts_a_spectrum_without_scale() {
+    let Some(cpp) = library() else { return };
+    for n in [2usize, 8, 24, 64, 100] {
+        let x: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin() + 0.5).collect();
+        let spectrum = dft(&x.iter().map(|&v| (v, 0.0)).collect::<Vec<_>>());
+        let plan = cpp.real_plan(n).expect("plan");
+        let mut input = cpp.buffer(2 * n).expect("buffer");
+        for (d, p) in input.as_mut_slice().as_chunks_mut::<2>().0.iter_mut().zip(&spectrum) {
+            d[0] = p.0;
+            d[1] = p.1;
+        }
+        let mut out = cpp.buffer(n).expect("buffer");
+        plan.inv(&mut input, &mut out).expect("transform");
+        for (got, want) in out.as_slice().iter().zip(&x) {
+            assert!((got - n as f64 * want).abs() < 1e-8, "n = {n}");
+        }
+    }
+}
+
 #[test]
 fn a_bad_length_is_a_status_not_a_crash() {
     let Some(cpp) = library() else { return };
