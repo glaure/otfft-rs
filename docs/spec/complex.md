@@ -99,7 +99,8 @@ Rules
     for every other length the plain plan. The result is the DFT as before (CFFT-2, CFFT-3), and `RealFft` and `RealDct`,
     which plan their inner transform with `new`, get it for N/2 in that range. Plans from `with_kernel`,
     `with_kernel_isa` and `with_tuning` stay plain. Speed: 1.17x to 1.33x for the complex transform from 2^20 (B32), 1.19x at 2^19 (B41); the real FFT of
-    2^21 to 2^23 takes 0.69 to 0.84 of its earlier time (B34).
+    2^21 to 2^23 takes 0.69 to 0.84 of its earlier time (B34). These are Ryzen 9 3900X figures; on a Core i7-1165G7 the
+    two-phase plan takes 1.30x to 1.61x of the time of the plain plan in the whole range (B81, D129).
     (`new_runs_the_two_phase_transform_on_one_thread_where_it_pays`,
     `the_real_fft_of_two_to_the_21_uses_it_and_matches_the_direct_sum`, `two_to_the_19_on_one_thread_matches_the_direct_sum` in `tests/threads.rs`)
 *   **CFFT-19** `[done]` `ComplexFft::new(n)` (and `with_threads(t)` for `t >= 1`) for a length that is not a power of two, has no
