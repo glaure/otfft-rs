@@ -2124,3 +2124,23 @@ B70: otfft-rs against the C++ OTFFT over the goal's range (D116): 2^4 to 2^22, b
 *   **Seen:** below 1 at 2^4 and 2^5 (complex), 2^12 and 2^18 (0.60x / 0.76x) on one thread. Largest gaps: threads below 2^19, where otfft-rs stays on one thread (`THREADS_MIN_LEN`) and the C++ library does not (complex 2^18: 2.03x to 3.10x; the real FFT at 2^19, whose half plan is 2^18: 1.65x to 2.15x forward); one thread at 2^6 and 2^7 (2.0x to 2.1x complex) and 2^8 to 2^17 (1.13x to 1.62x); the real FFT on one thread from 2^4 to 2^12 (1.28x to 2.62x). From 2^20 most cells lie between 0.9x and 1.2x.
 *   **Odd:** the C++ real inverse at 2^20 on 24 threads took 15.1 ms against 2.2 ms on 12 threads, in both runs; its ratio (0.18) is left out of the conclusions.
 *   **Not claimed:** other machines; AArch64; the scaled functions (`fwd`, `invn`, unitary).
+
+B71: threads below 2^19 where they pay (D117)
+---------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples` (7 samples of at least 10 ms, the input refilled every 64 calls): `ComplexFft::new(n).with_threads(t)` `process` forward, `Scale::None`, at 2^16 to 2^18, and `RealFft::new(n).with_threads(t)` `process_fwd` at 2^17 to 2^19, on 1 to 24 threads; built before (`main` at b2f765e) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, µs before -> after, ratio after / before; counts below `min_threads` stay on one thread in both builds):
+
+    | Transform | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 24 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex 2^16 | 217 -> 221 (1.02) | 221 -> 229 (1.04) | 222 -> 228 (1.03) | 231 -> 229 (0.99) | 235 -> 177 (0.76) | 246 -> 168 (0.68) | 230 -> 162 (0.71) | 234 -> 183 (0.78) |
+    | complex 2^17 | 552 -> 547 (0.99) | 601 -> 575 (0.96) | 596 -> 600 (1.01) | 588 -> 575 (0.98) | 586 -> 499 (0.85) | 599 -> 449 (0.75) | 583 -> 438 (0.75) | 582 -> 523 (0.90) |
+    | complex 2^18 | 1158 -> 1187 (1.03) | 1275 -> 1248 (0.98) | 1274 -> 1093 (0.86) | 1275 -> 879 (0.69) | 1230 -> 657 (0.53) | 1266 -> 647 (0.51) | 1268 -> 534 (0.42) | 1274 -> 576 (0.45) |
+    | real 2^17 | 294 -> 301 (1.02) | 288 -> 293 (1.02) | 293 -> 300 (1.02) | 294 -> 292 (0.99) | 301 -> 280 (0.93) | 301 -> 288 (0.96) | 299 -> 281 (0.94) | 297 -> 330 (1.11) |
+    | real 2^18 | 696 -> 719 (1.03) | 696 -> 715 (1.03) | 681 -> 709 (1.04) | 707 -> 720 (1.02) | 698 -> 538 (0.77) | 687 -> 557 (0.81) | 691 -> 514 (0.74) | 678 -> 570 (0.84) |
+    | real 2^19 | 1694 -> 1721 (1.02) | 1713 -> 1706 (1.00) | 1726 -> 1446 (0.84) | 1752 -> 1259 (0.72) | 1762 -> 1063 (0.60) | 1693 -> 1042 (0.62) | 1678 -> 1015 (0.61) | 1686 -> 1080 (0.64) |
+
+    The plain-plan cells (unchanged code) differ by 0.96x to 1.04x between the builds, which is the noise of these runs.
+*   **Also seen** (the probe before the rule, the two-phase transform forced with `with_threads_from(t, 0)`, ratio to the plain plan): 2^12 2.39x to 5.84x, 2^13 2.21x to 3.18x, 2^14 1.33x to 2.33x, 2^15 1.22x to 2.08x on 1 to 24 threads.
+*   **Not claimed:** other machines; the inverse transform; the comparison with the C++ library (B70 is before this change).

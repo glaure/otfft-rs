@@ -89,8 +89,8 @@ impl RealFft {
 
     /// The same plan with the complex transform of length `n / 2` on `threads` threads, where that
     /// is faster: `ComplexFft::with_threads` on the half plan (CFFT-16, RFFT-14), so from
-    /// `n = 2 * ComplexFft::THREADS_MIN_LEN` for two or more threads. The split step stays on the
-    /// calling thread. Other lengths, and `threads = 0`, stay on the plain plan.
+    /// `n = 2 * ComplexFft::THREADS_MIN_LEN` with `ComplexFft::min_threads(n / 2)` threads or more. The split
+    /// steps run on the same threads. Other lengths and counts, and `threads = 0`, stay on the plain plan.
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.half = self.half.with_threads(threads);
         self

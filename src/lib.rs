@@ -495,8 +495,24 @@ impl ComplexFft {
         Self::with_kernel_isa(n, kernel, isa)
     }
 
-    /// Shortest length that `with_threads` runs on two or more threads (D46, D48, B32).
-    pub const THREADS_MIN_LEN: usize = 1 << 19;
+    /// Shortest length that `with_threads` runs on two or more threads (D46, D48, B32; 2^16 since D117).
+    /// How many threads it needs there is `min_threads`.
+    pub const THREADS_MIN_LEN: usize = 1 << 16;
+
+    /// The fewest threads (two or more) with which `with_threads` runs a power-of-two length `n` as a
+    /// two-phase transform, where that measured faster than the plain plan (D117, B71): 6 at 2^16 and 2^17,
+    /// 3 at 2^18, 2 from 2^19; `None` below `THREADS_MIN_LEN`, where threads never paid.
+    pub const fn min_threads(n: usize) -> Option<usize> {
+        if n >= 1 << 19 {
+            Some(2)
+        } else if n >= 1 << 18 {
+            Some(3)
+        } else if n >= Self::THREADS_MIN_LEN {
+            Some(6)
+        } else {
+            None
+        }
+    }
 
     /// Shortest and longest length that `with_threads(1)` runs as a two-phase transform on one
     /// thread (D48, B32): inside it the tiles stay in the cache and the transform is faster than the
@@ -508,11 +524,18 @@ impl ComplexFft {
     pub const MIXED_TWO_PHASE_LEN: std::ops::RangeInclusive<usize> = ((1 << 19) + 1)..=16_000_000;
 
     /// The same plan as a two-phase transform on `threads` threads (`threads = 1` is one thread), where that
-    /// is faster: from `THREADS_MIN_LEN` for two or more threads, inside `SERIAL_TWO_PHASE_LEN` for one.
-    /// Other lengths, and `threads = 0`, stay on the plain plan. See `with_threads_from`.
+    /// is faster: for two or more threads where `threads >= min_threads(n)` (from `THREADS_MIN_LEN`), inside
+    /// `SERIAL_TWO_PHASE_LEN` for one. Other lengths and counts, and `threads = 0`, stay on the plain plan.
+    /// See `with_threads_from`.
     pub fn with_threads(self, threads: usize) -> Self {
-        let range = if !self.radices.is_empty() { Self::MIXED_TWO_PHASE_LEN } else if threads == 1 { Self::SERIAL_TWO_PHASE_LEN } else { Self::THREADS_MIN_LEN..=usize::MAX };
-        if range.contains(&self.n) { self.with_threads_from(threads, 0) } else { self.with_threads_from(0, 0) }
+        let pays = if !self.radices.is_empty() {
+            Self::MIXED_TWO_PHASE_LEN.contains(&self.n)
+        } else if threads == 1 {
+            Self::SERIAL_TWO_PHASE_LEN.contains(&self.n)
+        } else {
+            Self::min_threads(self.n).is_some_and(|m| threads >= m)
+        };
+        if pays { self.with_threads_from(threads, 0) } else { self.with_threads_from(0, 0) }
     }
 
     /// The same plan as a two-phase transform on `threads` threads (at least 1), whatever the
