@@ -247,10 +247,14 @@ impl Kernel {
     /// The class that `ComplexFft::new` picks for length `n` with the instruction set `isa`
     /// (D23): `Dif4` with AVX2 up to 2^19, where it was the faster one (B15), and `Dif8` for
     /// scalar stages (B6) and for the longer lengths. SSE2 follows the same rule (D40, B26). With AVX2,
-    /// 2^6 and 2^9 take `Dif8`, whose first stage has a table of its own there (D119, B72).
+    /// 2^6 and 2^9 take `Dif8` and 2^7 `Dif16`, whose first stages have a table of their own there (D119,
+    /// B72; D120, B73).
     pub fn default_for_isa(n: usize, isa: Isa) -> Kernel {
         if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && matches!(n, 64 | 512) {
             return Kernel::Dif8;
+        }
+        if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n == 128 {
+            return Kernel::Dif16;
         }
         if matches!(isa, Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma) && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
     }
@@ -376,11 +380,12 @@ pub struct ComplexFft {
     /// Whether the class is the one `new` picks (`Kernel::default_for_isa`): the tiles of a two-phase plan
     /// then get the class `new` picks for the tile length (D111); a plan with a chosen class keeps it there.
     default_kernel: bool,
-    /// The twiddle factors of the first radix-8 stage in AVX2 (D119): `exp(-2 pi i r t / n)` at
-    /// `(r - 1) * n / 8 + t` for `r` in `1..8` and `t` in `0..n / 8`, so that one 256-bit load gives those of
-    /// `t` and `t + 1`. Filled for a `Dif8` plan with AVX2 from 16 to `FIRST8_TABLE_MAX`; empty otherwise.
+    /// The twiddle factors of the first stage in AVX2, of radix `R` = 8 (`Dif8`, D119) or 16 (`Dif16`,
+    /// D120): `exp(-2 pi i r t / n)` at `(r - 1) * n / R + t` for `r` in `1..R` and `t` in `0..n / R`, so
+    /// that one 256-bit load gives those of `t` and `t + 1`. Filled for such a plan with AVX2 from `2 R`
+    /// to `FIRST_TABLE_MAX`; empty otherwise.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // filled and read with AVX2 only
-    first8: Vec<Complex>,
+    first: Vec<Complex>,
 }
 
 impl ComplexFft {
@@ -409,7 +414,7 @@ impl ComplexFft {
             let bluestein = bluestein::Bluestein::new(n)?;
             let isa = bluestein.isa();
             return Ok(ComplexFft {
-                first8: Vec::new(),
+                first: Vec::new(),
                 n,
                 kernel: Kernel::Dif4,
                 isa,
@@ -433,7 +438,7 @@ impl ComplexFft {
 
     fn mixed_plan(n: usize, radices: Vec<usize>, isa: Isa) -> Self {
         let twiddle = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        let plan = ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false, default_kernel: false, first8: Vec::new() };
+        let plan = ComplexFft { n, kernel: Kernel::Dif4, isa, twiddle, radices, bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false, default_kernel: false, first: Vec::new() };
         // the lengths where the two-phase transform on one thread is faster (D60, B46)
         plan.with_threads(1)
     }
@@ -458,9 +463,20 @@ impl ComplexFft {
 
     /// Plan for length `n` with the given algorithm class and the best instruction set of this CPU
     /// (a power of two only).
-    /// The longest plan that gets the table of the first radix-8 stage (`first8`, D119): above it the
-    /// table would cost more memory than the scalar loads it saves are worth.
-    const FIRST8_TABLE_MAX: usize = 1 << 16;
+    /// The longest plan that gets the table of its first radix-8 or radix-16 stage (`first`, D119, D120):
+    /// above it the table would cost more memory than the scalar loads it saves are worth.
+    const FIRST_TABLE_MAX: usize = 1 << 16;
+
+    /// The radix of the first stage that has a table (`first`) in a plan of class `kernel` with `isa` and
+    /// length `n`, if any (D119, D120).
+    fn first_table_radix(n: usize, kernel: Kernel, isa: Isa) -> Option<usize> {
+        let r = match kernel {
+            Kernel::Dif8 => 8,
+            Kernel::Dif16 => 16,
+            _ => return None,
+        };
+        (matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && (2 * r..=Self::FIRST_TABLE_MAX).contains(&n)).then_some(r)
+    }
 
     pub fn with_kernel(n: usize, kernel: Kernel) -> Result<Self, Error> {
         Self::with_kernel_isa(n, kernel, Isa::detect())
@@ -476,13 +492,14 @@ impl ComplexFft {
             return Err(Error::UnsupportedLength(n));
         }
         let twiddle: Vec<Complex> = (0..n).map(|k| Complex::expj(-2.0 * PI * k as f64 / n as f64)).collect();
-        let first8 = if kernel == Kernel::Dif8 && matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && (16..=Self::FIRST8_TABLE_MAX).contains(&n) {
-            let span = n / 8;
-            (1..8).flat_map(|r| (0..span).map(move |t| (r, t))).map(|(r, t)| twiddle[r * t]).collect()
-        } else {
-            Vec::new()
+        let first = match Self::first_table_radix(n, kernel, isa) {
+            Some(radix) => {
+                let span = n / radix;
+                (1..radix).flat_map(|r| (0..span).map(move |t| (r, t))).map(|(r, t)| twiddle[r * t]).collect()
+            }
+            None => Vec::new(),
         };
-        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false, default_kernel: false, first8 })
+        Ok(ComplexFft { n, kernel, isa, twiddle, radices: Vec::new(), bluestein: None, threaded: None, two_mixed: None, straight: false, small_simd: false, default_kernel: false, first })
     }
 
     /// The algorithm class of this plan; `None` for a mixed-radix plan, which has none (D44).
@@ -1195,7 +1212,7 @@ impl ComplexFft {
         {
             sse2_stage!(self, true, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, n == 8 && s >= 2, radix8_last::<SCALE>(src, dst, s, inverse, k));
-            avx2_stage!(self, s == 1 && !SCALE && self.n >= 16 && n == self.n, radix8_first(src, dst, &self.twiddle, &self.first8, inverse));
+            avx2_stage!(self, s == 1 && !SCALE && self.n >= 16 && n == self.n, radix8_first(src, dst, &self.twiddle, &self.first, inverse));
             avx2_stage!(self, self.n >= 16, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         }
         #[cfg(target_arch = "aarch64")]
@@ -1209,6 +1226,7 @@ impl ComplexFft {
         {
             sse2_stage!(self, true, radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, n == 16 && s >= 2, radix16_last::<SCALE>(src, dst, s, inverse, k));
+            avx2_stage!(self, s == 1 && !SCALE && self.n >= 32 && n == self.n, radix16_first(src, dst, &self.twiddle, &self.first, inverse));
             avx2_stage!(self, s >= 2, radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         }
         #[cfg(target_arch = "aarch64")]
@@ -1371,21 +1389,26 @@ impl ComplexFft {
 #[cfg(test)]
 mod tests {
 
-    /// D119: the table of the first radix-8 stage is filled for a `Dif8` plan with AVX2 from 16 to
-    /// `FIRST8_TABLE_MAX`, holds `exp(-2 pi i r t / n)` at `(r - 1) n / 8 + t`, and is empty otherwise.
+    /// D119, D120: the table of the first stage is filled for a `Dif8` plan with AVX2 from 16 and a `Dif16`
+    /// plan from 32, to `FIRST_TABLE_MAX`; it holds `exp(-2 pi i r t / n)` at `(r - 1) n / R + t` (`R` the
+    /// radix) and is empty otherwise.
     #[test]
-    fn the_first8_table_is_filled_where_its_stage_runs() {
+    fn the_first_stage_table_is_filled_where_its_stage_runs() {
         for isa in [Isa::Avx2, Isa::Avx2Fma, Isa::Sse2, Isa::Scalar].into_iter().filter(|i| i.is_available()) {
             for log2 in 3..=17 {
                 let n = 1usize << log2;
-                for kernel in [Kernel::Dif4, Kernel::Dif8, Kernel::Dit8] {
+                for kernel in [Kernel::Dif4, Kernel::Dif8, Kernel::Dif16, Kernel::Dit8, Kernel::Dit16] {
                     let plan = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();
-                    let filled = kernel == Kernel::Dif8
-                        && matches!(isa, Isa::Avx2 | Isa::Avx2Fma)
-                        && (16..=ComplexFft::FIRST8_TABLE_MAX).contains(&n);
-                    assert_eq!(plan.first8.len(), if filled { 7 * n / 8 } else { 0 }, "{kernel:?} {isa:?} 2^{log2}");
-                    for (i, w) in plan.first8.iter().enumerate() {
-                        let (r, t) = (i / (n / 8) + 1, i % (n / 8));
+                    let avx2 = matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n <= ComplexFft::FIRST_TABLE_MAX;
+                    let radix = match kernel {
+                        Kernel::Dif8 if avx2 && n >= 16 => 8,
+                        Kernel::Dif16 if avx2 && n >= 32 => 16,
+                        _ => 0,
+                    };
+                    let want = n.checked_div(radix).map_or(0, |span| (radix - 1) * span);
+                    assert_eq!(plan.first.len(), want, "{kernel:?} {isa:?} 2^{log2}");
+                    for (i, w) in plan.first.iter().enumerate() {
+                        let (r, t) = (i / (n / radix) + 1, i % (n / radix));
                         assert_eq!(*w, plan.twiddle[r * t]);
                     }
                 }

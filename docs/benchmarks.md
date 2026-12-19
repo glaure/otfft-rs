@@ -2174,3 +2174,33 @@ B72: AVX2 radix-8 first stage, its table, twiddle-free last stages, `Dif8` at 2^
     The lengths whose code did not change (complex 2^4, 2^5, 2^8, 2^10, 2^11; real 2^5, 2^6, 2^8, 2^9, 2^11, 2^12) differ by 0.93x to 1.19x between the builds, the same in all three rounds (complex 2^11 1.15x to 1.25x). Run in a plain loop (`perf stat`, the default plan at 2^10 and 2^11, `Scale::Length`), both builds take the same cycles and instructions within 0.5%, so these differences come from where the code and the buffers land in each build, not from the change.
 *   **Also seen** (a scratch run before the default changed, ns forward): `Dif8` at 2^6 165 (`main`) -> 107 (last stages) -> 83 to 88 (first stage) -> 74 to 77 (table); with the twiddle factors hoisted out of the loops (wrong results, an upper bound) the default plan at 2^6 took 105 ns before and after, `Dif8` 92.
 *   **Not claimed:** other machines; SSE2, NEON and scalar plans; threads.
+
+B73: AVX2 radix-16 first stage with its table, radix-16 stages in two halves, `Dif16` at 2^7 (D120)
+---------------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept): one thread, `ComplexFft::new(n)` `process`, `Scale::None`, at 2^4 to 2^11, and `RealFft::new(n)` `process_fwd` / `process_inv` at 2^5 to 2^12, forward and inverse, against the C++ library's `fwd0` / `inv`; built before (`main` at b6c29e4) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--|--|--:|--|--|--:|--|
+    | complex 2^4 | 14 -> 14 (1.02) | 18 | 0.79 -> 0.80 | 15 -> 15 (1.01) | 19 | 0.77 -> 0.78 |
+    | complex 2^5 | 31 -> 45 (1.46) | 33 | 0.94 -> 1.37 | 32 -> 38 (1.20) | 35 | 0.90 -> 1.08 |
+    | complex 2^6 | 79 -> 83 (1.05) | 60 | 1.33 -> 1.39 | 79 -> 85 (1.08) | 62 | 1.26 -> 1.36 |
+    | complex 2^7 | 237 -> 185 (0.78) | 129 | 1.84 -> 1.44 | 242 -> 186 (0.77) | 138 | 1.75 -> 1.34 |
+    | complex 2^8 | 381 -> 383 (1.00) | 306 | 1.25 -> 1.25 | 383 -> 387 (1.01) | 327 | 1.17 -> 1.18 |
+    | complex 2^9 | 936 -> 946 (1.01) | 656 | 1.43 -> 1.44 | 962 -> 970 (1.01) | 693 | 1.39 -> 1.40 |
+    | complex 2^10 | 1974 -> 2161 (1.09) | 1546 | 1.28 -> 1.40 | 2014 -> 2186 (1.09) | 1610 | 1.25 -> 1.36 |
+    | complex 2^11 | 5296 -> 4637 (0.88) | 3495 | 1.52 -> 1.33 | 5376 -> 4732 (0.88) | 3630 | 1.48 -> 1.30 |
+    | real 2^5 | 58 -> 58 (0.99) | 34 | 1.71 -> 1.69 | 86 -> 85 (0.99) | 42 | 2.05 -> 2.03 |
+    | real 2^6 | 121 -> 112 (0.93) | 65 | 1.85 -> 1.72 | 147 -> 130 (0.88) | 73 | 2.02 -> 1.78 |
+    | real 2^7 | 183 -> 184 (1.01) | 103 | 1.77 -> 1.78 | 198 -> 208 (1.05) | 116 | 1.71 -> 1.79 |
+    | real 2^8 | 439 -> 375 (0.85) | 226 | 1.94 -> 1.66 | 423 -> 363 (0.86) | 238 | 1.78 -> 1.52 |
+    | real 2^9 | 728 -> 721 (0.99) | 476 | 1.53 -> 1.52 | 732 -> 745 (1.02) | 535 | 1.37 -> 1.39 |
+    | real 2^10 | 1597 -> 1656 (1.04) | 974 | 1.64 -> 1.70 | 1595 -> 1580 (0.99) | 1134 | 1.41 -> 1.39 |
+    | real 2^11 | 3288 -> 3316 (1.01) | 2212 | 1.49 -> 1.50 | 3442 -> 3447 (1.00) | 2590 | 1.33 -> 1.33 |
+    | real 2^12 | 7284 -> 7387 (1.01) | 4749 | 1.53 -> 1.56 | 7440 -> 7468 (1.00) | 5436 | 1.37 -> 1.37 |
+
+    The changed plans are the complex 2^7 and the real 2^8 (its half plan is 2^7). Of the others, complex 2^5 took 1.46x forward and 1.20x inverse in this binary, in all three rounds, and complex 2^10 1.09x, complex 2^11 0.88x. Run in a plain loop (`perf stat`, the default plan at 2^5 and 2^10, `Scale::Length`), both builds take the same instructions and cycles within 1%, so, as in B72, these differences come from where code and buffers land in each build.
+*   **Also seen** (scratch runs, ns forward): `Dif16` at 2^7 645 (`main`) -> 227 to 235 (first stage with table) -> 186 to 197 (both stages in halves); at 2^8 about 600 -> 405 to 435, against 380 to 400 for `Dif4`; at 2^11 13 to 14 µs against 5 for `Dif4` (the middle stage).
+*   **Not claimed:** other machines; SSE2, NEON and scalar plans; threads.
