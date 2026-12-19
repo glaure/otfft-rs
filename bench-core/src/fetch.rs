@@ -244,6 +244,40 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(base.join("otfft-bench"))
 }
 
+/// The libraries downloaded into `dir/cpp/<tag>/`, newest release first (D132): `v11.6.0` before
+/// `v11.6.0-rc4` before `v11.6.0-rc3` before `v11.5.0`; a folder whose name is no version comes last,
+/// one without the library of this system is left out. The app loads the first that loads at start.
+pub fn downloaded(dir: &Path) -> Vec<PathBuf> {
+    let name = format!("{}otfft_c{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let Ok(entries) = std::fs::read_dir(dir.join("cpp")) else { return Vec::new() };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path().join(&name);
+            path.is_file().then(|| (e.file_name().to_string_lossy().into_owned(), path))
+        })
+        .collect();
+    found.sort_by(|a, b| tag_key(&b.0).cmp(&tag_key(&a.0)).then_with(|| a.0.cmp(&b.0)));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// The order of a release tag such as `v11.6.0-rc4`: `None` for a name that is no version (it sorts
+/// first, so last when the order is turned round), then the numbers, then a release before its
+/// pre-releases, then the number of the pre-release.
+fn tag_key(tag: &str) -> Option<(Vec<u64>, bool, u64)> {
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    let (numbers, pre) = match tag.split_once('-') {
+        Some((n, p)) => (n, Some(p)),
+        None => (tag, None),
+    };
+    let numbers = numbers.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    let pre_number = match pre {
+        None => 0,
+        Some(p) => p.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '.').parse().unwrap_or(0),
+    };
+    Some((numbers, pre.is_none(), pre_number))
+}
+
 /// Fetches every file of `plan` into `dir/cpp/<tag>/` and returns the path of the library. A file that
 /// is already there and matches is not fetched again; a file that does not match is not stored. The
 /// bytes are checked in memory and written to a temporary name first, so a stored file is a checked one.

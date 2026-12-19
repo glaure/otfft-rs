@@ -59,6 +59,27 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     d
 }
 
+/// D132: the downloaded libraries are offered newest release first; a folder without this system's
+/// library is left out, one whose name is no version comes last.
+#[test]
+fn downloaded_libraries_come_newest_release_first() {
+    let dir = temp_dir("downloaded");
+    assert!(fetch::downloaded(&dir).is_empty(), "no folder, no library");
+    let name = format!("{}otfft_c{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    for tag in ["v11.5.0", "v11.6.0-rc3", "v11.6.0-rc10", "v11.6.0", "v11.10.0-rc1", "local", "v11.6.0-rc4"] {
+        let d = dir.join("cpp").join(tag);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(&name), b"").unwrap();
+    }
+    std::fs::create_dir_all(dir.join("cpp").join("v12.0.0")).unwrap();
+    let tags: Vec<String> = fetch::downloaded(&dir)
+        .iter()
+        .map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(tags, ["v11.10.0-rc1", "v11.6.0", "v11.6.0-rc10", "v11.6.0-rc4", "v11.6.0-rc3", "v11.5.0", "local"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn only_a_prerelease_is_found_when_that_is_all_there_is_and_it_is_not_asked_for() {
     let http = releases(LIST);

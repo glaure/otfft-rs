@@ -764,6 +764,20 @@ impl App {
         }
     }
 
+    /// Loads the newest C++ library this app downloaded into `dir` that loads, as the window opens
+    /// (D132); without one the C++ row stays as it was.
+    pub fn find_cpp(&mut self, dir: &std::path::Path) {
+        for path in fetch::downloaded(dir) {
+            if let Ok(c) = Cpp::load(&path) {
+                self.cpp_path = path.display().to_string();
+                self.cpp_message = Note::new(Tone::Ok, format!("Found {} (downloaded).", c.version()));
+                self.cpp = Some(Arc::new(c));
+                self.use_cpp = true;
+                return;
+            }
+        }
+    }
+
     /// Loads the library at `cpp_path`, or says why not (UI-22).
     fn load_cpp(&mut self) {
         match Cpp::load(std::path::Path::new(self.cpp_path.trim())) {
@@ -2012,6 +2026,37 @@ mod tests {
             app.poll();
         }
         assert!(app.profile.unwrap().measurements.iter().all(|m| m.library != FFTW));
+    }
+
+    /// D132: as the window opens, the newest downloaded library that loads is loaded; one that does not
+    /// load is passed over, and with none the C++ row stays *Not loaded*.
+    #[test]
+    fn a_downloaded_cpp_library_is_loaded_at_start() {
+        let dir = std::env::temp_dir().join(format!("otfft-bench-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::new();
+        app.find_cpp(&dir);
+        assert!(app.cpp.is_none());
+        assert_eq!(app.cpp_message.text, "Not loaded.");
+        let name = format!("{}otfft_c{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+        let broken = dir.join("cpp").join("v99.0.0");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join(&name), b"not a library").unwrap();
+        app.find_cpp(&dir);
+        assert!(app.cpp.is_none(), "a file that does not load is passed over");
+        if let Some(lib) = std::env::var_os("OTFFT_C_LIBRARY") {
+            let good = dir.join("cpp").join("v11.6.0-rc4");
+            std::fs::create_dir_all(&good).unwrap();
+            std::fs::copy(lib, good.join(&name)).unwrap();
+            app.find_cpp(&dir);
+            assert!(app.cpp.is_some(), "{:?}", app.cpp_message);
+            assert_eq!(app.cpp_message.tone, Tone::Ok);
+            assert_eq!(PathBuf::from(&app.cpp_path), good.join(&name));
+        } else {
+            eprintln!("OTFFT_C_LIBRARY not set: the loading part skipped");
+        }
+        app.cpp = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// D126: the window's *Backend* choice is used by the run and recorded in the profile; a backend the
