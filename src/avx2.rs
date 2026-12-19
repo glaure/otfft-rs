@@ -318,7 +318,7 @@ macro_rules! stages {
         /// The first stage of `radix8_stage` (`s = 1`, `n` the length of the plan, at least 16): the
         /// butterflies `t` and `t + 1` (`t` even) in one vector, each lane with its own twiddle factors,
         /// as a plain loop over the pairs (no tiles, no arrays of vectors). Same arithmetic as the stage.
-        /// `table` is the plan's `first8` (D119) or empty: with it the factors of a pair come in one load
+        /// `table` is the plan's `first` (D119) or empty: with it the factors of a pair come in one load
         /// per `r`, without it from `twiddle` by two scalar loads.
         ///
         /// # Safety
@@ -369,6 +369,90 @@ macro_rules! stages {
                         store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(o[2 * i], o[2 * i + 1]));
                     }
                 }
+            }
+        }
+
+        /// The first stage of `radix16_stage` (`s = 1`, `n` the length of the plan, at least 32), as
+        /// `radix8_first`: the butterflies `t` and `t + 1` (`t` even) in one vector, a plain loop over the
+        /// pairs, the arithmetic of the stage. `table` is the plan's `first` (D120) or empty: with it the
+        /// factors of a pair come in one load per `r`, without it from `twiddle` by two scalar loads.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix16_first(src: &[Complex], dst: &mut [Complex], twiddle: &[Complex], table: &[Complex], inverse: bool) {
+            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+            let n = twiddle.len();
+            assert!(n >= 32 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
+            let span = n / 16; // even
+            let with_table = table.len() == 15 * span;
+            let (sp, dp, tp) = (src.as_ptr(), dst.as_mut_ptr(), table.as_ptr());
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+            let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
+            let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
+            for t in (0..span).step_by(2) {
+                // the even outputs, then the odd ones, so that only eight vectors are alive at a time
+                // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `16 * span = n`.
+                let x = |j: usize| unsafe { load(sp.add(j * span + t)) };
+                let tw = |rr: usize, v: __m256d| {
+                    let (wr, wi) = if with_table {
+                        // SAFETY: `(rr - 1) * span + t + 1 < 15 * span`, the checked length of `table`.
+                        let w = unsafe { load(tp.add((rr - 1) * span + t)) };
+                        (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg))
+                    } else {
+                        twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse)
+                    };
+                    mul(v, wr, wi)
+                };
+                // output `rr` of `t` (low lane) and of `t + 1` (high lane)
+                let put = |rr: usize, v: __m256d| {
+                    // SAFETY: `16 * (t + 1) + rr < 16 * span = n`.
+                    unsafe { store_halves(dp.add(16 * t + rr), dp.add(16 * (t + 1) + rr), v) }
+                };
+                let even = dft8(std::array::from_fn(|j| _mm256_add_pd(x(j), x(j + 8))), inverse);
+                for (i, v) in even.into_iter().enumerate() {
+                    put(2 * i, if i == 0 { v } else { tw(2 * i, v) });
+                }
+                // the odd half reads the input again (from the cache) through a pointer the optimiser cannot
+                // follow, rather than keeping the loads of the even half alive across it, which spilled them
+                let sp2 = std::hint::black_box(sp);
+                let x = |j: usize| unsafe { load(sp2.add(j * span + t)) };
+                let odd = dft8(
+                    std::array::from_fn(|j| {
+                        let d = _mm256_sub_pd(x(j), x(j + 8));
+                        // times exp(-+2 pi i j / 16), as in `radix16_stage`
+                        match j {
+                            0 => d,
+                            1 => mc(d, C1, S1),
+                            2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                            3 => mc(d, S1, C1),
+                            4 => mul_j(d, inverse),
+                            5 => mc(d, -S1, C1),
+                            6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                            _ => mc(d, -C1, S1),
+                        }
+                    }),
+                    inverse,
+                );
+                for (i, v) in odd.into_iter().enumerate() {
+                    put(2 * i + 1, tw(2 * i + 1, v));
+                }
+            }
+        }
+
+        /// Stores the low 128 bits of `v` at `lo` and the high 128 bits at `hi`: one `Complex` each.
+        ///
+        /// # Safety
+        /// `lo` and `hi` must each point to a writable `Complex` (16 bytes).
+        #[inline]
+        #[target_feature(enable = $features)]
+        unsafe fn store_halves(lo: *mut Complex, hi: *mut Complex, v: __m256d) {
+            // SAFETY: by the caller, 16 bytes are writable at each pointer.
+            unsafe {
+                _mm_storeu_pd(lo as *mut f64, _mm256_castpd256_pd128(v));
+                _mm_storeu_pd(hi as *mut f64, _mm256_extractf128_pd::<1>(v));
             }
         }
 
@@ -423,30 +507,39 @@ macro_rules! stages {
             let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
             let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
             for q in (0..s).step_by(2) {
+                // the even outputs, then the odd ones, so that only eight vectors are alive at a time
                 // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `16 * s`, the asserted length.
-                let x: [__m256d; 16] = std::array::from_fn(|j| unsafe { load(sp.add(q + j * s)) });
-                let a: [__m256d; 8] = std::array::from_fn(|j| _mm256_add_pd(x[j], x[j + 8]));
-                let b: [__m256d; 8] = std::array::from_fn(|j| {
-                    let d = _mm256_sub_pd(x[j], x[j + 8]);
-                    // times exp(-+2 pi i j / 16), as in `radix16_stage`
-                    match j {
-                        0 => d,
-                        1 => mc(d, C1, S1),
-                        2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
-                        3 => mc(d, S1, C1),
-                        4 => mul_j(d, inverse),
-                        5 => mc(d, -S1, C1),
-                        6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
-                        _ => mc(d, -C1, S1),
-                    }
-                });
-                let (even, odd) = (dft8(a, inverse), dft8(b, inverse));
-                for i in 0..8 {
-                    // SAFETY: `q + (2 i + 1) s + 1 < 16 * s`, the asserted length.
-                    unsafe {
-                        store(dp.add(q + 2 * i * s), scale_if::<SCALE>(even[i], kv));
-                        store(dp.add(q + (2 * i + 1) * s), scale_if::<SCALE>(odd[i], kv));
-                    }
+                let x = |j: usize| unsafe { load(sp.add(q + j * s)) };
+                // SAFETY: `q + rr s + 1 < 16 * s`, the asserted length, for `rr < 16`.
+                let put = |rr: usize, v: __m256d| unsafe { store(dp.add(q + rr * s), scale_if::<SCALE>(v, kv)) };
+                let even = dft8(std::array::from_fn(|j| _mm256_add_pd(x(j), x(j + 8))), inverse);
+                for (i, v) in even.into_iter().enumerate() {
+                    put(2 * i, v);
+                }
+                // the odd half reads the input again (from the cache) through a pointer the optimiser cannot
+                // follow, rather than keeping the loads of the even half alive across it, which spilled them
+                let sp2 = std::hint::black_box(sp);
+                // SAFETY: as `x` above.
+                let x = |j: usize| unsafe { load(sp2.add(q + j * s)) };
+                let odd = dft8(
+                    std::array::from_fn(|j| {
+                        let d = _mm256_sub_pd(x(j), x(j + 8));
+                        // times exp(-+2 pi i j / 16), as in `radix16_stage`
+                        match j {
+                            0 => d,
+                            1 => mc(d, C1, S1),
+                            2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                            3 => mc(d, S1, C1),
+                            4 => mul_j(d, inverse),
+                            5 => mc(d, -S1, C1),
+                            6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                            _ => mc(d, -C1, S1),
+                        }
+                    }),
+                    inverse,
+                );
+                for (i, v) in odd.into_iter().enumerate() {
+                    put(2 * i + 1, v);
                 }
             }
         }

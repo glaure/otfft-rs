@@ -162,10 +162,11 @@ Rules
     (CFFT-13).
 *   **CFFT-12** `[done]` The algorithm class is chosen with `ComplexFft::with_kernel(n, Kernel)`;
     `kernel()` returns it (`None` for a mixed-radix plan). `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
-    up to 2^19, `Dif8` otherwise (D40); with AVX2, 2^6 and 2^9 take `Dif8` (D119:
-    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). A `Dif8` plan with AVX2 from 16
-    to 2^16 keeps a table for its first stage (`the_first8_table_is_filled_where_its_stage_runs` in `src/lib.rs`); above
-    that it builds those factors from the plan's table (`dif8_above_the_first_stage_table_matches_the_direct_sum`). Every
+    up to 2^19, `Dif8` otherwise (D40); with AVX2, 2^6 and 2^9 take `Dif8` (D119) and 2^7 `Dif16` (D120:
+    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). A `Dif8` plan with AVX2 from 16,
+    and a `Dif16` plan from 32, to 2^16 keeps a table for its first stage (`the_first_stage_table_is_filled_where_its_stage_runs`
+    in `src/lib.rs`); above that it builds those factors from the plan's table
+    (`dif8_and_dif16_above_the_first_stage_table_match_the_direct_sum`). Every
     class (`Kernel::ALL`: `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8`, `Dit16`) gives the result of CFFT-2 and CFFT-3 in every bin, for lengths 1 to
     2^11, and in a spread of bins up to 2^15; a length that is not a power of two is refused for
     every class (`with_kernel`). (`every_kernel_matches_the_direct_sum`,
