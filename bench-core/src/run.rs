@@ -787,6 +787,7 @@ fn run_events(
             pinned_cpu: conditions.pinned_cpu,
             priority_raised: conditions.priority_raised,
             power,
+            cpp_backend: options.cpp.as_ref().map(|c| c.requested_backend().name().to_string()),
         },
         libraries,
         measurements,

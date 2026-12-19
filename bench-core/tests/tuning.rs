@@ -29,6 +29,7 @@ fn profile(rows: Vec<Measurement>) -> Profile {
         pinned_cpu: None,
         priority_raised: false,
         power: Default::default(),
+        cpp_backend: None,
     };
     Profile::new(MachineInfo::detect(), settings, vec![], rows)
 }

@@ -6,7 +6,7 @@
 use crate::style::{self, Note, Tone, hint, lib_color, lib_name, section, status};
 use egui::RichText;
 use egui_plot::{Bar, BarChart, GridMark, HLine, HoverPosition, Legend, Line, Plot, PlotPoints, Points};
-use otfft_bench_core::cpp::Cpp;
+use otfft_bench_core::cpp::{Backend, Cpp};
 use otfft_bench_core::custom::Custom;
 use otfft_bench_core::fetch;
 use otfft_bench_core::fftw::{self, Fftw};
@@ -247,6 +247,7 @@ impl App {
             pinned_cpu: None,
             priority_raised: false,
             power: Default::default(),
+            cpp_backend: self.cpp.as_ref().filter(|_| self.use_cpp).map(|c| c.requested_backend().name().to_string()),
         };
         let repeat = repeat_of.is_some();
         let partial = repeat_of.unwrap_or_else(|| Profile::new(self.machine.clone(), settings, Vec::new(), Vec::new()));
@@ -570,6 +571,7 @@ impl App {
     fn libraries_section(&mut self, ui: &mut egui::Ui) {
         let running = self.is_running();
         let (mut get_cpp, mut get_fftw, mut pick) = (false, false, None);
+        let mut cpp_backend = None;
         section(ui, "Compare with", |ui| {
             ui.add_enabled_ui(!running, |ui| {
                 library_header(ui, "rustfft", "RustFFT and realfft", "built in");
@@ -582,6 +584,9 @@ impl App {
                 get_cpp = action == Some(LibAction::Get);
                 if action == Some(LibAction::Choose) {
                     pick = Some(Pick::Cpp);
+                }
+                if let Some(cpp) = &self.cpp {
+                    cpp_backend = backend_choice(ui, cpp);
                 }
                 self.cpp_message.show(ui);
                 ui.separator();
@@ -598,6 +603,9 @@ impl App {
         });
         self.get.open |= get_cpp;
         self.fftw_get.open |= get_fftw;
+        if let Some(b) = cpp_backend {
+            self.set_cpp_backend(b);
+        }
         if let Some(p) = pick {
             self.choose_file(p);
         }
@@ -768,6 +776,18 @@ impl App {
                 self.cpp = None;
                 self.cpp_message = Note::new(Tone::Error, e.to_string());
             }
+        }
+    }
+
+    /// Loads the library again with every plan asking for `backend` (D117). On an error the library and
+    /// its backend stay as they were and the message says why.
+    fn set_cpp_backend(&mut self, backend: Backend) {
+        match Cpp::load(std::path::Path::new(self.cpp_path.trim())).and_then(|c| c.with_backend(backend)) {
+            Ok(c) => {
+                self.cpp = Some(Arc::new(c));
+                self.cpp_message = Note::new(Tone::Ok, format!("Plans ask for backend {}.", backend.name()));
+            }
+            Err(e) => self.cpp_message = Note::new(Tone::Error, e.to_string()),
         }
     }
 
@@ -1006,6 +1026,25 @@ fn library_actions(ui: &mut egui::Ui, loaded: bool, use_it: &mut bool, can_pick:
         }
     });
     action
+}
+
+/// The backend the C++ library's plans ask for (D117): the ones this library can run on this CPU, `auto`
+/// first. Returns a new choice.
+fn backend_choice(ui: &mut egui::Ui, cpp: &Cpp) -> Option<Backend> {
+    let current = cpp.requested_backend();
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.label("Backend");
+        egui::ComboBox::from_id_salt("cpp-backend").selected_text(current.name()).show_ui(ui, |ui| {
+            for &b in Backend::ALL.iter().filter(|&&b| cpp.backend_available(b)) {
+                if ui.selectable_label(b == current, b.name()).clicked() && b != current {
+                    chosen = Some(b);
+                }
+            }
+        });
+        hint(ui, "auto: the library's choice, AVX-512 first from rc4");
+    });
+    chosen
 }
 
 /// Label and value pairs in two columns, for the facts of a dialog.
@@ -1893,7 +1932,7 @@ mod tests {
             row(FFTW, None, None, 2, 45.0),
             row("rustfft", None, None, 1, 95.0),
         ];
-        let settings = Settings { preset: "profile".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false, power: Default::default() };
+        let settings = Settings { preset: "profile".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false, power: Default::default(), cpp_backend: None };
         let p = Profile::new(machine, settings, Vec::new(), rows);
         let got: Vec<(String, Vec<(usize, f64)>)> =
             thread_series(&p, "complex").into_iter().map(|s| (s.label, s.ns.into_iter().collect())).collect();
@@ -1929,7 +1968,7 @@ mod tests {
             row("otfft-rs", 64, None),
             row("rustfft", 64, Some(900.0)),
         ];
-        let settings = Settings { preset: "quick".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false, power: Default::default() };
+        let settings = Settings { preset: "quick".to_string(), kinds: vec![], lengths: vec![], pin_and_raise: false, pinned_cpu: None, priority_raised: false, power: Default::default(), cpp_backend: None };
         let p = Profile::new(MachineInfo::detect(), settings, Vec::new(), rows);
         let got = relative_times(&p, "complex", &["otfft-rs", "rustfft"], &[16, 60, 64]);
         assert_eq!(got, vec![vec![(0, 1.0), (1, 1.0)], vec![(0, 1.5), (1, 0.5)]], "no bars where otfft-rs has no time");
@@ -1973,6 +2012,39 @@ mod tests {
             app.poll();
         }
         assert!(app.profile.unwrap().measurements.iter().all(|m| m.library != FFTW));
+    }
+
+    /// D117: the window's *Backend* choice is used by the run and recorded in the profile; a backend the
+    /// library cannot run is refused and the old one stays.
+    #[test]
+    fn a_cpp_backend_chosen_in_the_window_is_used_and_recorded() {
+        let Some(path) = std::env::var_os("OTFFT_C_LIBRARY") else {
+            eprintln!("OTFFT_C_LIBRARY not set: skipped");
+            return;
+        };
+        let mut app = App::new();
+        app.cpp_path = PathBuf::from(path).display().to_string();
+        app.load_cpp();
+        let picked = Backend::from_name(app.cpp.as_ref().unwrap().complex_plan(256).unwrap().isa()).unwrap();
+        app.set_cpp_backend(picked);
+        assert_eq!(app.cpp_message.tone, Tone::Ok, "{:?}", app.cpp_message);
+        let unavailable = Backend::ALL.iter().copied().find(|&b| !app.cpp.as_ref().unwrap().backend_available(b));
+        if let Some(b) = unavailable {
+            app.set_cpp_backend(b);
+            assert_eq!(app.cpp_message.tone, Tone::Error);
+            assert_eq!(app.cpp.as_ref().unwrap().requested_backend(), picked, "the old backend stays");
+        }
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.start_with(&ctx, complex_jobs(&[256]), 0.0005);
+        while app.is_running() {
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll();
+        }
+        let profile = app.profile.unwrap();
+        assert_eq!(profile.settings.cpp_backend.as_deref(), Some(picked.name()));
+        let row = profile.measurements.iter().find(|m| m.library == CPP).expect("a C++ row");
+        assert_eq!(row.isa.as_deref().and_then(Backend::from_name), Some(picked));
     }
 
     #[test]

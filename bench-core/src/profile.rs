@@ -50,6 +50,10 @@ pub struct Settings {
     /// Power source and plan, allowed CPUs, core kind and throttling of the run (UI-5, D91).
     #[serde(default)]
     pub power: crate::power::Power,
+    /// The backend the C++ OTFFT's plans were asked for (`auto`, `avx2`, `avx512`, ...; D117), when the run
+    /// had the library. Each C++ row's `isa` is the backend the plan really used.
+    #[serde(default)]
+    pub cpp_backend: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
