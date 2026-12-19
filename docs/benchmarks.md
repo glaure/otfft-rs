@@ -2014,3 +2014,52 @@ B67: phase 1's gather with software prefetch or an AVX2 copy (D114, rejected)
 
     `main` took 11.0 to 11.3 ms at 2^20 on one thread (@16). Ratios within 0.95 to 1.05 are noise (B65).
 *   **Not claimed:** other machines; 12 and 24 threads.
+
+B68: otfft-rs, the C++ OTFFT and FFTW on 1 to 24 threads after D111 to D113
+---------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, `main` at 081f7b5 (D113). C++ OTFFT `v11.6.0-rc3` (`libotfft_c.so`, the release's Linux build, backend `AUTO`), FFTW `fftw-3.3.10-sse2-avx` with `libfftw3_threads`.
+*   **Command:** the scratch example of B63 (not kept): `otfft_bench_core::run::measure_scoped` for one thread and `thread_rows` / `real_thread_rows` with both libraries loaded for 4, 12 and 24 threads, 50 ms samples, 7 samples each; forward (`fwd0`, FFTW r2c for the real transform), results checked against RustFFT and `realfft`; two runs. None wrong; 5 of 168 rows flagged noisy (UI-5).
+*   **Result** (mean of the two medians, ms; the ratios are otfft-rs / the other library; the last column is B63's otfft-rs / C++):
+
+    Complex transform:
+
+    | N | threads | otfft-rs | C++ OTFFT | FFTW | / C++ | / FFTW | / C++ in B63 |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^19 | 1 | 5.40 | 5.65 | 5.29 | 0.96 | 1.02 | 1.14 |
+    | 2^19 | 4 | 2.45 | 1.61 | 2.29 | 1.52 | 1.07 | 1.55 |
+    | 2^19 | 12 | 1.66 | 1.35 | 1.14 | 1.23 | 1.46 | 1.18 |
+    | 2^19 | 24 | 1.60 | 1.40 | 1.03 | 1.14 | 1.55 | 1.27 |
+    | 2^20 | 1 | 15.04 | 9.77 | 11.90 | 1.54 | 1.26 | 1.76 |
+    | 2^20 | 4 | 3.19 | 3.17 | 3.87 | 1.01 | 0.82 | 1.50 |
+    | 2^20 | 12 | 2.51 | 1.97 | 3.19 | 1.27 | 0.79 | 1.19 |
+    | 2^20 | 24 | 2.25 | 1.94 | 2.86 | 1.16 | 0.78 | 1.21 |
+    | 2^21 | 1 | 21.18 | 19.08 | 26.10 | 1.11 | 0.81 | 1.63 |
+    | 2^21 | 4 | 8.52 | 7.21 | 8.51 | 1.18 | 1.00 | 1.69 |
+    | 2^21 | 12 | 6.38 | 5.85 | 7.72 | 1.09 | 0.83 | 1.41 |
+    | 2^21 | 24 | 6.01 | 5.39 | 7.73 | 1.11 | 0.78 | 1.56 |
+    | 2^22 | 1 | 46.52 | 39.50 | 53.41 | 1.18 | 0.87 | 1.84 |
+    | 2^22 | 4 | 21.36 | 17.04 | 20.92 | 1.25 | 1.02 | 2.09 |
+    | 2^22 | 12 | 12.07 | 11.48 | 20.88 | 1.05 | 0.58 | 1.97 |
+    | 2^22 | 24 | 12.14 | 10.76 | 20.50 | 1.13 | 0.59 | 2.03 |
+
+    Real transform (otfft-rs and the C++ OTFFT write N bins, FFTW N/2 + 1, RFFT-1):
+
+    | N | threads | otfft-rs | C++ OTFFT | FFTW | / C++ | / FFTW | / C++ in B63 |
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^20 | 1 | 6.46 | 5.05 | 4.23 | 1.28 | 1.53 | 1.51 |
+    | 2^20 | 4 | 2.51 | 2.09 | 2.42 | 1.20 | 1.04 | 1.16 |
+    | 2^20 | 12 | 1.86 | 1.77 | 2.06 | 1.05 | 0.90 | 1.06 |
+    | 2^20 | 24 | 1.97 | 1.66 | 2.00 | 1.19 | 0.98 | 1.25 |
+    | 2^21 | 1 | 14.69 | 12.31 | 10.18 | 1.19 | 1.44 | 1.52 |
+    | 2^21 | 4 | 5.60 | 5.38 | 6.58 | 1.04 | 0.85 | 1.24 |
+    | 2^21 | 12 | 4.23 | 3.81 | 5.83 | 1.11 | 0.73 | 1.04 |
+    | 2^21 | 24 | 5.03 | 4.26 | 5.53 | 1.18 | 0.91 | 1.22 |
+    | 2^22 | 1 | 26.96 | 25.44 | 23.63 | 1.06 | 1.14 | 1.45 |
+    | 2^22 | 4 | 14.36 | 12.12 | 12.56 | 1.18 | 1.14 | 1.44 |
+    | 2^22 | 12 | 11.33 | 10.40 | 13.15 | 1.09 | 0.86 | 1.35 |
+    | 2^22 | 24 | 11.80 | 10.24 | 12.81 | 1.15 | 0.92 | 1.42 |
+
+*   **Seen:** at 2^21 and 2^22 otfft-rs takes 1.04x to 1.25x of the C++ OTFFT's time on every thread count (B63: 1.41x to 2.09x for the complex transform). At 2^19 on one thread it takes 0.96x. Against FFTW the complex transform takes 0.58x to 0.83x from 2^20 on 12 and 24 threads. Largest gaps left: 2^19 on 4 threads, 1.52x (B63: 1.55x), and 2^20 on one thread, 1.54x.
+*   **Runs differ:** by up to about 10% in most cells, but the complex transform of otfft-rs at 2^20 on one thread took 16.73 and 13.35 ms, and on 12 threads 3.24 and 1.78 ms; at 2^19 on 4 threads FFTW took 2.91 and 1.66 ms. The direct timing of B66 gave 11.2 to 11.5 ms for the complex transform at 2^20 on one thread; the bench's buffers and calls differ from it, not examined.
+*   **Not claimed:** other machines; the inverse transform.
