@@ -1,7 +1,7 @@
 //! The command line of the benchmark app (UI-16): `info` and `run`. Shared by `otfft-bench` (which
 //! runs it when given arguments) and `otfft-bench-cli`, the console program for Windows (D78).
 
-use otfft_bench_core::cpp::Cpp;
+use otfft_bench_core::cpp::{Backend, Cpp};
 use otfft_bench_core::fetch;
 use otfft_bench_core::fftw::{self, Fftw};
 use otfft_bench_core::machine::MachineInfo;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const USAGE: &str =
-    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--csv FILE] [--no-pin] [--repeat-noisy] [--cpp-lib FILE]\n       [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE] | profile-to-csv FILE [--out CSV]";
+    "usage: otfft-bench info | run [--preset quick|standard|profile] [--out FILE] [--csv FILE] [--no-pin] [--repeat-noisy] [--cpp-lib FILE]\n       [--cpp-backend auto|sse2|avx|avx2|avx512|neon] [--fftw] [--fftw-lib FILE] | fetch-cpp [--prerelease] [--yes] | fetch-fftw [--yes]\n       | profile-to-tuning FILE [--out TABLE] | profile-to-csv FILE [--out CSV]";
 
 /// Runs the command in `args` (not empty) and returns the exit code: 0, 1 for a failed run or a wrong
 /// result, 2 for a bad argument.
@@ -47,6 +47,8 @@ fn run_command(args: &[String]) -> i32 {
     let mut csv: Option<String> = None;
     let mut options = Options::default();
     let mut repeat_noisy = false;
+    let mut cpp: Option<Cpp> = None;
+    let mut cpp_backend: Option<Backend> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--no-pin" {
@@ -90,10 +92,17 @@ fn run_command(args: &[String]) -> i32 {
             ("--cpp-lib", Some(v)) => match Cpp::load(std::path::Path::new(v)) {
                 Ok(c) => {
                     eprintln!("C++ OTFFT {} loaded from {v}", c.version());
-                    options.cpp = Some(Arc::new(c));
+                    cpp = Some(c);
                 }
                 Err(e) => {
                     eprintln!("{e}");
+                    return 2;
+                }
+            },
+            ("--cpp-backend", Some(v)) => match Backend::from_name(v) {
+                Some(b) => cpp_backend = Some(b),
+                None => {
+                    eprintln!("unknown C++ backend {v:?} (auto, sse2, avx, avx2, avx512 or neon)");
                     return 2;
                 }
             },
@@ -101,6 +110,13 @@ fn run_command(args: &[String]) -> i32 {
                 eprintln!("{USAGE}");
                 return 2;
             }
+        }
+    }
+    match apply_cpp_backend(cpp, cpp_backend) {
+        Ok(c) => options.cpp = c.map(Arc::new),
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
         }
     }
     let cancel = AtomicBool::new(false);
@@ -162,6 +178,20 @@ fn run_command(args: &[String]) -> i32 {
 
 /// `fetch-cpp`: shows what would be downloaded from the release page of the C++ project and, after a
 /// yes (`--yes`, or typed), downloads it into the app's data folder (UI-21). Prints the path of the library.
+/// `--cpp-backend` asks every plan of the C++ library for that backend (D126); without `--cpp-lib` it is an
+/// error, and so is a backend the library cannot run on this CPU.
+fn apply_cpp_backend(cpp: Option<Cpp>, backend: Option<Backend>) -> Result<Option<Cpp>, String> {
+    match (cpp, backend) {
+        (cpp, None) => Ok(cpp),
+        (None, Some(_)) => Err("--cpp-backend needs --cpp-lib FILE".to_string()),
+        (Some(c), Some(b)) => {
+            let c = c.with_backend(b).map_err(|e| format!("C++ backend {}: {e}", b.name()))?;
+            eprintln!("C++ OTFFT plans ask for backend {}", b.name());
+            Ok(Some(c))
+        }
+    }
+}
+
 fn fetch_command(args: &[String]) -> i32 {
     let mut prerelease = false;
     let mut yes = false;
@@ -376,6 +406,16 @@ mod tests {
     use super::*;
     use otfft_bench_core::profile::{Measurement, Settings};
 
+    /// D126: `--cpp-backend` with an unknown name, or without `--cpp-lib`, is a bad argument and runs nothing.
+    #[test]
+    fn a_cpp_backend_needs_a_known_name_and_a_library() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(main(&args(&["run", "--cpp-backend", "avx3"])), 2);
+        assert_eq!(main(&args(&["run", "--cpp-backend", "avx512"])), 2);
+        assert_eq!(apply_cpp_backend(None, Some(Backend::Avx2)).unwrap_err(), "--cpp-backend needs --cpp-lib FILE");
+        assert!(apply_cpp_backend(None, None).unwrap().is_none());
+    }
+
     fn row(class: &str, median: f64, noisy: bool) -> Measurement {
         Measurement {
             kind: "complex".into(),
@@ -400,6 +440,7 @@ mod tests {
             pinned_cpu: None,
             priority_raised: false,
             power: Default::default(),
+            cpp_backend: None,
         };
         let path = dir.join("profile.json");
         std::fs::write(&path, Profile::new(MachineInfo::detect(), settings, vec![], rows).to_json()).unwrap();

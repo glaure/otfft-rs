@@ -216,7 +216,8 @@ fn the_profile_records_the_pinning_and_old_files_without_it_are_read() {
     let mut v: serde_json::Value = serde_json::from_str(&on.to_json()).unwrap();
     assert!(on.settings.power.allowed_cpus.is_some_and(|a| a >= 1), "{:?}", on.settings.power);
     assert!(on.settings.power.source.is_some() || !cfg!(target_os = "linux"), "Linux always gives a power source");
-    for k in ["pin_and_raise", "pinned_cpu", "priority_raised", "power"] {
+    assert_eq!(on.settings.cpp_backend, None, "no C++ library in the run");
+    for k in ["pin_and_raise", "pinned_cpu", "priority_raised", "power", "cpp_backend"] {
         v["settings"].as_object_mut().unwrap().remove(k);
     }
     let old = Profile::from_json(&v.to_string()).unwrap();

@@ -15,8 +15,55 @@ use std::path::Path;
 pub const ABI_VERSION: i32 = 1;
 
 const OK: c_int = 0;
-/// `OTFFT_C_AUTO`: the best backend the CPU supports, never AVX-512.
-const AUTO: c_int = 0;
+const UNSUPPORTED_BACKEND: c_int = 2;
+
+/// The backend a plan is asked for (`otfft_c_backend`, CAPI-5). `Auto` lets the library choose: up to
+/// `v11.6.0-rc3` the best of SSE2, AVX and AVX2; from `rc4` AVX-512 first on a CPU that can run it (C++ D93).
+/// A named backend that is not built in or that the CPU cannot run gives no plan (D126).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Auto,
+    Sse2,
+    Avx,
+    Avx2,
+    Avx512,
+    Neon,
+}
+
+impl Backend {
+    pub const ALL: &'static [Backend] =
+        &[Backend::Auto, Backend::Sse2, Backend::Avx, Backend::Avx2, Backend::Avx512, Backend::Neon];
+
+    /// The value of `otfft_c_backend` in `otfft_c.h` (ABI 1).
+    pub fn code(self) -> i32 {
+        match self {
+            Backend::Auto => 0,
+            Backend::Sse2 => 1,
+            Backend::Avx => 2,
+            Backend::Avx2 => 3,
+            Backend::Avx512 => 4,
+            Backend::Neon => 5,
+        }
+    }
+
+    /// The name `--cpp-backend` takes (`"avx512"`); the library writes `"AVX-512"`, which `from_name` also takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::Auto => "auto",
+            Backend::Sse2 => "sse2",
+            Backend::Avx => "avx",
+            Backend::Avx2 => "avx2",
+            Backend::Avx512 => "avx512",
+            Backend::Neon => "neon",
+        }
+    }
+
+    /// The backend of a name, in any case, with or without the library's dash (`"AVX-512"`, `"avx512"`).
+    pub fn from_name(name: &str) -> Option<Backend> {
+        let name = name.replace('-', "");
+        Backend::ALL.iter().copied().find(|b| b.name().eq_ignore_ascii_case(&name))
+    }
+}
 
 #[derive(Debug)]
 pub enum CppError {
@@ -61,6 +108,9 @@ pub struct Cpp {
     path: std::path::PathBuf,
     /// Set once a plan on several threads was made: the library then stays loaded (see `keep_loaded`).
     kept: std::sync::Once,
+    /// The backend every plan is asked for (`with_backend`).
+    requested: Backend,
+    backend_available: unsafe extern "C" fn(c_int) -> c_int,
     status_name: unsafe extern "C" fn(c_int) -> *const c_char,
     backend_name: unsafe extern "C" fn(c_int) -> *const c_char,
     alloc: unsafe extern "C" fn(usize) -> *mut f64,
@@ -131,6 +181,8 @@ impl Cpp {
             version,
             path: path.to_path_buf(),
             kept: std::sync::Once::new(),
+            requested: Backend::Auto,
+            backend_available: sym!(lib, "otfft_c_backend_available", unsafe extern "C" fn(c_int) -> c_int),
             status_name: sym!(lib, "otfft_c_status_name", unsafe extern "C" fn(c_int) -> *const c_char),
             backend_name: sym!(lib, "otfft_c_backend_name", unsafe extern "C" fn(c_int) -> *const c_char),
             alloc: sym!(lib, "otfft_c_alloc", unsafe extern "C" fn(usize) -> *mut f64),
@@ -152,6 +204,28 @@ impl Cpp {
     /// The code version of the library (`"11.6"`).
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    /// Whether the library has `backend` built in and this CPU can run it (`otfft_c_backend_available`);
+    /// always true for `Auto`.
+    pub fn backend_available(&self, backend: Backend) -> bool {
+        // SAFETY: takes any value and returns 0 or 1.
+        unsafe { (self.backend_available)(backend.code()) != 0 }
+    }
+
+    /// The same library with every later plan asked for `backend` (D126). Refused with the library's
+    /// `UNSUPPORTED_BACKEND` when the backend is not available, so a run cannot quietly lose its rows.
+    pub fn with_backend(mut self, backend: Backend) -> Result<Cpp, CppError> {
+        if !self.backend_available(backend) {
+            return Err(self.status(UNSUPPORTED_BACKEND));
+        }
+        self.requested = backend;
+        Ok(self)
+    }
+
+    /// The backend plans are asked for (`Auto` unless `with_backend` named one).
+    pub fn requested_backend(&self) -> Backend {
+        self.requested
     }
 
     fn status(&self, code: c_int) -> CppError {
@@ -176,7 +250,7 @@ impl Cpp {
         Ok(Buffer { cpp: self, ptr, len: doubles })
     }
 
-    /// A complex plan of length `n` on one thread, backend chosen by the library (never AVX-512).
+    /// A complex plan of length `n` on one thread, for the requested backend (`Auto` by default).
     pub fn complex_plan(&self, n: usize) -> Result<ComplexPlan<'_>, CppError> {
         self.complex_plan_threads(n, 1)
     }
@@ -226,7 +300,7 @@ impl Cpp {
         let mut status: c_int = OK;
         let (Ok(n), Ok(threads)) = (c_int::try_from(n), c_int::try_from(threads)) else { return (std::ptr::null_mut(), 1) };
         // SAFETY: `status` is a valid out pointer; the library returns a plan or null and sets the status.
-        let plan = unsafe { f(n, AUTO, threads, &mut status) };
+        let plan = unsafe { f(n, self.requested.code(), threads, &mut status) };
         (plan, status)
     }
 }
@@ -333,5 +407,34 @@ impl Drop for RealPlan<'_> {
 impl fmt::Debug for Cpp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Cpp(version {})", self.version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Backend;
+
+    /// D126: the codes are those of `otfft_c_backend` in `otfft_c.h` (ABI 1), in order from 0.
+    #[test]
+    fn the_backend_codes_are_those_of_the_c_header() {
+        let codes: Vec<i32> = Backend::ALL.iter().map(|b| b.code()).collect();
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(Backend::Auto.code(), 0);
+        assert_eq!(Backend::Avx2.code(), 3);
+        assert_eq!(Backend::Avx512.code(), 4);
+    }
+
+    /// D126: a name gives its backend back, in any case; other names give none.
+    #[test]
+    fn a_backend_name_gives_the_backend_back() {
+        for &b in Backend::ALL {
+            assert_eq!(Backend::from_name(b.name()), Some(b));
+            assert_eq!(Backend::from_name(&b.name().to_uppercase()), Some(b));
+        }
+        // the library's own name (`otfft_c_backend_name`), as the profile's `isa` shows it
+        assert_eq!(Backend::from_name("AVX-512"), Some(Backend::Avx512));
+        assert_eq!(Backend::from_name("avx-512"), Some(Backend::Avx512));
+        assert_eq!(Backend::from_name("avx3"), None);
+        assert_eq!(Backend::from_name(""), None);
     }
 }

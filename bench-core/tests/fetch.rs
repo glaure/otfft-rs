@@ -69,23 +69,29 @@ fn only_a_prerelease_is_found_when_that_is_all_there_is_and_it_is_not_asked_for(
     assert!(p.prerelease);
 }
 
+/// The newest release (rc4, C++ D93: `AUTO` picks AVX-512) has the same files per system as rc3 (D126).
+const MANIFEST_RC4: &[u8] = include_bytes!("data/manifest-v11.6.0-rc4.json");
+
 #[test]
 fn the_files_are_chosen_by_os_arch_and_role_and_the_symbols_stay_out() {
-    for (os, arch, library, others) in [
-        ("windows", "x86_64", "otfft_c.dll", vec!["LICENSE.txt"]),
-        ("linux", "x86_64", "libotfft_c.so", vec!["LICENSE.txt"]),
-        ("macos", "aarch64", "libotfft_c.dylib", vec!["libomp.dylib", "LICENSE-libomp.txt", "LICENSE.txt"]),
-    ] {
-        let p = plan_from_manifest(MANIFEST, TAG, os, arch).unwrap();
-        assert_eq!(p.library().install_name, library);
-        let mut names: Vec<&str> = p.files.iter().map(|f| f.install_name.as_str()).filter(|n| *n != library).collect();
-        names.sort_unstable();
-        let mut want = others;
-        want.sort_unstable();
-        assert_eq!(names, want, "{os} {arch}");
-        assert!(p.files.iter().all(|f| f.role != "symbols"), "no pdb");
-        assert!(p.files.iter().all(|f| f.url.starts_with("https://github.com/DEWETRON/otfft/releases/download/v11.6.0-rc3/")));
-        assert!(p.total_size() > 0);
+    for (manifest, tag) in [(MANIFEST, TAG), (MANIFEST_RC4, "v11.6.0-rc4")] {
+        for (os, arch, library, others) in [
+            ("windows", "x86_64", "otfft_c.dll", vec!["LICENSE.txt"]),
+            ("linux", "x86_64", "libotfft_c.so", vec!["LICENSE.txt"]),
+            ("macos", "aarch64", "libotfft_c.dylib", vec!["libomp.dylib", "LICENSE-libomp.txt", "LICENSE.txt"]),
+        ] {
+            let p = plan_from_manifest(manifest, tag, os, arch).unwrap();
+            assert_eq!(p.library().install_name, library);
+            let mut names: Vec<&str> = p.files.iter().map(|f| f.install_name.as_str()).filter(|n| *n != library).collect();
+            names.sort_unstable();
+            let mut want = others;
+            want.sort_unstable();
+            assert_eq!(names, want, "{os} {arch}");
+            assert!(p.files.iter().all(|f| f.role != "symbols"), "no pdb");
+            let base = format!("https://github.com/DEWETRON/otfft/releases/download/{tag}/");
+            assert!(p.files.iter().all(|f| f.url.starts_with(&base)), "{tag}");
+            assert!(p.total_size() > 0);
+        }
     }
 }
 

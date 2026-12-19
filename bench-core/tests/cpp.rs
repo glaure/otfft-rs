@@ -2,7 +2,7 @@
 //! `OTFFT_C_LIBRARY` names one (the CI downloads the release artefact of the C++ project); without it
 //! they say so and pass, because the library is not part of this repository.
 
-use otfft_bench_core::cpp::{Cpp, CppError};
+use otfft_bench_core::cpp::{Backend, Cpp, CppError};
 use otfft_bench_core::run::{CPP, Job, Kind, Options, Preset, run};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,6 +124,71 @@ fn a_real_plan_inverts_a_spectrum_without_scale() {
         for (got, want) in out.as_slice().iter().zip(&x) {
             assert!((got - n as f64 * want).abs() < 1e-8, "n = {n}");
         }
+    }
+}
+
+/// D126: every backend the library can run on this CPU gives plans that match the direct sum and say
+/// they use it; one it cannot run is refused with the library's status, so no run loses its rows quietly.
+#[test]
+fn a_named_backend_is_used_or_refused() {
+    let Some(_) = library() else { return };
+    let path = PathBuf::from(std::env::var_os("OTFFT_C_LIBRARY").unwrap());
+    let mut used = Vec::new();
+    for &backend in Backend::ALL {
+        let cpp = Cpp::load(&path).unwrap();
+        let available = cpp.backend_available(backend);
+        let cpp = match cpp.with_backend(backend) {
+            Ok(c) => c,
+            Err(e) => {
+                assert!(!available, "{backend:?} is available but refused: {e}");
+                assert!(matches!(e, CppError::Status(ref s) if s == "unsupported backend"), "{e}");
+                continue;
+            }
+        };
+        assert!(available, "{backend:?}");
+        assert_eq!(cpp.requested_backend(), backend);
+        used.push(backend.name());
+        for n in [1usize, 8, 64, 100, 1 << 12] {
+            let x: Vec<(f64, f64)> = (0..n).map(|i| ((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos())).collect();
+            let want = dft(&x);
+            let plan = cpp.complex_plan(n).expect("plan");
+            if backend != Backend::Auto {
+                assert_eq!(Backend::from_name(plan.isa()), Some(backend), "n = {n}: {}", plan.isa());
+            }
+            let mut buf = cpp.buffer(2 * n).unwrap();
+            for (d, &(re, im)) in buf.as_mut_slice().chunks_mut(2).zip(&x) {
+                d[0] = re;
+                d[1] = im;
+            }
+            plan.fwd0(&mut buf).unwrap();
+            for (k, &(re, im)) in want.iter().enumerate() {
+                let (a, b) = (buf.as_slice()[2 * k], buf.as_slice()[2 * k + 1]);
+                assert!((a - re).abs() < 1e-8 * n as f64 && (b - im).abs() < 1e-8 * n as f64, "{backend:?} n = {n} k = {k}");
+            }
+            let real = cpp.real_plan(2 * n).expect("real plan");
+            if backend != Backend::Auto {
+                assert_eq!(Backend::from_name(real.isa()), Some(backend), "real 2n = {}: {}", 2 * n, real.isa());
+            }
+        }
+    }
+    eprintln!("backends used: {used:?}");
+    assert!(used.len() >= 2, "AUTO and at least the backend it picks are available");
+}
+
+/// D126: a run with a named backend has rows of the library that name that backend as `isa`.
+#[test]
+fn a_run_with_a_named_backend_names_it_in_its_rows() {
+    let Some(cpp) = library() else { return };
+    // the backend AUTO picks is available on every machine that runs the library
+    let picked = Backend::from_name(cpp.complex_plan(256).unwrap().isa()).expect("a known backend");
+    let cpp = cpp.with_backend(picked).unwrap();
+    let options = Options { sample_seconds: 0.0005, pin_and_raise: false, cpp: Some(Arc::new(cpp)), fftw: None };
+    let jobs = [Job { kind: Kind::Complex, length: 256 }, Job { kind: Kind::Real, length: 256 }];
+    let profile = run(Preset::Quick, &jobs, &options, &AtomicBool::new(false), &mut |_| {});
+    for kind in ["complex", "real"] {
+        let m = profile.measurements.iter().find(|m| m.library == CPP && m.kind == kind).expect("a C++ row");
+        assert!(m.correct, "{kind}");
+        assert_eq!(m.isa.as_deref().and_then(Backend::from_name), Some(picked), "{kind}");
     }
 }
 
