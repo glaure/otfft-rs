@@ -93,6 +93,50 @@ fn with_tuning_uses_the_class_of_the_table_and_the_default_elsewhere() {
     }
 }
 
+/// TUN-4, D130: an `avx2fma` entry is used where the CPU has AVX2 and FMA and the table has no entry of the
+/// detected set for the length; an entry of the detected set comes first; without FMA the entry is ignored.
+/// The plan of an `avx2fma` entry gives the direct sum in both directions.
+#[test]
+fn with_tuning_uses_an_avx2fma_entry_where_the_cpu_has_fma() {
+    let isa = Isa::detect();
+    let fma = Isa::Avx2Fma.is_available();
+    let mut t = Tuning::new();
+    t.set(Isa::Avx2Fma, 6, Kernel::Dit16);
+    t.set(Isa::Avx2Fma, 8, Kernel::Dit8);
+    t.set(isa, 8, Kernel::Dif16);
+
+    let plan = ComplexFft::with_tuning(64, &t).unwrap();
+    if fma {
+        assert_eq!((plan.kernel(), plan.isa()), (Some(Kernel::Dit16), Isa::Avx2Fma));
+    } else {
+        assert_eq!((plan.kernel(), plan.isa()), (Some(Kernel::default_for_isa(64, isa)), isa), "ignored without FMA");
+    }
+    // the detected set's entry wins over the `avx2fma` one
+    let plan = ComplexFft::with_tuning(256, &t).unwrap();
+    assert_eq!((plan.kernel(), plan.isa()), (Some(Kernel::Dif16), isa));
+    // no entry at all: the default class on the detected set
+    let plan = ComplexFft::with_tuning(128, &t).unwrap();
+    assert_eq!((plan.kernel(), plan.isa()), (Some(Kernel::default_for_isa(128, isa)), isa));
+    // a mixed length is planned as `new` does, whatever the table
+    assert_eq!(ComplexFft::with_tuning(12, &t).unwrap().isa(), ComplexFft::new(12).unwrap().isa());
+
+    let n = 64;
+    let plan = ComplexFft::with_tuning(n, &t).unwrap();
+    let x: Vec<Complex> = (0..n).map(|i| Complex::new((i as f64 * 0.7).cos(), (i as f64 * 0.3).sin())).collect();
+    for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+        let mut y = x.clone();
+        let mut scratch = vec![Complex::default(); plan.scratch_len()];
+        plan.process(&mut y, &mut scratch, dir, Scale::None).unwrap();
+        for (k, got) in y.iter().enumerate() {
+            let mut want = Complex::default();
+            for (j, v) in x.iter().enumerate() {
+                want = want + *v * Complex::expj(sign * 2.0 * std::f64::consts::PI * ((j * k) % n) as f64 / n as f64);
+            }
+            assert!((*got - want).abs() < 1e-9 * n as f64, "bin {k} {dir:?}");
+        }
+    }
+}
+
 #[test]
 fn ffttune_writes_a_table_that_the_library_reads() {
     let path = scratch_file("tune.txt");

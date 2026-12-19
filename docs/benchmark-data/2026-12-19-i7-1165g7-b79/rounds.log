@@ -1,0 +1,15 @@
+2026-12-19T17:45:34 round 1 avx2 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2
+2026-12-19T17:54:07 round 1 avx2 exit 0 after 513 s
+2026-12-19T17:54:07 round 1 avx512 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2
+2026-12-19T18:05:35 round 1 avx512 exit 0 after 688 s
+2026-12-19T18:05:35 round 2 avx2 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2
+2026-12-19T18:16:24 round 2 avx2 exit 0 after 649 s
+2026-12-19T18:16:24 round 2 avx512 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2
+2026-12-19T18:27:41 round 2 avx512 exit 0 after 677 s
+2026-12-19T18:27:41 round 3 avx2 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2
+2026-12-19T18:39:25 round 3 avx2 exit 0 after 704 s
+2026-12-19T18:39:25 round 3 avx512 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2
+2026-12-19T18:51:57 round 3 avx512 exit 0 after 752 s
+2026-12-19T18:51:57 all done
+2026-12-19T18:53:34 alternating start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery 2
+2026-12-19T18:55:33 alternating exit 0

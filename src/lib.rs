@@ -520,16 +520,25 @@ impl ComplexFft {
         false
     }
 
-    /// Plan for `n` with the class that `tuning` names for the length on `Isa::detect()`, or the
-    /// default class (`Kernel::default_for_isa`) where the table has no entry. A length that is not
-    /// a power of two is planned as `new` does (the table is for powers of two).
+    /// Plan for `n` with the class that `tuning` names for the length on `Isa::detect()`; where the
+    /// table has none, with its `avx2fma` entry for the length if the CPU has AVX2 and FMA (D130: a
+    /// table written with `ffttune --isa avx2fma` opts in to the fused multiply-add, which `detect`
+    /// never chooses, D24); else the default class (`Kernel::default_for_isa`) on `Isa::detect()`. A
+    /// length that is not a power of two is planned as `new` does (the table is for powers of two).
     pub fn with_tuning(n: usize, tuning: &Tuning) -> Result<Self, Error> {
         if n == 0 || !n.is_power_of_two() {
             return Self::new(n);
         }
         let isa = Isa::detect();
-        let kernel = tuning.kernel(isa, n).unwrap_or_else(|| Kernel::default_for_isa(n, isa));
-        Self::with_kernel_isa(n, kernel, isa)
+        if let Some(kernel) = tuning.kernel(isa, n) {
+            return Self::with_kernel_isa(n, kernel, isa);
+        }
+        if Isa::Avx2Fma.is_available()
+            && let Some(kernel) = tuning.kernel(Isa::Avx2Fma, n)
+        {
+            return Self::with_kernel_isa(n, kernel, Isa::Avx2Fma);
+        }
+        Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)
     }
 
     /// Shortest length that `with_threads` runs on two or more threads (D46, D48, B32; 2^16 since D117).

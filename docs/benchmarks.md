@@ -2336,5 +2336,49 @@ B79: C++ OTFFT rc4, AVX-512 against AVX2, and otfft-rs against both, on a Core i
     | real, C++ AVX-512 | 0.77 | 1.33 | 1.30 | 1.13 | 1.97 | 1.67 | 2.30 | 1.48 | 1.59 | 1.06 | 1.36 | 1.40 | 1.33 | 1.39 | 1.43 |
 
     On threads, against C++ AVX2: complex 0.85x to 1.34x on 4 threads from 2^19, 1.09x to 1.60x on 8 threads from 2^19, 2.5x to 3.2x on 8 threads at 2^16 to 2^18; real 0.99x to 1.55x on 4 threads from 2^19.
-*   **Why otfft-rs is further behind here than on the Ryzen (B70):** the profile times every class and instruction set, and the fastest otfft-rs row at every length from 2^6 was on `avx2fma`, which `detect()` does not choose (D24). The fastest row of any class takes, against C++ AVX2 on one thread, 0.90x to 1.67x (complex) and 0.80x to 1.55x (real) of the C++ time, where the default plan takes 1.20x to 2.80x and 1.05x to 2.06x. FMA alone, default class, gives 0.60x to 0.75x of the `avx2` time from 2^17 to 2^22 (complex, median of six runs), 0.86x to 1.00x below. The rest of the gap is the choice of class, whose built-in table was measured on the Ryzen 9 3900X: `Dif8` or `Dit8` was fastest from 2^11 to 2^19 at most lengths.
+*   **Why otfft-rs is further behind here than on the Ryzen (B70):** (the FMA figure below is corrected in B80 and B81: it compared `new`, a one-thread two-phase plan from 2^19, with the plain plan on `avx2fma`; FMA alone gives about 1.00x there) the profile times every class and instruction set, and the fastest otfft-rs row at every length from 2^6 was on `avx2fma`, which `detect()` does not choose (D24). The fastest row of any class takes, against C++ AVX2 on one thread, 0.90x to 1.67x (complex) and 0.80x to 1.55x (real) of the C++ time, where the default plan takes 1.20x to 2.80x and 1.05x to 2.06x. FMA alone, default class, gives 0.60x to 0.75x of the `avx2` time from 2^17 to 2^22 (complex, median of six runs), 0.86x to 1.00x below. The rest of the gap is the choice of class, whose built-in table was measured on the Ryzen 9 3900X: `Dif8` or `Dit8` was fastest from 2^11 to 2^19 at most lengths.
 *   **Not claimed:** other machines; the inverse (the profile times the forward transform only); 2 and 8 threads in (2).
+
+
+B80: B79's profiles read again for FMA (D128)
+---------------------------------------------
+*   **Data:** the six profile runs of B79 (Core i7-1165G7, rustc 1.100.0, `main` at e247b81), kept in `docs/benchmark-data/2026-12-19-i7-1165g7-b79/` with the scripts of B79. No new measurement.
+*   **Command:** `python -I docs/benchmark-data/2026-12-19-i7-1165g7-b79/fma_reread.py docs/benchmark-data/2026-12-19-i7-1165g7-b79`.
+*   **Why:** B79 found FMA "alone" at 0.60x to 0.75x of the `avx2` time from 2^17, but the profile's `avx2` default row is `ComplexFft::new(n)` and the `avx2fma` default row is `ComplexFft::with_isa(n, Avx2Fma)`: from 2^19 `new` is the one-thread two-phase transform and `with_isa` the plain plan. The class rows (`with_kernel_isa`) are the same plan on both sets.
+*   **Result,** complex, one thread, median of the six runs (`new / Dif`: the `avx2` `new` row over the `avx2` row of its class, `Dif4` up to 2^19, `Dif8` above, smallest and largest of the six):
+
+    | log2 N | 10 | 12 | 14 | 16 | 17 | 18 | 19 | 20 | 21 | 22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | B79's ratio (`with_isa` FMA / `new`) | 0.90 | 1.00 | 0.86 | 1.00 | 0.63 | 0.68 | 0.68 | 0.60 | 0.75 | 0.72 |
+    | `Dif8` FMA / `Dif8` | 0.89 | 0.94 | 1.18 | 0.98 | 0.90 | 0.84 | 0.96 | 1.00 | 1.02 | 0.98 |
+    | fastest class FMA / fastest class | 0.89 | 1.08 | 1.14 | 0.98 | 0.93 | 0.85 | 0.96 | 1.00 | 1.04 | 0.98 |
+    | `new / Dif` (same plan up to 2^18) | 0.93..1.07 | 0.60..1.60 | 1.00..1.07 | 0.99..1.06 | 0.97..1.47 | 1.10..1.49 | 1.36..1.55 | 1.44..1.77 | 1.14..1.52 | 1.16..1.61 |
+
+    The real transform (class rows only): FMA 0.85x to 1.01x.
+*   **Reading:** from 2^19 B79's ratio is the one-thread two-phase transform losing against the plain plan, not FMA, which gives 0.96x to 1.04x there. Below 2^19 single rows of the profile are not reliable enough for a ratio: the same plan (`new` and `Dif4` up to 2^18) differed by up to 1.60x. B81 measures both questions in one process.
+
+
+B81: FMA per class, and the one-thread two-phase transform, timed in one process on a Core i7-1165G7 (D128, D129)
+-----------------------------------------------------------------------------------------------------------------
+*   **Machine:** as B79 (Intel Core i7-1165G7, Windows 11 Pro 10.0.26300, notebook on AC power, power mode *Best performance*, overlay `ded574b5-…` read before the run, VS Code and Firefox open). rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, `main` at 3838669.
+*   **Command:** the harness `docs/benchmark-data/2026-12-19-i7-1165g7-b81/fma_serial.rs`, built as an example of `otfft-bench-core` for the run and not kept there: `cargo run --release -p otfft-bench-core --example fma_serial -- 7 fma_serial.csv`; summary `python -I summarize.py fma_serial.csv`. Data, log and scripts in that folder. One thread, pinned, raised priority (D76); each case timed with `otfft_bench_measure::measure_samples` (5 samples of 20 ms), all its variants right after each other, the order rotated every round; seven rounds of about 100 s. Forward, no scale; complex in place with a buffer of `scratch_len()`. Every output matched the first variant of its case within `1e-9 N` in every bin.
+*   **Result, the one-thread two-phase transform:** `new` (two-phase on one thread, complex 2^19 to 2^22, real from 2^20) over the same plan with `with_threads(0)` (plain), median of the seven rounds, in brackets the rounds below 1.0:
+
+    | log2 N | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex | 0.99 (5) | 1.00 (2) | 1.01 (2) | **1.32** (0) | **1.61** (0) | **1.32** (0) | **1.30** (0) | 1.01 (2) |
+    | real | | 0.99 (4) | 1.00 (3) | 1.00 (3) | **1.34** (0) | **1.50** (0) | **1.19** (0) | **1.25** (0) |
+
+    Complex 2^20: plain 15.6 ms, `new` 25.4 ms. Outside the range both are the same plan, and the ratio is 0.99x to 1.01x.
+*   **Result, FMA:** `with_kernel_isa(n, class, Avx2Fma)` over `Avx2`, the same plain plan, median of seven rounds:
+
+    | | up to 2^10 | 2^11 to 2^15 | 2^16 to 2^22 (real 2^23) |
+    |--|--|--|--|
+    | complex, per class | 0.88 to 1.00; `Dit16` 0.99 to 1.08 | 0.60 to 1.67 | 0.96 to 1.02 |
+    | complex, fastest class FMA / fastest class | 0.91 to 0.99 | 0.85 to 1.24 | 0.99 to 1.01 |
+    | real, per class | 0.91 to 1.05 (to 2^11) | 0.68 to 1.45 (2^12 to 2^15) | 0.97 to 1.02 |
+    | real, fastest class | 0.93 to 1.01 | 0.97 to 1.09 | 0.98 to 1.01 |
+
+    The default class on `Avx2Fma` over the plain default plan on `Avx2` (complex): 0.97x to 1.01x from 2^16 to 2^23.
+*   **Reading:** on this machine FMA gains up to about 10% below 2^11 and nothing from 2^16; from 2^11 to 2^15 single classes swing both ways by up to 1.67x from round to round, which a change in the multiplication cannot do: the buffers are allocated again for every plan, and their placement (D124) is the likely cause, not tested. The one-thread two-phase transform that `new` picks from 2^19 to 2^22 takes 1.30x to 1.61x of the plain plan's time in every round, where on the Ryzen 9 3900X it took 0.75x to 0.85x (B32, B41). B79's "FMA alone 0.60x to 0.75x" was that (B80).
+*   **Not claimed:** other machines; the inverse; the tile shapes of the two-phase transform (D57) were not varied here.
