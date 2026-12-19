@@ -53,6 +53,7 @@ type Destroy = unsafe extern "C" fn(*mut c_void);
 type Isa = unsafe extern "C" fn(*const c_void) -> c_int;
 type Fwd = unsafe extern "C" fn(*const c_void, *mut f64) -> c_int;
 type RealFwd = unsafe extern "C" fn(*const c_void, *const f64, *mut f64) -> c_int;
+type RealInv = unsafe extern "C" fn(*const c_void, *mut f64, *mut f64) -> c_int;
 
 /// A loaded library. The function pointers stay valid while `_lib` is alive, which is as long as this value.
 pub struct Cpp {
@@ -68,10 +69,12 @@ pub struct Cpp {
     complex_destroy: Destroy,
     complex_isa: Isa,
     complex_fwd0: Fwd,
+    complex_inv: Fwd,
     real_create: Create,
     real_destroy: Destroy,
     real_isa: Isa,
     real_fwd0: RealFwd,
+    real_inv: RealInv,
     _lib: Library,
 }
 
@@ -136,10 +139,12 @@ impl Cpp {
             complex_destroy: sym!(lib, "otfft_c_complex_destroy", Destroy),
             complex_isa: sym!(lib, "otfft_c_complex_isa", Isa),
             complex_fwd0: sym!(lib, "otfft_c_complex_fwd0", Fwd),
+            complex_inv: sym!(lib, "otfft_c_complex_inv", Fwd),
             real_create: sym!(lib, "otfft_c_real_create_threads", Create),
             real_destroy: sym!(lib, "otfft_c_real_destroy", Destroy),
             real_isa: sym!(lib, "otfft_c_real_isa", Isa),
             real_fwd0: sym!(lib, "otfft_c_real_fwd0", RealFwd),
+            real_inv: sym!(lib, "otfft_c_real_inv", RealInv),
             _lib: lib,
         })
     }
@@ -271,6 +276,14 @@ impl ComplexPlan<'_> {
         let status = unsafe { (self.cpp.complex_fwd0)(self.plan, data.ptr) };
         if status == OK { Ok(()) } else { Err(self.cpp.status(status)) }
     }
+    /// The inverse transform in place, no scale (`otfft_c_complex_inv`): `fwd0` then `inv` gives `n` times
+    /// the input.
+    pub fn inv(&self, data: &mut Buffer<'_>) -> Result<(), CppError> {
+        assert!(data.len >= 2 * self.n, "buffer too short for the plan");
+        // SAFETY: as for `fwd0`.
+        let status = unsafe { (self.cpp.complex_inv)(self.plan, data.ptr) };
+        if status == OK { Ok(()) } else { Err(self.cpp.status(status)) }
+    }
 }
 
 impl Drop for ComplexPlan<'_> {
@@ -297,6 +310,15 @@ impl RealPlan<'_> {
         // SAFETY: the plan is live; both buffers are aligned, long enough, and distinct allocations
         // (they cannot overlap, CAPI-4); `input` is not changed by the forward transform.
         let status = unsafe { (self.cpp.real_fwd0)(self.plan, input.ptr, out.ptr) };
+        if status == OK { Ok(()) } else { Err(self.cpp.status(status)) }
+    }
+    /// The inverse transform, no scale (`otfft_c_real_inv`): the whole spectrum (`2 n` doubles) in `input`,
+    /// which the library destroys, `n` real values out; `fwd0` then `inv` gives `n` times the signal.
+    pub fn inv(&self, input: &mut Buffer<'_>, out: &mut Buffer<'_>) -> Result<(), CppError> {
+        assert!(input.len >= 2 * self.n && out.len >= self.n, "buffers too short for the plan");
+        // SAFETY: the plan is live; both buffers are aligned, long enough, and distinct allocations (they
+        // cannot overlap, CAPI-4); `input` may be changed, which `&mut` allows.
+        let status = unsafe { (self.cpp.real_inv)(self.plan, input.ptr, out.ptr) };
         if status == OK { Ok(()) } else { Err(self.cpp.status(status)) }
     }
 }

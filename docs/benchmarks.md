@@ -2087,3 +2087,40 @@ B69: 2^19 on threads in strips of 16 (D115)
 
     The three runs of one build differ by up to about 8% on 8 to 24 threads and 4% elsewhere, so 0.94x to 1.02x is noise.
 *   **Not claimed:** other machines; the inverse transform; other lengths.
+
+B70: otfft-rs against the C++ OTFFT over the goal's range (D116): 2^4 to 2^22, both directions
+----------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, `main` at 41cead9. C++ OTFFT `v11.6.0-rc3` (`libotfft_c.so`, the release's Linux build, backend `AUTO`).
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples` (7 samples of at least 10 ms, the input refilled every 64 calls, as the app): complex `ComplexFft::new(n).with_threads(t)` `process` with `Scale::None` against the C++ `fwd0` and `inv`; real `RealFft::new(n).with_threads(t)` `process_fwd` / `process_inv` with `Scale::None` against the C++ `fwd0` / `inv` (`bench-core`'s loader, which has `inv` since this entry); both libraries timed one after the other for each cell; 2^4 to 2^22 on one thread, 2^16 to 2^22 also on 4, 12 and 24 threads (`with_threads` and the C++ `create_threads` choose their own algorithm for the count); two runs.
+*   **Result** (otfft-rs time / C++ time, mean of the two runs; `*`: the runs differ by more than 0.1):
+
+    One thread:
+
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 0.94* | 0.98 | 2.01 | 2.05 | 1.34 | 1.62 | 1.46 | 1.51 | 0.97 | 1.41 | 1.36 | 1.52* | 1.20 | 1.14 | 0.60 | 0.93 | 1.08* | 1.08 | 1.07 |
+    | complex inv | 0.81 | 0.93 | 2.10 | 2.00 | 1.31 | 1.57 | 1.42 | 1.46 | 0.95 | 1.34 | 1.40 | 1.42 | 1.17 | 1.13 | 0.76 | 1.20 | 1.09 | 1.06 | 1.04 |
+    | real fwd | 1.64 | 1.72 | 1.49 | 2.04 | 1.81 | 1.51 | 1.72 | 1.49 | 1.48 | 1.07 | 1.41 | 1.20 | 1.30 | 1.10 | 1.06 | 0.69* | 1.32* | 1.25 | 1.09 |
+    | real inv | 2.62 | 1.91 | 1.67 | 2.20 | 1.85 | 1.37 | 1.55 | 1.35 | 1.28 | 1.07 | 1.25 | 1.19 | 1.27 | 1.06 | 1.02 | 0.89* | 0.96 | 1.48 | 0.97 |
+
+    Threads:
+
+    | transform | threads | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 4 | 1.23 | 1.37 | 2.03* | 1.24 | 1.10* | 1.12* | 1.09* |
+    | complex fwd | 12 | 1.71* | 1.49* | 2.80* | 1.18* | 0.97 | 1.12* | 1.05 |
+    | complex fwd | 24 | 0.85* | 0.78* | 1.55* | 1.31* | 0.96 | 1.20 | 1.16* |
+    | complex inv | 4 | 1.23 | 1.37 | 2.05 | 1.61 | 1.54* | 1.46* | 1.08 |
+    | complex inv | 12 | 1.76* | 1.58* | 3.10* | 1.11 | 1.24* | 1.07 | 1.00 |
+    | complex inv | 24 | 1.63* | 0.79* | 2.87* | 0.79* | 0.71* | 1.00* | 1.11 |
+    | real fwd | 4 | 1.26 | 1.17 | 1.19 | 1.65 | 1.17* | 1.21 | 0.99 |
+    | real fwd | 12 | 1.28 | 1.15 | 1.22 | 2.15 | 1.09 | 1.33* | 1.15 |
+    | real fwd | 24 | 1.27 | 1.21 | 1.31 | 1.97* | 1.11 | 1.28* | 1.21* |
+    | real inv | 4 | 1.22 | 1.13 | 1.12 | 1.23 | 1.27* | 1.03* | 0.89 |
+    | real inv | 12 | 1.23 | 1.12* | 1.14 | 1.42* | 0.99 | 1.10 | 0.92 |
+    | real inv | 24 | 1.23 | 1.15* | 1.24 | 1.35 | 0.18 | 0.79* | 0.95 |
+
+*   **Seen:** below 1 at 2^4 and 2^5 (complex), 2^12 and 2^18 (0.60x / 0.76x) on one thread. Largest gaps: threads below 2^19, where otfft-rs stays on one thread (`THREADS_MIN_LEN`) and the C++ library does not (complex 2^18: 2.03x to 3.10x; the real FFT at 2^19, whose half plan is 2^18: 1.65x to 2.15x forward); one thread at 2^6 and 2^7 (2.0x to 2.1x complex) and 2^8 to 2^17 (1.13x to 1.62x); the real FFT on one thread from 2^4 to 2^12 (1.28x to 2.62x). From 2^20 most cells lie between 0.9x and 1.2x.
+*   **Odd:** the C++ real inverse at 2^20 on 24 threads took 15.1 ms against 2.2 ms on 12 threads, in both runs; its ratio (0.18) is left out of the conclusions.
+*   **Not claimed:** other machines; AArch64; the scaled functions (`fwd`, `invn`, unitary).
