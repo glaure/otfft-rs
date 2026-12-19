@@ -2063,3 +2063,27 @@ B68: otfft-rs, the C++ OTFFT and FFTW on 1 to 24 threads after D111 to D113
 *   **Seen:** at 2^21 and 2^22 otfft-rs takes 1.04x to 1.25x of the C++ OTFFT's time on every thread count (B63: 1.41x to 2.09x for the complex transform). At 2^19 on one thread it takes 0.96x. Against FFTW the complex transform takes 0.58x to 0.83x from 2^20 on 12 and 24 threads. Largest gaps left: 2^19 on 4 threads, 1.52x (B63: 1.55x), and 2^20 on one thread, 1.54x.
 *   **Runs differ:** by up to about 10% in most cells, but the complex transform of otfft-rs at 2^20 on one thread took 16.73 and 13.35 ms, and on 12 threads 3.24 and 1.78 ms; at 2^19 on 4 threads FFTW took 2.91 and 1.66 ms. The direct timing of B66 gave 11.2 to 11.5 ms for the complex transform at 2^20 on one thread; the bench's buffers and calls differ from it, not examined.
 *   **Not claimed:** other machines; the inverse transform.
+
+B69: 2^19 on threads in strips of 16 (D115)
+-------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept): `ComplexFft::new(2^19).with_threads_from(t, 0)` `process` forward with `Scale::Length` on 1 to 24 threads, and `RealFft::new(2^20).with_threads(t)` `process_fwd` on 2 to 24 threads; five calls to warm up, then the median of 31 calls; built before (`main` at cc558da) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, ms; the ratio is after / before):
+
+    | Transform | threads | before | after | ratio |
+    |--|--:|--:|--:|--:|
+    | complex 2^19 | 1 | 4.30 | 4.24 | 0.99 |
+    | complex 2^19 | 2 | 4.02 | 2.86 | 0.71 |
+    | complex 2^19 | 3 | 3.09 | 2.33 | 0.75 |
+    | complex 2^19 | 4 | 2.46 | 2.02 | 0.82 |
+    | complex 2^19 | 8 | 1.87 | 1.67 | 0.89 |
+    | complex 2^19 | 12 | 1.60 | 1.52 | 0.94 |
+    | complex 2^19 | 24 | 1.79 | 1.68 | 0.94 |
+    | real 2^20 | 2 | 4.53 | 3.52 | 0.78 |
+    | real 2^20 | 4 | 2.63 | 2.31 | 0.88 |
+    | real 2^20 | 12 | 2.03 | 1.90 | 0.94 |
+    | real 2^20 | 24 | 2.06 | 2.10 | 1.02 |
+
+    The three runs of one build differ by up to about 8% on 8 to 24 threads and 4% elsewhere, so 0.94x to 1.02x is noise.
+*   **Not claimed:** other machines; the inverse transform; other lengths.

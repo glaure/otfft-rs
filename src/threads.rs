@@ -54,7 +54,8 @@ fn shape(log2n: u32, threads: usize) -> (u32, usize) {
         16 => (8, 4),
         17 | 18 => (9, 4),
         19 if threads == 1 => (9, 8),
-        19 => (10, 4),
+        // strips of 16 instead of the C++ library's (10, 4): 0.72x to 0.93x of the time on 2 to 12 threads (D115)
+        19 => (9, 16),
         20 => (10, 8),
         21 if threads == 1 => (10, 16),
         22 if threads == 1 => (11, 16),
@@ -395,6 +396,15 @@ fn fence(stream: bool) {
 #[cfg(test)]
 mod tests {
     use crate::{ComplexFft, Kernel};
+
+    /// D115: 2^19 on two or more threads runs in strips of 16 (`M = 2^9`); one thread keeps strips of 8.
+    #[test]
+    fn two_to_the_19_on_threads_runs_in_strips_of_16() {
+        assert_eq!(super::shape(19, 1), (9, 8));
+        for t in [2, 4, 12, 24] {
+            assert_eq!(super::shape(19, t), (9, 16), "{t} threads");
+        }
+    }
 
     /// D111: a plan of `new` runs its tiles with the class `new` picks for the tile length; a plan with a
     /// chosen class keeps that class in its tiles.

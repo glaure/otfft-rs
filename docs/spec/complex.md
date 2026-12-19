@@ -68,7 +68,10 @@ Rules
     past a line within the noise, with a buffer on a line on one thread 0.73x at 2^19 and 0.76x at 2^20 (B65).
     Phase 2's twiddle factors two at a time with AVX2 (D113): one thread 0.85x to 0.93x of the earlier time at 2^19
     to 2^22, the real FFT forward 0.92x from 2^21, 4 threads 0.84x to 0.99x (B66;
-    `the_avx_twiddle_column_is_the_scalar_one` in `src/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
+    `the_avx_twiddle_column_is_the_scalar_one` in `src/threads.rs`). 2^19 on two or more threads runs in strips of 16
+    with `M = 2^9` instead of the C++ library's strips of 4 with `M = 2^10` (D115): 0.71x to 0.94x of the earlier time on
+    2 to 24 threads, the real FFT at 2^20 on 2 to 12 threads 0.78x to 0.94x (B69;
+    `two_to_the_19_on_threads_runs_in_strips_of_16` in `src/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,
