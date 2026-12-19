@@ -73,7 +73,7 @@ fn every_class_works_in_a_threaded_plan() {
 
 #[test]
 fn large_threaded_transform_matches_the_direct_sum_and_round_trips() {
-    let n = ComplexFft::THREADS_MIN_LEN;
+    let n = 1 << 19;
     let x = signal(n);
     let plan = ComplexFft::new(n).unwrap().with_threads(4);
     assert_eq!(plan.threads(), 4);
@@ -92,8 +92,15 @@ fn large_threaded_transform_matches_the_direct_sum_and_round_trips() {
 #[test]
 fn with_threads_chooses_where_two_phase_pays() {
     let plan = |n: usize, t: usize| ComplexFft::new(n).unwrap().with_threads(t);
-    // two or more threads: from 2^19
-    assert!(!plan(1 << 18, 4).is_two_phase());
+    // two or more threads (D117): 6 at 2^16 and 2^17, 3 at 2^18, 2 from 2^19, none below 2^16
+    assert!(!plan(1 << 15, 24).is_two_phase());
+    assert!(!plan(1 << 16, 5).is_two_phase());
+    assert_eq!(plan(1 << 16, 6).threads(), 6);
+    assert!(!plan(1 << 17, 4).is_two_phase());
+    assert_eq!(plan(1 << 17, 12).threads(), 12);
+    assert!(!plan(1 << 18, 2).is_two_phase());
+    assert_eq!(plan(1 << 18, 3).threads(), 3);
+    assert!(plan(1 << 18, 4).is_two_phase());
     assert!(plan(1 << 19, 2).is_two_phase());
     assert_eq!(plan(1 << 19, 2).threads(), 2);
     assert_eq!(plan(1 << 22, 12).threads(), 12);
@@ -107,7 +114,12 @@ fn with_threads_chooses_where_two_phase_pays() {
     // no threads: the plain plan
     assert!(!plan(1 << 20, 0).is_two_phase());
     assert_eq!(plan(1 << 20, 0).threads(), 1);
-    assert_eq!(ComplexFft::THREADS_MIN_LEN, 1 << 19);
+    assert_eq!(ComplexFft::THREADS_MIN_LEN, 1 << 16);
+    assert_eq!(ComplexFft::min_threads(1 << 15), None);
+    assert_eq!(ComplexFft::min_threads(1 << 16), Some(6));
+    assert_eq!(ComplexFft::min_threads(1 << 17), Some(6));
+    assert_eq!(ComplexFft::min_threads(1 << 18), Some(3));
+    assert_eq!(ComplexFft::min_threads(1 << 19), Some(2));
     assert_eq!(ComplexFft::SERIAL_TWO_PHASE_LEN, (1 << 19)..=(1 << 22));
 }
 
@@ -122,6 +134,25 @@ fn a_plan_that_cannot_be_two_phase_stays_plain() {
     assert!(!ComplexFft::new(1 << 10).unwrap().with_threads_from(4, 1 << 11).is_two_phase());
     // asking again with 0 gives the plain plan back
     assert!(!ComplexFft::new(1 << 10).unwrap().with_threads_from(4, 0).with_threads_from(0, 0).is_two_phase());
+}
+
+/// D117: the lengths below 2^19 that `with_threads` now runs on threads give the DFT in both directions.
+#[test]
+fn the_new_threaded_lengths_below_2_19_match_the_direct_sum_and_round_trip() {
+    for (log2n, t) in [(16, 6), (17, 12), (18, 3), (18, 24)] {
+        let n = 1usize << log2n;
+        let plan = ComplexFft::new(n).unwrap().with_threads(t);
+        assert_eq!(plan.threads(), t, "2^{log2n}");
+        let x = signal(n);
+        let y = run(&plan, &x, Direction::Forward, Scale::None);
+        for k in [0, 1, 3, 1000, n / 3, n / 2, n - 1] {
+            assert_close(y[k], direct_bin(&x, k, -1.0), n, &format!("2^{log2n} on {t} bin {k}"));
+        }
+        let z = run(&plan, &y, Direction::Inverse, Scale::Length);
+        for (a, b) in z.iter().zip(&x) {
+            assert!((*a - *b).abs() < 1e-9, "2^{log2n} on {t}");
+        }
+    }
 }
 
 #[test]

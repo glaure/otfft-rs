@@ -178,7 +178,7 @@ fn run_command(args: &[String]) -> i32 {
 
 /// `fetch-cpp`: shows what would be downloaded from the release page of the C++ project and, after a
 /// yes (`--yes`, or typed), downloads it into the app's data folder (UI-21). Prints the path of the library.
-/// `--cpp-backend` asks every plan of the C++ library for that backend (D117); without `--cpp-lib` it is an
+/// `--cpp-backend` asks every plan of the C++ library for that backend (D126); without `--cpp-lib` it is an
 /// error, and so is a backend the library cannot run on this CPU.
 fn apply_cpp_backend(cpp: Option<Cpp>, backend: Option<Backend>) -> Result<Option<Cpp>, String> {
     match (cpp, backend) {
@@ -406,7 +406,7 @@ mod tests {
     use super::*;
     use otfft_bench_core::profile::{Measurement, Settings};
 
-    /// D117: `--cpp-backend` with an unknown name, or without `--cpp-lib`, is a bad argument and runs nothing.
+    /// D126: `--cpp-backend` with an unknown name, or without `--cpp-lib`, is a bad argument and runs nothing.
     #[test]
     fn a_cpp_backend_needs_a_known_name_and_a_library() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

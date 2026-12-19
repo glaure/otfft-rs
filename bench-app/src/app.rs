@@ -779,7 +779,7 @@ impl App {
         }
     }
 
-    /// Loads the library again with every plan asking for `backend` (D117). On an error the library and
+    /// Loads the library again with every plan asking for `backend` (D126). On an error the library and
     /// its backend stay as they were and the message says why.
     fn set_cpp_backend(&mut self, backend: Backend) {
         match Cpp::load(std::path::Path::new(self.cpp_path.trim())).and_then(|c| c.with_backend(backend)) {
@@ -1028,7 +1028,7 @@ fn library_actions(ui: &mut egui::Ui, loaded: bool, use_it: &mut bool, can_pick:
     action
 }
 
-/// The backend the C++ library's plans ask for (D117): the ones this library can run on this CPU, `auto`
+/// The backend the C++ library's plans ask for (D126): the ones this library can run on this CPU, `auto`
 /// first. Returns a new choice.
 fn backend_choice(ui: &mut egui::Ui, cpp: &Cpp) -> Option<Backend> {
     let current = cpp.requested_backend();
@@ -2014,7 +2014,7 @@ mod tests {
         assert!(app.profile.unwrap().measurements.iter().all(|m| m.library != FFTW));
     }
 
-    /// D117: the window's *Backend* choice is used by the run and recorded in the profile; a backend the
+    /// D126: the window's *Backend* choice is used by the run and recorded in the profile; a backend the
     /// library cannot run is refused and the old one stays.
     #[test]
     fn a_cpp_backend_chosen_in_the_window_is_used_and_recorded() {

@@ -30,6 +30,16 @@ pub struct RealFft {
     half: ComplexFft,
     /// `exp(-2 pi i k / n)` for `k` in `0..=n/2`.
     twiddle: Vec<Complex>,
+    /// The factors of the forward split (D122): `u[k] = (1 + i w^k) / 2`, `w^k` the entry `k` of
+    /// `twiddle`, for `k` in `0..=n/4`.
+    u: Vec<Complex>,
+}
+
+/// The `2 * z.len()` values of `z`, real and imaginary parts in turn (D121).
+fn values(z: &[Complex]) -> &[f64] {
+    // SAFETY: `Complex` is `repr(C)` with two `f64` fields, so `z` is `2 * z.len()` `f64` in a row,
+    // aligned for `f64`; the view borrows `z`, so it lives no longer than it.
+    unsafe { std::slice::from_raw_parts(z.as_ptr().cast::<f64>(), 2 * z.len()) }
 }
 
 impl RealFft {
@@ -57,7 +67,9 @@ impl RealFft {
         let mut twiddle: Vec<Complex> =
             (0..=m).map(|k| Complex::expj(-2.0 * std::f64::consts::PI * k as f64 / n as f64)).collect();
         twiddle[m] = Complex::new(-1.0, 0.0); // exp(-i pi), exactly
-        Ok(RealFft { n, half, twiddle })
+        // (1 + i w) / 2 = ((1 - w.im) / 2, w.re / 2)
+        let u = twiddle[..=m / 2].iter().map(|w| Complex::new(0.5 * (1.0 - w.im), 0.5 * w.re)).collect();
+        Ok(RealFft { n, half, twiddle, u })
     }
 
     /// The forward complex transform of length `n / 2` of the pairs of `x` (`re`, `im`), to `lo`,
@@ -68,7 +80,7 @@ impl RealFft {
         // the alignment of one; `x` has `2 * lo.len()` values, which are `lo.len()` complex values,
         // and the shared view lives only for this call while `x` is borrowed.
         let pairs = unsafe { std::slice::from_raw_parts(x.as_ptr().cast::<Complex>(), x.len() / 2) };
-        if self.half.scratch_len() == hi.len() {
+        if self.half.scratch_fits(hi.len()) {
             self.half.process_from(pairs, lo, hi, Direction::Forward, Scale::None)
         } else {
             let mut scratch = vec![Complex::default(); self.half.scratch_len()];
@@ -79,7 +91,7 @@ impl RealFft {
     /// The complex transform of length `n / 2` on `lo`, with `hi` (`n / 2` values) as its scratch
     /// buffer; a Bluestein plan (D45) needs more, and gets a buffer allocated for the call (D53).
     fn half_transform(&self, lo: &mut [Complex], hi: &mut [Complex], dir: Direction) -> Result<(), Error> {
-        if self.half.scratch_len() == hi.len() {
+        if self.half.scratch_fits(hi.len()) {
             self.half.process(lo, hi, dir, Scale::None)
         } else {
             let mut scratch = vec![Complex::default(); self.half.scratch_len()];
@@ -87,12 +99,24 @@ impl RealFft {
         }
     }
 
+    /// Shortest length that `with_threads` runs on two or more threads (D118): 2^18, one step above
+    /// `2 * ComplexFft::THREADS_MIN_LEN`, as the real FFT of 2^17 gained little from threads and lost on 24.
+    pub const THREADS_MIN_LEN: usize = 1 << 18;
+
+    /// The fewest threads (two or more) with which `with_threads` runs a length `n` on threads (D118): those of
+    /// its half plan, `ComplexFft::min_threads(n / 2)`, from `THREADS_MIN_LEN`; `None` below it.
+    pub const fn min_threads(n: usize) -> Option<usize> {
+        if n >= Self::THREADS_MIN_LEN { ComplexFft::min_threads(n / 2) } else { None }
+    }
+
     /// The same plan with the complex transform of length `n / 2` on `threads` threads, where that
-    /// is faster: `ComplexFft::with_threads` on the half plan (CFFT-16, RFFT-14), so from
-    /// `n = 2 * ComplexFft::THREADS_MIN_LEN` for two or more threads. The split step stays on the
-    /// calling thread. Other lengths, and `threads = 0`, stay on the plain plan.
+    /// is faster (CFFT-16, RFFT-14): for two or more threads where `threads >= min_threads(n)`, as
+    /// `ComplexFft::with_threads` on the half plan; for one thread as `ComplexFft::with_threads(1)` on it.
+    /// The split steps run on the same threads. Other lengths and counts, and `threads = 0`, stay on the
+    /// plain plan.
     pub fn with_threads(mut self, threads: usize) -> Self {
-        self.half = self.half.with_threads(threads);
+        let pays = threads == 1 || Self::min_threads(self.n).is_some_and(|m| threads >= m);
+        self.half = self.half.with_threads(if pays { threads } else { 0 });
         self
     }
 
@@ -195,8 +219,8 @@ impl RealFft {
         let k = match self.half.isa() {
             // SAFETY: a plan has these instruction sets only if the CPU has their features; `yp` and
             // the bins of `ks` as the caller guarantees.
-            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(yp.0, self.n, &self.twiddle, f, ks.clone()) },
-            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(yp.0, self.n, &self.twiddle, f, ks.clone()) },
+            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(yp.0, self.n, &self.u, f, ks.clone()) },
             _ => ks.start,
         };
         #[cfg(not(target_arch = "x86_64"))]
@@ -206,7 +230,9 @@ impl RealFft {
     }
 
     /// The split step of the forward transform for the bins `k` of `ks` and their mirrors, one at
-    /// a time. `X[k] = (a + conj b) / 2 + w * (a - conj b) * (-i / 2)`, `a = Z[k]`, `b = Z[M-k]`.
+    /// a time (D122, the formula of the C++ library): with `a = Z[k]`, `b = conj Z[M-k]` and
+    /// `c = u[k] (a - b)`, `X[k] = a - c` and `X[M-k] = conj(b + c)`, both times the scale `f`
+    /// (skipped when it is 1, which changes no bit). That is `X[k] = (a + b) / 2 + w (a - b) (-i / 2)`.
     ///
     /// # Safety
     /// `yp` points to the `n` values of `y`, and `ks` is below `m / 2 + 1`; nothing else reads or
@@ -214,24 +240,21 @@ impl RealFft {
     unsafe fn split_fwd_bins(&self, yp: Shared, ks: std::ops::Range<usize>, f: f64) {
         let (n, m) = (self.n, self.n / 2);
         debug_assert!(ks.end <= m / 2 + 1);
-        let bin = |a: Complex, b: Complex, w: Complex| {
-            let (s, d) = (a + b.conj(), a - b.conj());
-            let t = w * Complex::new(d.im, -d.re); // (a - conj b) * (-i)
-            Complex::new(0.5 * (s.re + t.re), 0.5 * (s.im + t.im)).scale(f)
-        };
         let y = yp.0;
         for k in ks {
             // SAFETY: `k <= m / 2`, so every index is below `n`; they are this call's alone.
             unsafe {
-                let (p, q) = (*y.add(k), *y.add(if k == 0 { 0 } else { m - k }));
-                let xk = bin(p, q, self.twiddle[k]);
-                // `w^(M-k) = -conj(w^k)`, which is the table entry `M - k`
-                let xmk = bin(q, p, self.twiddle[m - k]);
-                *y.add(k) = xk;
-                *y.add(m - k) = xmk;
+                let (a, b) = (*y.add(k), (*y.add(if k == 0 { 0 } else { m - k })).conj());
+                let c = self.u[k] * (a - b);
+                let (mut lo, mut hi) = (a - c, (b + c).conj());
+                if f != 1.0 {
+                    (lo, hi) = (lo.scale(f), hi.scale(f));
+                }
+                *y.add(k) = lo;
+                *y.add(m - k) = hi;
                 if k > 0 {
-                    *y.add(n - k) = xk.conj();
-                    *y.add(m + k) = xmk.conj();
+                    *y.add(n - k) = lo.conj();
+                    *y.add(m + k) = hi.conj();
                 }
             }
         }
@@ -259,20 +282,21 @@ impl RealFft {
         }
         let (lo, hi) = x.split_at_mut(m);
         self.half_transform(lo, hi, Direction::Inverse)?;
-        let size = self.split_pieces(m).1;
-        let jobs = y.chunks_mut(2 * size).zip(lo.chunks(size));
-        self.on_threads(jobs, |(out, z)| {
-            for (pair, z) in out.as_chunks_mut::<2>().0.iter_mut().zip(z) {
-                pair[0] = z.re;
-                pair[1] = z.im;
-            }
-        });
+        // `x[2n] + i x[2n+1]` is `lo[n]`: the same memory as `y`, so a plain copy (D121)
+        let z = values(lo);
+        let size = 2 * self.split_pieces(m).1;
+        self.on_threads(y.chunks_mut(size).zip(z.chunks(size)), |(out, z)| out.copy_from_slice(z));
         Ok(())
     }
 
     /// Runs `f` on every job, on the kept threads of the half plan when there is more than one job
     /// (D106, D109); each job is taken once from its slot.
     fn on_threads<J: Send>(&self, jobs: impl Iterator<Item = J>, f: impl Fn(J) + Sync) {
+        if self.half.threads() == 1 {
+            // one thread: the jobs in order, without the slots (D121)
+            jobs.for_each(f);
+            return;
+        }
         let jobs: Vec<std::sync::Mutex<Option<J>>> = jobs.map(|j| std::sync::Mutex::new(Some(j))).collect();
         self.half.run_pieces(jobs.len(), &|p| {
             if let Some(job) = jobs[p].lock().unwrap_or_else(|e| e.into_inner()).take() {

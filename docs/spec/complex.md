@@ -36,7 +36,8 @@ Rules
     `a_smooth_padded_length_matches_the_direct_sum_and_round_trips` in `tests/bluestein.rs`;
     `the_padded_length_is_a_power_of_two_or_a_smooth_length_with_a_smaller_estimate` in `src/bluestein.rs`)
 *   **CFFT-16** `[done]` `ComplexFft::with_threads(t)` returns the plan as a two-phase transform on `t`
-    threads where that is faster (B32): for `t >= 2` from `ComplexFft::THREADS_MIN_LEN` (2^19), for
+    threads where that is faster (B32): for `t >= ComplexFft::min_threads(n)` (D117, B71: 6 at 2^16 and 2^17, 3 at
+    2^18, 2 from 2^19; none below `ComplexFft::THREADS_MIN_LEN`, 2^16), for
     `t = 1` inside `ComplexFft::SERIAL_TWO_PHASE_LEN` (2^20 to 2^22); any other length, a plan that is not a power of
     two of 4 or more, and `t = 0` stay the plain plan. `with_threads_from(t, min_len)` makes it for any
     `t >= 1` and length from `min_len`; `threads()` returns `t` (1 for a plain plan) and `is_two_phase()`
@@ -71,7 +72,10 @@ Rules
     `the_avx_twiddle_column_is_the_scalar_one` in `src/threads.rs`). 2^19 on two or more threads runs in strips of 16
     with `M = 2^9` instead of the C++ library's strips of 4 with `M = 2^10` (D115): 0.71x to 0.94x of the earlier time on
     2 to 24 threads, the real FFT at 2^20 on 2 to 12 threads 0.78x to 0.94x (B69;
-    `two_to_the_19_on_threads_runs_in_strips_of_16` in `src/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
+    `two_to_the_19_on_threads_runs_in_strips_of_16` in `src/threads.rs`). Threads below 2^19 (D117): 2^16 and 2^17
+    from 6 threads take 0.68x to 0.90x of the plain plan's time, 2^18 from 3 threads 0.42x to 0.86x, the real FFT at
+    2^18 and 2^19 0.60x to 0.84x (its own minimum: 2^18, `RealFft::min_threads`, D118) (B71; `with_threads_chooses_where_two_phase_pays` and
+    `the_new_threaded_lengths_below_2_19_match_the_direct_sum_and_round_trip` in `tests/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,
@@ -147,7 +151,12 @@ Rules
 *   **CFFT-7** `[done]` A plan holds only read-only data (the twiddle factors), is `Send + Sync` and
     can be used from several threads at the same time, each with its own buffers. This differs from
     the C++ library (its FAC-6). (`a_plan_can_be_shared_between_threads`)
-*   **CFFT-8** `[done]` `process` needs a scratch buffer of `scratch_len()` elements (equal to `N`).
+*   **CFFT-8** `[done]` `process` needs a scratch buffer of `scratch_len()` elements: `N`, and from
+    `ComplexFft::SCRATCH_PAD_MIN` (2048) `N + ComplexFft::SCRATCH_PAD` (64) for a plan that is not
+    Bluestein (D124). With those extra values the stages work in `N` of them that start 512 to 3584 bytes
+    off the 4 KB grid of the data; a buffer of exactly `N` values is accepted too, without that placement,
+    and every placement gives the same bits (`a_padded_scratch_gives_the_same_bits_wherever_it_lies` in
+    `tests/dft.rs`, `the_work_offset_moves_the_scratch_off_the_4k_grid` in `src/lib.rs`).
     The content of the scratch buffer on entry and on return is not defined, and one buffer can be
     reused for any number of calls. The `*_alloc` methods allocate one per call.
     (`one_scratch_buffer_serves_many_calls`)
@@ -158,7 +167,11 @@ Rules
     (CFFT-13).
 *   **CFFT-12** `[done]` The algorithm class is chosen with `ComplexFft::with_kernel(n, Kernel)`;
     `kernel()` returns it (`None` for a mixed-radix plan). `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
-    up to 2^19, `Dif8` otherwise (D40). Every
+    up to 2^19, `Dif8` otherwise (D40); with AVX2, 2^6 and 2^9 take `Dif8` (D119) and 2^7 `Dif16` (D120:
+    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). A `Dif8` plan with AVX2 from 16,
+    and a `Dif16` plan from 32, to 2^16 keeps a table for its first stage (`the_first_stage_table_is_filled_where_its_stage_runs`
+    in `src/lib.rs`); above that it builds those factors from the plan's table
+    (`dif8_and_dif16_above_the_first_stage_table_match_the_direct_sum`). Every
     class (`Kernel::ALL`: `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8`, `Dit16`) gives the result of CFFT-2 and CFFT-3 in every bin, for lengths 1 to
     2^11, and in a spread of bins up to 2^15; a length that is not a power of two is refused for
     every class (`with_kernel`). (`every_kernel_matches_the_direct_sum`,
@@ -203,4 +216,3 @@ Decided
 Questions
 ---------
 
-*   Should `process` also accept a scratch buffer longer than `N`? Today it must be exactly `N`.

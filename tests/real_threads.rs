@@ -105,16 +105,26 @@ fn every_class_on_threads_gives_the_plain_result() {
     }
 }
 
-/// `with_threads` acts where `ComplexFft::with_threads` does on the half length: from
-/// `2 * THREADS_MIN_LEN` for two or more threads; 0 threads and shorter lengths keep the plain plan.
+/// D118: `with_threads` runs on two or more threads from `RealFft::THREADS_MIN_LEN` (2^18) with
+/// `RealFft::min_threads`, that of the half plan; 0 threads, fewer threads and shorter lengths keep the
+/// plain plan, 2^17 included, although its half plan alone would take threads.
 #[test]
 fn with_threads_follows_the_half_plan() {
-    let min = 2 * ComplexFft::THREADS_MIN_LEN;
-    assert!(!RealFft::new(min / 2).unwrap().with_threads(4).is_two_phase());
-    let plan = RealFft::new(min).unwrap().with_threads(4);
-    assert_eq!(plan.threads(), 4);
+    let min = RealFft::THREADS_MIN_LEN;
+    assert_eq!(min, 1 << 18);
+    assert_eq!(RealFft::min_threads(1 << 17), None);
+    assert_eq!(RealFft::min_threads(1 << 18), Some(6));
+    assert_eq!(RealFft::min_threads(1 << 19), Some(3));
+    assert_eq!(RealFft::min_threads(1 << 20), Some(2));
+    assert!(ComplexFft::new(1 << 16).unwrap().with_threads(24).is_two_phase());
+    assert!(!RealFft::new(1 << 17).unwrap().with_threads(24).is_two_phase());
+    assert!(!RealFft::new(min).unwrap().with_threads(4).is_two_phase());
+    assert!(!RealFft::new(1 << 19).unwrap().with_threads(2).is_two_phase());
+    assert_eq!(RealFft::new(1 << 19).unwrap().with_threads(3).threads(), 3);
+    let plan = RealFft::new(min).unwrap().with_threads(6);
+    assert_eq!(plan.threads(), 6);
     assert!(plan.is_two_phase());
-    assert_eq!(RealFft::new(min).unwrap().with_threads(4).with_threads(0).threads(), 1);
+    assert_eq!(RealFft::new(min).unwrap().with_threads(6).with_threads(0).threads(), 1);
     assert!(!RealFft::new(1 << 10).unwrap().with_threads_from(4, 1 << 10).is_two_phase());
     assert!(!RealFft::new(1 << 10).unwrap().with_threads_from(0, 0).is_two_phase());
 }
@@ -123,7 +133,7 @@ fn with_threads_follows_the_half_plan() {
 /// a sample of bins matches the direct sum.
 #[test]
 fn a_long_plan_on_threads_round_trips_and_matches_sampled_bins() {
-    let n = 2 * ComplexFft::THREADS_MIN_LEN;
+    let n = 1 << 20;
     let x = signal(n);
     let plan = RealFft::new(n).unwrap().with_threads(4);
     assert_eq!(plan.threads(), 4);

@@ -69,7 +69,7 @@ fn only_a_prerelease_is_found_when_that_is_all_there_is_and_it_is_not_asked_for(
     assert!(p.prerelease);
 }
 
-/// The newest release (rc4, C++ D93: `AUTO` picks AVX-512) has the same files per system as rc3 (D117).
+/// The newest release (rc4, C++ D93: `AUTO` picks AVX-512) has the same files per system as rc3 (D126).
 const MANIFEST_RC4: &[u8] = include_bytes!("data/manifest-v11.6.0-rc4.json");
 
 #[test]

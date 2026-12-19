@@ -2124,3 +2124,188 @@ B70: otfft-rs against the C++ OTFFT over the goal's range (D116): 2^4 to 2^22, b
 *   **Seen:** below 1 at 2^4 and 2^5 (complex), 2^12 and 2^18 (0.60x / 0.76x) on one thread. Largest gaps: threads below 2^19, where otfft-rs stays on one thread (`THREADS_MIN_LEN`) and the C++ library does not (complex 2^18: 2.03x to 3.10x; the real FFT at 2^19, whose half plan is 2^18: 1.65x to 2.15x forward); one thread at 2^6 and 2^7 (2.0x to 2.1x complex) and 2^8 to 2^17 (1.13x to 1.62x); the real FFT on one thread from 2^4 to 2^12 (1.28x to 2.62x). From 2^20 most cells lie between 0.9x and 1.2x.
 *   **Odd:** the C++ real inverse at 2^20 on 24 threads took 15.1 ms against 2.2 ms on 12 threads, in both runs; its ratio (0.18) is left out of the conclusions.
 *   **Not claimed:** other machines; AArch64; the scaled functions (`fwd`, `invn`, unitary).
+
+B71: threads below 2^19 where they pay (D117)
+---------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile.
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples` (7 samples of at least 10 ms, the input refilled every 64 calls): `ComplexFft::new(n).with_threads(t)` `process` forward, `Scale::None`, at 2^16 to 2^18, and `RealFft::new(n).with_threads(t)` `process_fwd` at 2^17 to 2^19, on 1 to 24 threads; built before (`main` at b2f765e) and after and run alternately, three runs each.
+*   **Result** (mean of the three runs, µs before -> after, ratio after / before; counts below `min_threads` stay on one thread in both builds):
+
+    | Transform | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 24 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex 2^16 | 217 -> 221 (1.02) | 221 -> 229 (1.04) | 222 -> 228 (1.03) | 231 -> 229 (0.99) | 235 -> 177 (0.76) | 246 -> 168 (0.68) | 230 -> 162 (0.71) | 234 -> 183 (0.78) |
+    | complex 2^17 | 552 -> 547 (0.99) | 601 -> 575 (0.96) | 596 -> 600 (1.01) | 588 -> 575 (0.98) | 586 -> 499 (0.85) | 599 -> 449 (0.75) | 583 -> 438 (0.75) | 582 -> 523 (0.90) |
+    | complex 2^18 | 1158 -> 1187 (1.03) | 1275 -> 1248 (0.98) | 1274 -> 1093 (0.86) | 1275 -> 879 (0.69) | 1230 -> 657 (0.53) | 1266 -> 647 (0.51) | 1268 -> 534 (0.42) | 1274 -> 576 (0.45) |
+    | real 2^17 | 294 -> 301 (1.02) | 288 -> 293 (1.02) | 293 -> 300 (1.02) | 294 -> 292 (0.99) | 301 -> 280 (0.93) | 301 -> 288 (0.96) | 299 -> 281 (0.94) | 297 -> 330 (1.11) |
+    | real 2^18 | 696 -> 719 (1.03) | 696 -> 715 (1.03) | 681 -> 709 (1.04) | 707 -> 720 (1.02) | 698 -> 538 (0.77) | 687 -> 557 (0.81) | 691 -> 514 (0.74) | 678 -> 570 (0.84) |
+    | real 2^19 | 1694 -> 1721 (1.02) | 1713 -> 1706 (1.00) | 1726 -> 1446 (0.84) | 1752 -> 1259 (0.72) | 1762 -> 1063 (0.60) | 1693 -> 1042 (0.62) | 1678 -> 1015 (0.61) | 1686 -> 1080 (0.64) |
+
+    The plain-plan cells (unchanged code) differ by 0.96x to 1.04x between the builds, which is the noise of these runs. The real 2^17 row is the rule of D117 alone; D118 keeps 2^17 on one thread, as before.
+*   **Also seen** (the probe before the rule, the two-phase transform forced with `with_threads_from(t, 0)`, ratio to the plain plan): 2^12 2.39x to 5.84x, 2^13 2.21x to 3.18x, 2^14 1.33x to 2.33x, 2^15 1.22x to 2.08x on 1 to 24 threads.
+*   **Not claimed:** other machines; the inverse transform; the comparison with the C++ library (B70 is before this change).
+
+B72: AVX2 radix-8 first stage, its table, twiddle-free last stages, `Dif8` at 2^6 and 2^9 (D119)
+-------------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples` (7 samples of at least 10 ms, the input refilled every 64 calls) on one thread: `ComplexFft::new(n)` `process`, `Scale::None`, at 2^4 to 2^11, and `RealFft::new(n)` `process_fwd` / `process_inv` at 2^5 to 2^12, forward and inverse, against the C++ library's `fwd0` / `inv`; built before (`main` at 2b67af1) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--|--|--:|--|--|--:|--|
+    | complex 2^4 | 14 -> 14 (0.99) | 18 | 0.78 -> 0.77 | 14 -> 14 (1.01) | 19 | 0.75 -> 0.75 |
+    | complex 2^5 | 35 -> 36 (1.02) | 33 | 1.07 -> 1.10 | 35 -> 37 (1.04) | 35 | 1.00 -> 1.04 |
+    | complex 2^6 | 117 -> 78 (0.66) | 60 | 1.96 -> 1.30 | 118 -> 78 (0.66) | 62 | 1.90 -> 1.26 |
+    | complex 2^7 | 254 -> 234 (0.92) | 128 | 1.99 -> 1.83 | 266 -> 241 (0.91) | 143 | 1.85 -> 1.68 |
+    | complex 2^8 | 393 -> 383 (0.97) | 312 | 1.26 -> 1.23 | 405 -> 387 (0.96) | 329 | 1.23 -> 1.18 |
+    | complex 2^9 | 1076 -> 955 (0.89) | 663 | 1.62 -> 1.44 | 1084 -> 984 (0.91) | 695 | 1.56 -> 1.42 |
+    | complex 2^10 | 1927 -> 2001 (1.04) | 1566 | 1.23 -> 1.28 | 1967 -> 2042 (1.04) | 1630 | 1.21 -> 1.25 |
+    | complex 2^11 | 4635 -> 5525 (1.19) | 3503 | 1.32 -> 1.58 | 4686 -> 5591 (1.19) | 3623 | 1.29 -> 1.54 |
+    | real 2^5 | 58 -> 60 (1.04) | 34 | 1.71 -> 1.77 | 91 -> 84 (0.93) | 42 | 2.18 -> 2.03 |
+    | real 2^6 | 106 -> 119 (1.12) | 65 | 1.63 -> 1.83 | 123 -> 134 (1.09) | 73 | 1.69 -> 1.84 |
+    | real 2^7 | 236 -> 180 (0.76) | 102 | 2.32 -> 1.77 | 266 -> 195 (0.74) | 114 | 2.33 -> 1.71 |
+    | real 2^8 | 426 -> 436 (1.02) | 229 | 1.86 -> 1.90 | 424 -> 421 (0.99) | 238 | 1.78 -> 1.77 |
+    | real 2^9 | 741 -> 734 (0.99) | 477 | 1.55 -> 1.54 | 747 -> 741 (0.99) | 542 | 1.38 -> 1.37 |
+    | real 2^10 | 1700 -> 1608 (0.95) | 968 | 1.75 -> 1.66 | 1725 -> 1623 (0.94) | 1107 | 1.56 -> 1.47 |
+    | real 2^11 | 3157 -> 3358 (1.06) | 2260 | 1.40 -> 1.49 | 3176 -> 3480 (1.10) | 2588 | 1.23 -> 1.34 |
+    | real 2^12 | 7229 -> 7501 (1.04) | 4764 | 1.52 -> 1.57 | 7401 -> 7617 (1.03) | 5434 | 1.36 -> 1.40 |
+
+    The lengths whose code did not change (complex 2^4, 2^5, 2^8, 2^10, 2^11; real 2^5, 2^6, 2^8, 2^9, 2^11, 2^12) differ by 0.93x to 1.19x between the builds, the same in all three rounds (complex 2^11 1.15x to 1.25x). Run in a plain loop (`perf stat`, the default plan at 2^10 and 2^11, `Scale::Length`), both builds take the same cycles and instructions within 0.5%, so these differences come from where the code and the buffers land in each build, not from the change.
+*   **Also seen** (a scratch run before the default changed, ns forward): `Dif8` at 2^6 165 (`main`) -> 107 (last stages) -> 83 to 88 (first stage) -> 74 to 77 (table); with the twiddle factors hoisted out of the loops (wrong results, an upper bound) the default plan at 2^6 took 105 ns before and after, `Dif8` 92.
+*   **Not claimed:** other machines; SSE2, NEON and scalar plans; threads.
+
+B73: AVX2 radix-16 first stage with its table, radix-16 stages in two halves, `Dif16` at 2^7 (D120)
+---------------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept): one thread, `ComplexFft::new(n)` `process`, `Scale::None`, at 2^4 to 2^11, and `RealFft::new(n)` `process_fwd` / `process_inv` at 2^5 to 2^12, forward and inverse, against the C++ library's `fwd0` / `inv`; built before (`main` at b6c29e4) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--|--|--:|--|--|--:|--|
+    | complex 2^4 | 14 -> 14 (1.02) | 18 | 0.79 -> 0.80 | 15 -> 15 (1.01) | 19 | 0.77 -> 0.78 |
+    | complex 2^5 | 31 -> 45 (1.46) | 33 | 0.94 -> 1.37 | 32 -> 38 (1.20) | 35 | 0.90 -> 1.08 |
+    | complex 2^6 | 79 -> 83 (1.05) | 60 | 1.33 -> 1.39 | 79 -> 85 (1.08) | 62 | 1.26 -> 1.36 |
+    | complex 2^7 | 237 -> 185 (0.78) | 129 | 1.84 -> 1.44 | 242 -> 186 (0.77) | 138 | 1.75 -> 1.34 |
+    | complex 2^8 | 381 -> 383 (1.00) | 306 | 1.25 -> 1.25 | 383 -> 387 (1.01) | 327 | 1.17 -> 1.18 |
+    | complex 2^9 | 936 -> 946 (1.01) | 656 | 1.43 -> 1.44 | 962 -> 970 (1.01) | 693 | 1.39 -> 1.40 |
+    | complex 2^10 | 1974 -> 2161 (1.09) | 1546 | 1.28 -> 1.40 | 2014 -> 2186 (1.09) | 1610 | 1.25 -> 1.36 |
+    | complex 2^11 | 5296 -> 4637 (0.88) | 3495 | 1.52 -> 1.33 | 5376 -> 4732 (0.88) | 3630 | 1.48 -> 1.30 |
+    | real 2^5 | 58 -> 58 (0.99) | 34 | 1.71 -> 1.69 | 86 -> 85 (0.99) | 42 | 2.05 -> 2.03 |
+    | real 2^6 | 121 -> 112 (0.93) | 65 | 1.85 -> 1.72 | 147 -> 130 (0.88) | 73 | 2.02 -> 1.78 |
+    | real 2^7 | 183 -> 184 (1.01) | 103 | 1.77 -> 1.78 | 198 -> 208 (1.05) | 116 | 1.71 -> 1.79 |
+    | real 2^8 | 439 -> 375 (0.85) | 226 | 1.94 -> 1.66 | 423 -> 363 (0.86) | 238 | 1.78 -> 1.52 |
+    | real 2^9 | 728 -> 721 (0.99) | 476 | 1.53 -> 1.52 | 732 -> 745 (1.02) | 535 | 1.37 -> 1.39 |
+    | real 2^10 | 1597 -> 1656 (1.04) | 974 | 1.64 -> 1.70 | 1595 -> 1580 (0.99) | 1134 | 1.41 -> 1.39 |
+    | real 2^11 | 3288 -> 3316 (1.01) | 2212 | 1.49 -> 1.50 | 3442 -> 3447 (1.00) | 2590 | 1.33 -> 1.33 |
+    | real 2^12 | 7284 -> 7387 (1.01) | 4749 | 1.53 -> 1.56 | 7440 -> 7468 (1.00) | 5436 | 1.37 -> 1.37 |
+
+    The changed plans are the complex 2^7 and the real 2^8 (its half plan is 2^7). Of the others, complex 2^5 took 1.46x forward and 1.20x inverse in this binary, in all three rounds, and complex 2^10 1.09x, complex 2^11 0.88x. Run in a plain loop (`perf stat`, the default plan at 2^5 and 2^10, `Scale::Length`), both builds take the same instructions and cycles within 1%, so, as in B72, these differences come from where code and buffers land in each build.
+*   **Also seen** (scratch runs, ns forward): `Dif16` at 2^7 645 (`main`) -> 227 to 235 (first stage with table) -> 186 to 197 (both stages in halves); at 2^8 about 600 -> 405 to 435, against 380 to 400 for `Dif4`; at 2^11 13 to 14 µs against 5 for `Dif4` (the middle stage).
+*   **Not claimed:** other machines; SSE2, NEON and scalar plans; threads.
+
+B74: the real inverse with a plain copy and no job slots on one thread (D121)
+-----------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept), its real rows: one thread, `RealFft::new(n)` `process_fwd` / `process_inv`, `Scale::None`, at 2^5 to 2^12, against the C++ library's `fwd0` / `inv`; built before (`main` at d15bb09) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | N | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--:|--|--:|--|--|--:|--|
+    | 2^5 | 57 -> 59 (1.04) | 34 | 1.70 -> 1.77 | 84 -> 45 (0.54) | 41 | 2.02 -> 1.08 |
+    | 2^6 | 110 -> 108 (0.98) | 64 | 1.70 -> 1.67 | 129 -> 88 (0.69) | 72 | 1.79 -> 1.23 |
+    | 2^7 | 181 -> 176 (0.98) | 102 | 1.77 -> 1.73 | 197 -> 141 (0.72) | 114 | 1.74 -> 1.24 |
+    | 2^8 | 370 -> 370 (1.00) | 226 | 1.64 -> 1.64 | 358 -> 314 (0.88) | 238 | 1.51 -> 1.32 |
+    | 2^9 | 717 -> 741 (1.03) | 472 | 1.52 -> 1.57 | 741 -> 670 (0.90) | 531 | 1.40 -> 1.26 |
+    | 2^10 | 1592 -> 1593 (1.00) | 964 | 1.65 -> 1.65 | 1592 -> 1424 (0.89) | 1100 | 1.45 -> 1.29 |
+    | 2^11 | 3294 -> 3287 (1.00) | 2211 | 1.49 -> 1.49 | 3421 -> 3232 (0.94) | 2524 | 1.36 -> 1.28 |
+    | 2^12 | 7183 -> 7195 (1.00) | 4685 | 1.53 -> 1.54 | 7326 -> 6954 (0.95) | 5391 | 1.36 -> 1.29 |
+
+    The forward code did not change; its cells differ by 0.98x to 1.04x between the builds.
+*   **Also seen** (a scratch run before the change, ns forward, the half-length complex transform alone subtracted from the whole): the split and glue took 55, 75, 110, 194, 339 and 645 ns at 2^5 to 2^10, the C++ library's 17, 33, 42, 100, 170 and 315 ns; at 2^13 the C++ real FFT took 22 µs against 9 µs for its half transform, so that length was left out.
+*   **Not claimed:** other machines; threads.
+
+B75: the forward split of the real FFT with one product per pair (D122)
+-----------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept), its real rows: one thread, `RealFft::new(n)` `process_fwd` / `process_inv`, `Scale::None`, at 2^5 to 2^12, against the C++ library's `fwd0` / `inv`; built before (`main` at 24e057b) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | N | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--:|--|--:|--|--|--:|--|
+    | 2^5 | 64 -> 47 (0.73) | 34 | 1.85 -> 1.35 | 45 -> 45 (1.01) | 42 | 1.07 -> 1.08 |
+    | 2^6 | 108 -> 101 (0.93) | 66 | 1.64 -> 1.54 | 93 -> 84 (0.91) | 74 | 1.26 -> 1.14 |
+    | 2^7 | 180 -> 152 (0.85) | 103 | 1.73 -> 1.47 | 141 -> 144 (1.02) | 115 | 1.22 -> 1.25 |
+    | 2^8 | 369 -> 323 (0.87) | 229 | 1.61 -> 1.41 | 312 -> 320 (1.03) | 241 | 1.29 -> 1.33 |
+    | 2^9 | 726 -> 657 (0.90) | 476 | 1.52 -> 1.38 | 666 -> 685 (1.03) | 534 | 1.25 -> 1.28 |
+    | 2^10 | 1578 -> 1469 (0.93) | 964 | 1.64 -> 1.52 | 1415 -> 1486 (1.05) | 1115 | 1.27 -> 1.33 |
+    | 2^11 | 3291 -> 3066 (0.93) | 2243 | 1.47 -> 1.37 | 3226 -> 3314 (1.03) | 2584 | 1.25 -> 1.28 |
+    | 2^12 | 7270 -> 6889 (0.95) | 4778 | 1.52 -> 1.44 | 7109 -> 7076 (1.00) | 5550 | 1.28 -> 1.27 |
+
+    The inverse code did not change; its cells differ by 0.91x to 1.05x between the builds. In a plain loop of `inv` (scratch, not kept) under `perf stat -e cycles,instructions`, both builds took the same cycles and instructions within 0.7% at 2^10 and 2^11, so those differences come from where code and buffers land in each binary (as in B72 and B73).
+*   **Not claimed:** other machines; threads.
+
+B76: the AVX2 middle radix-8 stage in the C++ OTFFT's loop order (D123)
+-----------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept): one thread, `ComplexFft::new(n)` `process` at 2^4 to 2^11 and `RealFft::new(n)` `process_fwd` / `process_inv` at 2^5 to 2^12, `Scale::None`, against the C++ library's `fwd0` / `inv`; built before (`main` at b8ff81e) and after and run alternately, three rounds.
+*   **Result** where the new stage runs (mean of the three rounds, ns before -> after, ratio after / before; the ratio to the C++ time before -> after):
+
+    | | before -> after | vs C++ |
+    |--|--|--|
+    | complex fwd 2^9 | 945 -> 857 (0.91) | 1.45 -> 1.31 |
+    | complex inv 2^9 | 970 -> 869 (0.90) | 1.40 -> 1.26 |
+    | real fwd 2^10 | 1412 -> 1344 (0.95) | 1.46 -> 1.39 |
+    | real inv 2^10 | 1435 -> 1340 (0.93) | 1.26 -> 1.18 |
+
+    The other default plans do not run the stage; their cells differ by 0.88x to 1.12x between the builds (real 2^6 to 2^9 1.05x to 1.12x in all rounds). In a plain loop (scratch, not kept) under `perf stat -e cycles,instructions`, both builds took the same instructions within 0.05% and cycles within 4% for the real plans of 64, 256 and 512, so those differences come from where code and buffers land in each binary (as in B72, B73 and B75).
+*   **Also measured** (a hot loop of one plan, scratch, ns per forward call): `Dif8` against `Dif4` after the change: 2^8 410 / 380, 2^9 850 / 1060, 2^10 2240 to 2310 / 2220 to 2260, 2^11 6150 / 5200, 2^12 14600 / 9500, 2^14 89000 / 51000.
+*   **Not claimed:** other machines; threads.
+
+B77: the work space of `process` off the data's 4 KB grid (D124)
+---------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples`: one thread, `ComplexFft::new(n)` and `ComplexFft::with_kernel(n, k)` `process` with a scratch buffer of `scratch_len()` values, `Scale::None`, at 2^10 to 2^17, against the C++ library's `fwd0` / `inv`; built before (`main` at 935bc05) and after and run alternately, two rounds.
+*   **Result** forward (mean of the two rounds, µs before -> after, ratio after / before; the C++ time):
+
+    | N | C++ | default | `Dif4` | `Dif8` | `Dif16` | `Dit8` |
+    |--:|--:|--|--|--|--|--|
+    | 2^10 | 1.6 | 2.1 -> 2.2 (1.03) | 2.1 -> 2.2 (1.04) | 2.2 -> 2.2 (1.03) | 2.8 -> 2.8 (0.98) | 2.4 -> 2.4 (1.00) |
+    | 2^11 | 3.4 | 5.1 -> 4.6 (0.90) | 5.1 -> 4.6 (0.90) | 5.1 -> 4.2 (0.82) | 12.5 -> 5.9 (0.47) | 6.7 -> 6.0 (0.89) |
+    | 2^12 | 8.9 | 9.3 -> 8.6 (0.92) | 9.3 -> 8.7 (0.93) | 12.2 -> 8.9 (0.73) | 54.2 -> 20.4 (0.38) | 26.6 -> 13.4 (0.50) |
+    | 2^13 | 17.2 | 23.8 -> 24.0 (1.01) | 23.8 -> 23.9 (1.00) | 32.2 -> 25.0 (0.78) | 51.8 -> 48.7 (0.94) | 37.6 -> 29.0 (0.77) |
+    | 2^14 | 37.4 | 53.8 -> 44.5 (0.83) | 53.9 -> 45.0 (0.84) | 70.1 -> 48.2 (0.69) | 96.0 -> 84.9 (0.88) | 96.1 -> 59.1 (0.61) |
+    | 2^15 | 80.8 | 115.4 -> 105.2 (0.91) | 110.9 -> 100.5 (0.91) | 255.3 -> 106.1 (0.42) | 230.3 -> 178.6 (0.78) | 304.9 -> 131.2 (0.43) |
+    | 2^16 | 187.7 | 228.0 -> 196.2 (0.86) | 233.5 -> 203.0 (0.87) | 507.1 -> 231.6 (0.46) | 859.3 -> 437.6 (0.51) | 568.3 -> 303.3 (0.53) |
+    | 2^17 | 495.9 | 554.2 -> 509.8 (0.92) | 563.6 -> 511.9 (0.91) | 1035.8 -> 500.6 (0.48) | 1119.0 -> 1012.8 (0.91) | 1102.5 -> 587.1 (0.53) |
+
+    Inverse: the default plan 0.86x to 0.93x from 2^11 to 2^17 (1.02x at 2^10), `Dif8` 0.40x to 0.81x from 2^11.
+*   **The 2^10 row** was measured with the extra values (the first version started them at 1024); it shows no gain, so they start at 2048.
+*   **Also seen** (scratch probes with timers around each stage, not kept): the `Dif8` stage with stride 512 at 2^14 took 28.3 µs with the work space on the data's 4 KB grid and 10.0 µs moved by 512 bytes, the last stage at 2^15 (stride 4096) 38 and 13 µs; a move by 64 bytes made the last stage at 2^15 102 µs in one run. `Dif4` per stage did not change with the move in that probe.
+*   **Not claimed:** other machines; threads; the real FFT (its half plan does not get the placement).
+
+B78: a padded work space for the real FFT's half plan, and `Dif8` as the default at 2^11 and 2^17 (D125, rejected)
+------------------------------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** scratch examples (not kept) with `otfft_bench_measure::measure_samples` (7 samples of 10 ms), one thread, `Scale::None`, against the C++ library's `fwd0` / `inv`, on `main` at 75ce9b4. (1) `RealFft::new(n)` `process_fwd` / `process_inv` at 2^11 to 2^19, the half plan in the output's upper half and in a padded thread-local buffer (switched by an environment variable in one build), two rounds. (2) `ComplexFft::new(n)` at 2^10 to 2^21 and `RealFft::new(n)` at 2^12 and 2^18, with `Dif4` (before) and `Dif8` (after) as the default at 2^11 and 2^17, built alternately, three rounds.
+*   **Result** (1), µs, output half -> padded buffer: forward 2^11 3.0 -> 2.8 (0.95), 2^12 6.5 -> 6.4, 2^13 12.3 -> 12.2, 2^14 31.2 -> 31.0, 2^15 64.5 -> 65.5, 2^16 133.4 -> 136.8 (1.03), 2^17 274.2 -> 271.8, 2^18 649.9 -> 662.3, 2^19 1543 -> 1896 (1.23); inverse 0.96x to 1.04x from 2^11 to 2^18, 2^19 1871 -> 2220 (1.19).
+*   **Result** (2), µs, mean of the three rounds, `Dif4` -> `Dif8` default:
+
+    | | forward | inverse |
+    |--|--|--|
+    | complex 2^11 | 4.7 -> 4.3 (0.92) | 4.7 -> 4.3 (0.91) |
+    | complex 2^17 | 503.8 -> 523.0 (1.04) | 525.0 -> 535.2 (1.02) |
+    | complex 2^20 (tiles of 2^11) | 10908 -> 12772 (1.17) | 11052 -> 12319 (1.11) |
+    | complex 2^21 (tiles of 2^11) | 20686 -> 21978 (1.06) | 20781 -> 22661 (1.09) |
+    | real 2^12 (half plan 2^11) | 6.8 -> 8.9 (1.30) | 7.3 -> 6.5 (0.89) |
+    | real 2^18 (half plan 2^17) | 651.6 -> 1117.1 (1.71) | 714.3 -> 1170.7 (1.64) |
+
+    The lengths whose plans did not change moved by 0.99x to 1.08x between the builds.
+*   **Also seen:** with one thread, the real FFT is within 1.00x to 1.06x of the C++ time at 2^17 and 2^18, and faster at 2^13 and 2^19 (0.59x to 0.84x); the C++ complex transform took 2.19 ms forward at 2^18 against 1.12 ms for ours.
+*   **Not claimed:** other machines; threads.

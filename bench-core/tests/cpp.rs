@@ -127,7 +127,7 @@ fn a_real_plan_inverts_a_spectrum_without_scale() {
     }
 }
 
-/// D117: every backend the library can run on this CPU gives plans that match the direct sum and say
+/// D126: every backend the library can run on this CPU gives plans that match the direct sum and say
 /// they use it; one it cannot run is refused with the library's status, so no run loses its rows quietly.
 #[test]
 fn a_named_backend_is_used_or_refused() {
@@ -175,7 +175,7 @@ fn a_named_backend_is_used_or_refused() {
     assert!(used.len() >= 2, "AUTO and at least the backend it picks are available");
 }
 
-/// D117: a run with a named backend has rows of the library that name that backend as `isa`.
+/// D126: a run with a named backend has rows of the library that name that backend as `isa`.
 #[test]
 fn a_run_with_a_named_backend_names_it_in_its_rows() {
     let Some(cpp) = library() else { return };

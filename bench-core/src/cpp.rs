@@ -19,7 +19,7 @@ const UNSUPPORTED_BACKEND: c_int = 2;
 
 /// The backend a plan is asked for (`otfft_c_backend`, CAPI-5). `Auto` lets the library choose: up to
 /// `v11.6.0-rc3` the best of SSE2, AVX and AVX2; from `rc4` AVX-512 first on a CPU that can run it (C++ D93).
-/// A named backend that is not built in or that the CPU cannot run gives no plan (D117).
+/// A named backend that is not built in or that the CPU cannot run gives no plan (D126).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Auto,
@@ -213,7 +213,7 @@ impl Cpp {
         unsafe { (self.backend_available)(backend.code()) != 0 }
     }
 
-    /// The same library with every later plan asked for `backend` (D117). Refused with the library's
+    /// The same library with every later plan asked for `backend` (D126). Refused with the library's
     /// `UNSUPPORTED_BACKEND` when the backend is not available, so a run cannot quietly lose its rows.
     pub fn with_backend(mut self, backend: Backend) -> Result<Cpp, CppError> {
         if !self.backend_available(backend) {
@@ -414,7 +414,7 @@ impl fmt::Debug for Cpp {
 mod tests {
     use super::Backend;
 
-    /// D117: the codes are those of `otfft_c_backend` in `otfft_c.h` (ABI 1), in order from 0.
+    /// D126: the codes are those of `otfft_c_backend` in `otfft_c.h` (ABI 1), in order from 0.
     #[test]
     fn the_backend_codes_are_those_of_the_c_header() {
         let codes: Vec<i32> = Backend::ALL.iter().map(|b| b.code()).collect();
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(Backend::Avx512.code(), 4);
     }
 
-    /// D117: a name gives its backend back, in any case; other names give none.
+    /// D126: a name gives its backend back, in any case; other names give none.
     #[test]
     fn a_backend_name_gives_the_backend_back() {
         for &b in Backend::ALL {

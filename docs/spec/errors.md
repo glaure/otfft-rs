@@ -11,7 +11,7 @@ Rules
     `RealDct::new` 0 and odd lengths above 1 (D53). (`refuses_lengths_and_buffers_it_cannot_handle`,
     `zero_is_refused_and_wrong_buffers_change_nothing` in `tests/bluestein.rs`)
 *   **ERR-2** `[done]` `process` returns `Error::WrongBufferLength { expected, got }` if `x` or the
-    scratch buffer does not have exactly `len()` elements (`scratch_len()` for the scratch buffer: `len()`, or `2 L` for a Bluestein plan, CFFT-15). (`refuses_lengths_and_buffers_it_cannot_handle`)
+    scratch buffer does not have exactly `len()` elements (`scratch_len()` for the scratch buffer: `len()`, `len() + 64` from 2048 (where `len()` is accepted too, CFFT-8, D124), or `2 L` for a Bluestein plan, CFFT-15); `expected` names `scratch_len()`. (`refuses_lengths_and_buffers_it_cannot_handle`, `a_padded_scratch_gives_the_same_bits_wherever_it_lies`)
 *   **ERR-6** `[done]` `ComplexFft::with_kernel_isa` returns `Error::IsaUnavailable(isa)` for an
     instruction set that the CPU (or the build target) does not have; it is never selected by
     `new`. (`an_unavailable_isa_is_refused_and_detect_is_available`)

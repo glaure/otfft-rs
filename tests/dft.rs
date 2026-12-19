@@ -347,13 +347,45 @@ fn a_scaled_transform_has_the_bits_of_the_unscaled_one_times_the_factor() {
     }
 }
 
-/// The default class (D23, D40): `Dif4` with AVX2 or SSE2 up to 2^19, `Dif8` otherwise, and `new` plans with it.
+/// D119, D120: above `2^16` a `Dif8` or `Dif16` plan with AVX2 has no table for its first stage and builds the
+/// twiddle factors from the plan's table; both directions give the scalar bits and match the direct sum at
+/// sampled bins.
+#[test]
+fn dif8_and_dif16_above_the_first_stage_table_match_the_direct_sum() {
+    if !Isa::Avx2.is_available() {
+        return;
+    }
+    let n = 1usize << 17;
+    let input = signal(n);
+    for (kernel, (dir, sign)) in [Kernel::Dif8, Kernel::Dif16].into_iter().flat_map(|k| [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)].map(|d| (k, d))) {
+        let run = |isa| {
+            let fft = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();
+            let mut x = input.clone();
+            let mut scratch = vec![Complex::default(); fft.scratch_len()];
+            fft.process(&mut x, &mut scratch, dir, Scale::None).unwrap();
+            x
+        };
+        let x = run(Isa::Avx2);
+        assert_eq!(x, run(Isa::Scalar), "{kernel:?} {dir:?}: not the scalar bits");
+        for k in (0..n).step_by(n / 16 + 7) {
+            assert!((x[k] - direct_bin(&input, k, sign)).abs() < 1e-9 * n as f64, "{kernel:?} k={k} {dir:?}");
+        }
+    }
+}
+
+/// The default class (D23, D40, D119, D120): `Dif4` with AVX2 or SSE2 up to 2^19, `Dif8` otherwise, and with
+/// AVX2 `Dif8` at 2^6 and 2^9 and `Dif16` at 2^7; `new` plans with it.
 #[test]
 fn the_default_class_depends_on_the_instruction_set_and_the_length() {
     for log_n in 0..=24 {
         let n = 1usize << log_n;
         assert_eq!(Kernel::default_for_isa(n, Isa::Scalar), Kernel::Dif8, "scalar n={n}");
-        let avx2 = if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 };
+        let avx2 = match log_n {
+            7 => Kernel::Dif16,
+            6 | 9 => Kernel::Dif8,
+            0..=19 => Kernel::Dif4,
+            _ => Kernel::Dif8,
+        };
         assert_eq!(Kernel::default_for_isa(n, Isa::Sse2), if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 }, "sse2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), avx2, "avx2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2Fma), avx2, "avx2fma n={n}");
@@ -416,4 +448,39 @@ fn neon_is_available_on_aarch64_and_detect_does_not_choose_it() {
     assert_ne!(Isa::detect(), Isa::Neon);
     assert!(Kernel::Dif4.has_neon());
     assert!(Kernel::ALL.iter().all(|k| k.has_neon()));
+}
+
+/// D124: from `SCRATCH_PAD_MIN` on, `scratch_len()` has `SCRATCH_PAD` extra values; every placement of
+/// such a buffer, and a buffer of exactly `len()` as before, gives the same bits, which match the direct
+/// sum; another length is refused, naming `scratch_len()`.
+#[test]
+fn a_padded_scratch_gives_the_same_bits_wherever_it_lies() {
+    assert_eq!(ComplexFft::new(ComplexFft::SCRATCH_PAD_MIN / 2).unwrap().scratch_len(), ComplexFft::SCRATCH_PAD_MIN / 2);
+    for &kernel in &[Kernel::Dif4, Kernel::Dif8, Kernel::Dif16] {
+        for n in [1usize << 11, 1 << 12, 1 << 13] {
+            let fft = ComplexFft::with_kernel(n, kernel).unwrap();
+            assert_eq!(fft.scratch_len(), n + ComplexFft::SCRATCH_PAD);
+            let input = signal(n);
+            for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+                let mut plain = input.clone();
+                fft.process(&mut plain, &mut vec![Complex::default(); n], dir, Scale::None).unwrap();
+                for k in [0, 1, 7, n / 2, n - 1] {
+                    assert!((plain[k] - direct_bin(&input, k, sign)).abs() < 1e-9 * n as f64, "{kernel:?} n={n} k={k}");
+                }
+                // a larger allocation, so that the scratch starts at many distances from the data
+                let mut big = vec![Complex::default(); fft.scratch_len() + 256];
+                for start in (0..256).step_by(8) {
+                    let mut x = input.clone();
+                    let len = fft.scratch_len();
+                    fft.process(&mut x, &mut big[start..start + len], dir, Scale::None).unwrap();
+                    assert_eq!(x, plain, "{kernel:?} n={n} start={start} {dir:?}");
+                }
+            }
+            let mut x = input.clone();
+            assert_eq!(
+                fft.process(&mut x, &mut vec![Complex::default(); n + 1], Direction::Forward, Scale::None),
+                Err(Error::WrongBufferLength { expected: n + ComplexFft::SCRATCH_PAD, got: n + 1 })
+            );
+        }
+    }
 }

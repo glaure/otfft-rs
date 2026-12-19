@@ -48,8 +48,10 @@ Rules
     (B37). (`every_even_length_matches_the_direct_sum`, `the_inverse_round_trips_and_matches_the_direct_sum`,
     `long_lengths_with_bluestein_and_mixed_halves`, `odd_lengths_and_zero_and_one_are_still_refused` in `tests/real_other.rs`)
 *   **RFFT-14** `[done]` `RealFft::with_threads(t)` runs the complex transform of length `n / 2` as
-    `ComplexFft::with_threads(t)` does (CFFT-16), so from `n = 2 * ComplexFft::THREADS_MIN_LEN` for two or
-    more threads; `threads()` tells the count, `is_two_phase()` whether the half plan is two-phase, and
+    `ComplexFft::with_threads(t)` does (CFFT-16), from `RealFft::THREADS_MIN_LEN` (2^18, D118) with
+    `RealFft::min_threads(n)` threads or more, that is `ComplexFft::min_threads(n / 2)`: 6 at 2^18, 3 at 2^19, 2 from
+    2^20; 2^17 stays on one thread although its half plan alone would take threads (`with_threads_follows_the_half_plan`
+    in `tests/real_threads.rs`); `threads()` tells the count, `is_two_phase()` whether the half plan is two-phase, and
     `with_threads(0)` gives the plain plan back. `with_threads_from(t, min_len)` makes the two-phase half
     plan whatever the length. The split steps run on the same number of threads as the half plan, in
     pieces of bins (D106): forward, bin 0 on the calling thread and the bins 1 to N/4 in even-sized pieces
@@ -70,7 +72,10 @@ How it works
 
 A complex transform of length `n/2` on the pairs `x[2j] + i x[2j+1]`, then a split step that
 separates the spectra of the even and the odd samples and combines them with the factors
-`exp(-2 pi i k / N)` (D41); with AVX2 two bins at a time (D42). The upper half of `y` is the scratch buffer of the complex transform, so
+`exp(-2 pi i k / N)` (D41); with AVX2 two bins at a time (D42). The forward split computes one
+product per pair of bins `k`, `m - k` (`m = n/2`) with the factors `u[k] = (1 + i w^k) / 2` kept in the plan:
+`c = u[k] (a - b)` with `a = Z[k]`, `b = conj(Z[m - k])`, then `X[k] = a - c` and `X[m - k] = conj(b + c)`,
+as the C++ OTFFT does; it multiplies by the scale only when there is one (D122). The upper half of `y` is the scratch buffer of the complex transform, so
 no buffer is allocated.
 
 Decided

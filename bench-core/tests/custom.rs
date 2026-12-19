@@ -42,15 +42,15 @@ fn a_form_that_would_measure_nothing_of_what_it_says_is_refused() {
     }
     assert!(Custom { threads: "x".to_string(), ..form("2^19") }.plan().is_err());
     let short = Custom { threads: "2".to_string(), ..form("1024") };
-    assert!(short.plan().unwrap_err().contains("2^19"));
+    assert!(short.plan().unwrap_err().contains("2^16"));
 }
 
-/// A real-only form with threads needs a length whose half is long enough (D98).
+/// A real-only form with threads needs a length from `RealFft::THREADS_MIN_LEN` (D98, D118).
 #[test]
 fn a_real_form_with_threads_needs_twice_the_complex_length() {
     let real = |lengths: &str| Custom { complex: false, real: true, threads: "2".to_string(), ..form(lengths) };
-    assert!(real("2^19").plan().unwrap_err().contains("2^20"));
-    assert_eq!(real("2^20").plan().unwrap().1.threads, [2]);
+    assert!(real("2^17").plan().unwrap_err().contains("2^18"));
+    assert_eq!(real("2^18").plan().unwrap().1.threads, [2]);
 }
 
 #[test]
