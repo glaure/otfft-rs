@@ -449,3 +449,38 @@ fn neon_is_available_on_aarch64_and_detect_does_not_choose_it() {
     assert!(Kernel::Dif4.has_neon());
     assert!(Kernel::ALL.iter().all(|k| k.has_neon()));
 }
+
+/// D124: from `SCRATCH_PAD_MIN` on, `scratch_len()` has `SCRATCH_PAD` extra values; every placement of
+/// such a buffer, and a buffer of exactly `len()` as before, gives the same bits, which match the direct
+/// sum; another length is refused, naming `scratch_len()`.
+#[test]
+fn a_padded_scratch_gives_the_same_bits_wherever_it_lies() {
+    assert_eq!(ComplexFft::new(ComplexFft::SCRATCH_PAD_MIN / 2).unwrap().scratch_len(), ComplexFft::SCRATCH_PAD_MIN / 2);
+    for &kernel in &[Kernel::Dif4, Kernel::Dif8, Kernel::Dif16] {
+        for n in [1usize << 11, 1 << 12, 1 << 13] {
+            let fft = ComplexFft::with_kernel(n, kernel).unwrap();
+            assert_eq!(fft.scratch_len(), n + ComplexFft::SCRATCH_PAD);
+            let input = signal(n);
+            for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+                let mut plain = input.clone();
+                fft.process(&mut plain, &mut vec![Complex::default(); n], dir, Scale::None).unwrap();
+                for k in [0, 1, 7, n / 2, n - 1] {
+                    assert!((plain[k] - direct_bin(&input, k, sign)).abs() < 1e-9 * n as f64, "{kernel:?} n={n} k={k}");
+                }
+                // a larger allocation, so that the scratch starts at many distances from the data
+                let mut big = vec![Complex::default(); fft.scratch_len() + 256];
+                for start in (0..256).step_by(8) {
+                    let mut x = input.clone();
+                    let len = fft.scratch_len();
+                    fft.process(&mut x, &mut big[start..start + len], dir, Scale::None).unwrap();
+                    assert_eq!(x, plain, "{kernel:?} n={n} start={start} {dir:?}");
+                }
+            }
+            let mut x = input.clone();
+            assert_eq!(
+                fft.process(&mut x, &mut vec![Complex::default(); n + 1], Direction::Forward, Scale::None),
+                Err(Error::WrongBufferLength { expected: n + ComplexFft::SCRATCH_PAD, got: n + 1 })
+            );
+        }
+    }
+}

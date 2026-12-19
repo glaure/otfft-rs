@@ -625,9 +625,40 @@ impl ComplexFft {
     }
 
     /// Length of the scratch buffer that `process` needs: `len()`, or for a Bluestein plan (D45)
-    /// twice the padded length.
+    /// twice the padded length. From `SCRATCH_PAD_MIN` values on it is `len() + SCRATCH_PAD` (D124):
+    /// `process` then works in `len()` of them, placed so that the work space does not start on the
+    /// data's 4 KB grid. A scratch buffer of exactly `len()` values is accepted too, as before.
     pub fn scratch_len(&self) -> usize {
-        self.bluestein.as_ref().map_or(self.n, |b| b.scratch_len())
+        match &self.bluestein {
+            Some(b) => b.scratch_len(),
+            None if self.n >= Self::SCRATCH_PAD_MIN => self.n + Self::SCRATCH_PAD,
+            None => self.n,
+        }
+    }
+
+    /// The values that `scratch_len()` adds (D124): 1 KB, enough to move the work space anywhere in
+    /// the window of `work_offset`.
+    pub const SCRATCH_PAD: usize = 64;
+
+    /// The shortest plan whose `scratch_len()` has the extra values (D124); at 1024 values they
+    /// measured no gain (B77).
+    pub const SCRATCH_PAD_MIN: usize = 2048;
+
+    /// Whether `process` takes a scratch buffer of `len` values: `scratch_len()`, or `len()` for a
+    /// plan that is not Bluestein (D124).
+    pub(crate) fn scratch_fits(&self, len: usize) -> bool {
+        len == self.scratch_len() || (self.bluestein.is_none() && len == self.n)
+    }
+
+    /// The `len()` values of `y` that the stages use as work space beside `x` (D124): with the extra
+    /// values of `scratch_len()`, those that start 512 to 3584 bytes off the 4 KB grid of `x`;
+    /// otherwise `y` itself.
+    fn work<'a>(&self, x: &[Complex], y: &'a mut [Complex]) -> &'a mut [Complex] {
+        if self.bluestein.is_some() || y.len() < self.n + Self::SCRATCH_PAD {
+            return y;
+        }
+        let o = work_offset((y.as_ptr() as usize).wrapping_sub(x.as_ptr() as usize) % 4096);
+        &mut y[o..o + self.n]
     }
 
     /// In-place transform of `x` with `scratch` as work space (both of length `len()`).
@@ -638,16 +669,18 @@ impl ComplexFft {
         dir: Direction,
         scale: Scale,
     ) -> Result<(), Error> {
-        for (buf, expected) in [(&*x, self.n), (&*scratch, self.scratch_len())] {
-            if buf.len() != expected {
-                return Err(Error::WrongBufferLength { expected, got: buf.len() });
-            }
+        if x.len() != self.n {
+            return Err(Error::WrongBufferLength { expected: self.n, got: x.len() });
+        }
+        if !self.scratch_fits(scratch.len()) {
+            return Err(Error::WrongBufferLength { expected: self.scratch_len(), got: scratch.len() });
         }
         let factor = match scale {
             Scale::None => None,
             Scale::Length => Some(1.0 / self.n as f64),
             Scale::Unitary => Some(1.0 / (self.n as f64).sqrt()),
         };
+        let scratch = self.work(x, scratch);
         self.stockham(x, scratch, dir, factor);
         Ok(())
     }
@@ -656,11 +689,15 @@ impl ComplexFft {
     /// (`scratch_len()` values). The first stage reads `src`, so no copy pass is needed (D56); the
     /// plans without such a stage (Bluestein, the straight-line lengths) copy first.
     pub(crate) fn process_from(&self, src: &[Complex], x: &mut [Complex], y: &mut [Complex], dir: Direction, scale: Scale) -> Result<(), Error> {
-        for (buf, expected) in [(src, self.n), (&*x, self.n), (&*y, self.scratch_len())] {
-            if buf.len() != expected {
-                return Err(Error::WrongBufferLength { expected, got: buf.len() });
+        for buf in [src, &*x] {
+            if buf.len() != self.n {
+                return Err(Error::WrongBufferLength { expected: self.n, got: buf.len() });
             }
         }
+        if !self.scratch_fits(y.len()) {
+            return Err(Error::WrongBufferLength { expected: self.scratch_len(), got: y.len() });
+        }
+        let y = self.work(x, y);
         let factor = match scale {
             Scale::None => None,
             Scale::Length => Some(1.0 / self.n as f64),
@@ -1387,8 +1424,31 @@ impl ComplexFft {
     }
 }
 
+
+/// The offset, in values, at which the work space starts in a scratch buffer whose start lies `d` bytes
+/// (modulo 4096) after the data (D124): 0 if `d` is 512 to 3584, otherwise the fewest values that move it
+/// to 512 (at most `SCRATCH_PAD`). Two buffers whose rows share the low 12 bits of their addresses make
+/// the loads of a stage wait for its stores to unrelated addresses (4K aliasing).
+fn work_offset(d: usize) -> usize {
+    if (512..=3584).contains(&d) { 0 } else { ((512 + 4096 - d) % 4096).div_ceil(16) }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// D124: the work space starts 512 to 3584 bytes off the data's 4 KB grid, within the extra values.
+    #[test]
+    fn the_work_offset_moves_the_scratch_off_the_4k_grid() {
+        for d in (0..4096).step_by(8) {
+            let o = super::work_offset(d);
+            assert!(o <= super::ComplexFft::SCRATCH_PAD, "d={d} o={o}");
+            let moved = (d + 16 * o) % 4096;
+            assert!((512..=3584).contains(&moved), "d={d} o={o} moved={moved}");
+            if (512..=3584).contains(&d) {
+                assert_eq!(o, 0, "d={d}");
+            }
+        }
+    }
 
     /// D119, D120: the table of the first stage is filled for a `Dif8` plan with AVX2 from 16 and a `Dif16`
     /// plan from 32, to `FIRST_TABLE_MAX`; it holds `exp(-2 pi i r t / n)` at `(r - 1) n / R + t` (`R` the

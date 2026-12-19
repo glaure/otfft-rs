@@ -80,7 +80,7 @@ impl RealFft {
         // the alignment of one; `x` has `2 * lo.len()` values, which are `lo.len()` complex values,
         // and the shared view lives only for this call while `x` is borrowed.
         let pairs = unsafe { std::slice::from_raw_parts(x.as_ptr().cast::<Complex>(), x.len() / 2) };
-        if self.half.scratch_len() == hi.len() {
+        if self.half.scratch_fits(hi.len()) {
             self.half.process_from(pairs, lo, hi, Direction::Forward, Scale::None)
         } else {
             let mut scratch = vec![Complex::default(); self.half.scratch_len()];
@@ -91,7 +91,7 @@ impl RealFft {
     /// The complex transform of length `n / 2` on `lo`, with `hi` (`n / 2` values) as its scratch
     /// buffer; a Bluestein plan (D45) needs more, and gets a buffer allocated for the call (D53).
     fn half_transform(&self, lo: &mut [Complex], hi: &mut [Complex], dir: Direction) -> Result<(), Error> {
-        if self.half.scratch_len() == hi.len() {
+        if self.half.scratch_fits(hi.len()) {
             self.half.process(lo, hi, dir, Scale::None)
         } else {
             let mut scratch = vec![Complex::default(); self.half.scratch_len()];

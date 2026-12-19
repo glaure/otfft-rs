@@ -2265,3 +2265,26 @@ B76: the AVX2 middle radix-8 stage in the C++ OTFFT's loop order (D123)
     The other default plans do not run the stage; their cells differ by 0.88x to 1.12x between the builds (real 2^6 to 2^9 1.05x to 1.12x in all rounds). In a plain loop (scratch, not kept) under `perf stat -e cycles,instructions`, both builds took the same instructions within 0.05% and cycles within 4% for the real plans of 64, 256 and 512, so those differences come from where code and buffers land in each binary (as in B72, B73 and B75).
 *   **Also measured** (a hot loop of one plan, scratch, ns per forward call): `Dif8` against `Dif4` after the change: 2^8 410 / 380, 2^9 850 / 1060, 2^10 2240 to 2310 / 2220 to 2260, 2^11 6150 / 5200, 2^12 14600 / 9500, 2^14 89000 / 51000.
 *   **Not claimed:** other machines; threads.
+
+B77: the work space of `process` off the data's 4 KB grid (D124)
+---------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples`: one thread, `ComplexFft::new(n)` and `ComplexFft::with_kernel(n, k)` `process` with a scratch buffer of `scratch_len()` values, `Scale::None`, at 2^10 to 2^17, against the C++ library's `fwd0` / `inv`; built before (`main` at 935bc05) and after and run alternately, two rounds.
+*   **Result** forward (mean of the two rounds, µs before -> after, ratio after / before; the C++ time):
+
+    | N | C++ | default | `Dif4` | `Dif8` | `Dif16` | `Dit8` |
+    |--:|--:|--|--|--|--|--|
+    | 2^10 | 1.6 | 2.1 -> 2.2 (1.03) | 2.1 -> 2.2 (1.04) | 2.2 -> 2.2 (1.03) | 2.8 -> 2.8 (0.98) | 2.4 -> 2.4 (1.00) |
+    | 2^11 | 3.4 | 5.1 -> 4.6 (0.90) | 5.1 -> 4.6 (0.90) | 5.1 -> 4.2 (0.82) | 12.5 -> 5.9 (0.47) | 6.7 -> 6.0 (0.89) |
+    | 2^12 | 8.9 | 9.3 -> 8.6 (0.92) | 9.3 -> 8.7 (0.93) | 12.2 -> 8.9 (0.73) | 54.2 -> 20.4 (0.38) | 26.6 -> 13.4 (0.50) |
+    | 2^13 | 17.2 | 23.8 -> 24.0 (1.01) | 23.8 -> 23.9 (1.00) | 32.2 -> 25.0 (0.78) | 51.8 -> 48.7 (0.94) | 37.6 -> 29.0 (0.77) |
+    | 2^14 | 37.4 | 53.8 -> 44.5 (0.83) | 53.9 -> 45.0 (0.84) | 70.1 -> 48.2 (0.69) | 96.0 -> 84.9 (0.88) | 96.1 -> 59.1 (0.61) |
+    | 2^15 | 80.8 | 115.4 -> 105.2 (0.91) | 110.9 -> 100.5 (0.91) | 255.3 -> 106.1 (0.42) | 230.3 -> 178.6 (0.78) | 304.9 -> 131.2 (0.43) |
+    | 2^16 | 187.7 | 228.0 -> 196.2 (0.86) | 233.5 -> 203.0 (0.87) | 507.1 -> 231.6 (0.46) | 859.3 -> 437.6 (0.51) | 568.3 -> 303.3 (0.53) |
+    | 2^17 | 495.9 | 554.2 -> 509.8 (0.92) | 563.6 -> 511.9 (0.91) | 1035.8 -> 500.6 (0.48) | 1119.0 -> 1012.8 (0.91) | 1102.5 -> 587.1 (0.53) |
+
+    Inverse: the default plan 0.86x to 0.93x from 2^11 to 2^17 (1.02x at 2^10), `Dif8` 0.40x to 0.81x from 2^11.
+*   **The 2^10 row** was measured with the extra values (the first version started them at 1024); it shows no gain, so they start at 2048.
+*   **Also seen** (scratch probes with timers around each stage, not kept): the `Dif8` stage with stride 512 at 2^14 took 28.3 µs with the work space on the data's 4 KB grid and 10.0 µs moved by 512 bytes, the last stage at 2^15 (stride 4096) 38 and 13 µs; a move by 64 bytes made the last stage at 2^15 102 µs in one run. `Dif4` per stage did not change with the move in that probe.
+*   **Not claimed:** other machines; threads; the real FFT (its half plan does not get the placement).

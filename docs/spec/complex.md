@@ -151,7 +151,12 @@ Rules
 *   **CFFT-7** `[done]` A plan holds only read-only data (the twiddle factors), is `Send + Sync` and
     can be used from several threads at the same time, each with its own buffers. This differs from
     the C++ library (its FAC-6). (`a_plan_can_be_shared_between_threads`)
-*   **CFFT-8** `[done]` `process` needs a scratch buffer of `scratch_len()` elements (equal to `N`).
+*   **CFFT-8** `[done]` `process` needs a scratch buffer of `scratch_len()` elements: `N`, and from
+    `ComplexFft::SCRATCH_PAD_MIN` (2048) `N + ComplexFft::SCRATCH_PAD` (64) for a plan that is not
+    Bluestein (D124). With those extra values the stages work in `N` of them that start 512 to 3584 bytes
+    off the 4 KB grid of the data; a buffer of exactly `N` values is accepted too, without that placement,
+    and every placement gives the same bits (`a_padded_scratch_gives_the_same_bits_wherever_it_lies` in
+    `tests/dft.rs`, `the_work_offset_moves_the_scratch_off_the_4k_grid` in `src/lib.rs`).
     The content of the scratch buffer on entry and on return is not defined, and one buffer can be
     reused for any number of calls. The `*_alloc` methods allocate one per call.
     (`one_scratch_buffer_serves_many_calls`)
@@ -211,4 +216,3 @@ Decided
 Questions
 ---------
 
-*   Should `process` also accept a scratch buffer longer than `N`? Today it must be exactly `N`.
