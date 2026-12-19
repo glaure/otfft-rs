@@ -116,15 +116,16 @@ fn a_run_has_thread_rows_only_at_long_powers_of_two_and_keeps_the_pin_setting() 
     assert!(p.measurements.iter().all(|m| m.correct));
 }
 
-/// D98, D117: the real transform gets thread rows from 2^17, where its complex transform of half the length
-/// can be two-phase; each row is checked and carries its thread count, with classes on the detected set.
+/// D98, D118: the real transform gets thread rows from `RealFft::THREADS_MIN_LEN` (2^18), where it can run on
+/// threads (with enough of them, `RealFft::min_threads`); each row is checked and carries its thread count,
+/// with classes on the detected set.
 #[test]
 fn real_thread_rows_start_at_twice_the_complex_length() {
     let job = |kind, length| Job { kind, length };
     assert!(has_thread_rows(job(Kind::Complex, 1 << 16)));
     assert!(!has_thread_rows(job(Kind::Complex, 1 << 15)));
-    assert!(!has_thread_rows(job(Kind::Real, 1 << 16)));
-    assert!(has_thread_rows(job(Kind::Real, 1 << 17)));
+    assert!(!has_thread_rows(job(Kind::Real, 1 << 17)));
+    assert!(has_thread_rows(job(Kind::Real, 1 << 18)));
     assert!(!has_thread_rows(job(Kind::Real, 3 << 19)));
     assert!(real_thread_rows(1 << 19, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "the half length 2^18 needs 3 threads");
 

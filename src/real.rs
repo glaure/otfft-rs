@@ -87,12 +87,24 @@ impl RealFft {
         }
     }
 
+    /// Shortest length that `with_threads` runs on two or more threads (D118): 2^18, one step above
+    /// `2 * ComplexFft::THREADS_MIN_LEN`, as the real FFT of 2^17 gained little from threads and lost on 24.
+    pub const THREADS_MIN_LEN: usize = 1 << 18;
+
+    /// The fewest threads (two or more) with which `with_threads` runs a length `n` on threads (D118): those of
+    /// its half plan, `ComplexFft::min_threads(n / 2)`, from `THREADS_MIN_LEN`; `None` below it.
+    pub const fn min_threads(n: usize) -> Option<usize> {
+        if n >= Self::THREADS_MIN_LEN { ComplexFft::min_threads(n / 2) } else { None }
+    }
+
     /// The same plan with the complex transform of length `n / 2` on `threads` threads, where that
-    /// is faster: `ComplexFft::with_threads` on the half plan (CFFT-16, RFFT-14), so from
-    /// `n = 2 * ComplexFft::THREADS_MIN_LEN` with `ComplexFft::min_threads(n / 2)` threads or more. The split
-    /// steps run on the same threads. Other lengths and counts, and `threads = 0`, stay on the plain plan.
+    /// is faster (CFFT-16, RFFT-14): for two or more threads where `threads >= min_threads(n)`, as
+    /// `ComplexFft::with_threads` on the half plan; for one thread as `ComplexFft::with_threads(1)` on it.
+    /// The split steps run on the same threads. Other lengths and counts, and `threads = 0`, stay on the
+    /// plain plan.
     pub fn with_threads(mut self, threads: usize) -> Self {
-        self.half = self.half.with_threads(threads);
+        let pays = threads == 1 || Self::min_threads(self.n).is_some_and(|m| threads >= m);
+        self.half = self.half.with_threads(if pays { threads } else { 0 });
         self
     }
 

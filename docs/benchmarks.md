@@ -2141,6 +2141,6 @@ B71: threads below 2^19 where they pay (D117)
     | real 2^18 | 696 -> 719 (1.03) | 696 -> 715 (1.03) | 681 -> 709 (1.04) | 707 -> 720 (1.02) | 698 -> 538 (0.77) | 687 -> 557 (0.81) | 691 -> 514 (0.74) | 678 -> 570 (0.84) |
     | real 2^19 | 1694 -> 1721 (1.02) | 1713 -> 1706 (1.00) | 1726 -> 1446 (0.84) | 1752 -> 1259 (0.72) | 1762 -> 1063 (0.60) | 1693 -> 1042 (0.62) | 1678 -> 1015 (0.61) | 1686 -> 1080 (0.64) |
 
-    The plain-plan cells (unchanged code) differ by 0.96x to 1.04x between the builds, which is the noise of these runs.
+    The plain-plan cells (unchanged code) differ by 0.96x to 1.04x between the builds, which is the noise of these runs. The real 2^17 row is the rule of D117 alone; D118 keeps 2^17 on one thread, as before.
 *   **Also seen** (the probe before the rule, the two-phase transform forced with `with_threads_from(t, 0)`, ratio to the plain plan): 2^12 2.39x to 5.84x, 2^13 2.21x to 3.18x, 2^14 1.33x to 2.33x, 2^15 1.22x to 2.08x on 1 to 24 threads.
 *   **Not claimed:** other machines; the inverse transform; the comparison with the C++ library (B70 is before this change).

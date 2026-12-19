@@ -74,7 +74,7 @@ Rules
     2 to 24 threads, the real FFT at 2^20 on 2 to 12 threads 0.78x to 0.94x (B69;
     `two_to_the_19_on_threads_runs_in_strips_of_16` in `src/threads.rs`). Threads below 2^19 (D117): 2^16 and 2^17
     from 6 threads take 0.68x to 0.90x of the plain plan's time, 2^18 from 3 threads 0.42x to 0.86x, the real FFT at
-    2^18 and 2^19 0.60x to 0.84x (B71; `with_threads_chooses_where_two_phase_pays` and
+    2^18 and 2^19 0.60x to 0.84x (its own minimum: 2^18, `RealFft::min_threads`, D118) (B71; `with_threads_chooses_where_two_phase_pays` and
     `the_new_threaded_lengths_below_2_19_match_the_direct_sum_and_round_trip` in `tests/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
