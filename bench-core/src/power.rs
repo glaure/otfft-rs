@@ -270,6 +270,21 @@ fn windows_core_kind(buf: &[u8], cpu: usize) -> Option<String> {
 }
 
 /// The power source from `pmset -g ps`.
+/// The Windows power mode (the *Power mode* slider of Settings, an overlay on the power plan) from the
+/// identifier `PowerGetEffectiveOverlayScheme` gives, in lower case: its English name and whether it
+/// saves energy. The identifiers are fixed, the names Settings shows are translated. *Balanced* is the
+/// default and does not count as saving, as the Linux `powersave` governor does not (D91, D131).
+#[cfg(any(windows, test))]
+fn windows_power_mode(id: &str) -> Option<(&'static str, bool)> {
+    match id {
+        "00000000-0000-0000-0000-000000000000" => Some(("Balanced", false)),
+        "ded574b5-45a0-4f42-8737-46345c09c238" => Some(("Best performance", false)),
+        "961cc777-2547-4f9d-8174-7d86181b8a7a" => Some(("Best power efficiency", true)),
+        "3af9b8d9-7c97-431d-ad78-34a8bfea439f" => Some(("Better battery", true)),
+        _ => None,
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn macos_source(text: &str) -> Option<String> {
     let has_battery = text.contains("InternalBattery");
@@ -388,7 +403,7 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use super::{Power, windows_core_kind};
+    use super::{Power, windows_core_kind, windows_power_mode};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
 
@@ -404,7 +419,7 @@ mod os {
     }
 
     #[repr(C)]
-    #[derive(PartialEq, Eq)]
+    #[derive(PartialEq, Eq, Default)]
     struct Guid {
         d1: u32,
         d2: u16,
@@ -421,7 +436,13 @@ mod os {
         fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
         fn GetSystemCpuSetInformation(info: *mut u8, length: u32, returned: *mut u32, process: *mut c_void, flags: u32) -> i32;
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     }
+
+    /// `PowerGetEffectiveOverlayScheme` of `powrprof.dll`: in the DLL from Windows 10 1709 but not in
+    /// the SDK's import library, so it is looked up when it is needed.
+    type GetOverlay = unsafe extern "system" fn(overlay: *mut Guid) -> u32;
 
     /// PROCESSOR_POWER_INFORMATION, one per logical processor.
     #[repr(C)]
@@ -499,6 +520,37 @@ mod os {
                 p.plan = Some("battery saver on".to_string());
                 p.saving = true;
             }
+        }
+
+        // The power mode is an overlay on the plan; Settings changes it, not the plan (D131).
+        let mut overlay = Guid::default();
+        let module: Vec<u16> = "powrprof.dll\0".encode_utf16().collect();
+        // SAFETY: `powrprof.dll` is loaded, as this crate links it, and stays loaded for the process, so
+        // the handle needs no release. A non-null address of that name is a function of the signature
+        // `GetOverlay` (`HRESULT/DWORD (GUID*)`, as Settings' own code calls it); it fills the `repr(C)`
+        // GUID it is given and keeps no pointer to it.
+        let filled = unsafe {
+            let handle = GetModuleHandleW(module.as_ptr());
+            let f = if handle.is_null() { null_mut() } else { GetProcAddress(handle, c"PowerGetEffectiveOverlayScheme".as_ptr().cast()) };
+            !f.is_null() && std::mem::transmute::<*mut c_void, GetOverlay>(f)(&mut overlay) == 0
+        };
+        if filled {
+            let id = format!(
+                "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
+                overlay.d1,
+                overlay.d2,
+                overlay.d3,
+                overlay.d4[0],
+                overlay.d4[1],
+                overlay.d4[2..].iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
+            let (name, saving) = windows_power_mode(&id).map_or((id.clone(), false), |(n, s)| (n.to_string(), s));
+            let mode = format!("power mode {name}");
+            p.plan = Some(match p.plan.take() {
+                Some(plan) => format!("{plan}, {mode}"),
+                None => mode,
+            });
+            p.saving |= saving;
         }
 
         if let Some(cpu) = pinned_cpu {
@@ -595,6 +647,23 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_power_mode_is_named_by_its_identifier() {
+        assert_eq!(windows_power_mode("00000000-0000-0000-0000-000000000000"), Some(("Balanced", false)));
+        assert_eq!(windows_power_mode("ded574b5-45a0-4f42-8737-46345c09c238"), Some(("Best performance", false)));
+        assert_eq!(windows_power_mode("961cc777-2547-4f9d-8174-7d86181b8a7a"), Some(("Best power efficiency", true)));
+        assert_eq!(windows_power_mode("3af9b8d9-7c97-431d-ad78-34a8bfea439f"), Some(("Better battery", true)));
+        assert_eq!(windows_power_mode("12345678-0000-0000-0000-000000000000"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reports_the_power_mode() {
+        let p = read(None, None);
+        let plan = p.plan.expect("Windows reports a plan");
+        assert!(plan.contains("power mode "), "{plan}");
+    }
 
     #[test]
     fn cpu_lists_are_read() {
