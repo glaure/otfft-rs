@@ -47,6 +47,9 @@ fn main() {
         }
         let mut app = app::App::new();
         app.find_fftw();
+        if let Some(dir) = otfft_bench_core::fetch::data_dir() {
+            app.find_cpp(&dir);
+        }
         // a picture for the documentation (UI-26): show a saved profile, write the window as a PNG, close
         if let Some(shot) = shot::Screenshot::from_env() {
             if let Some(profile) = shot::Screenshot::profile_to_open() {
