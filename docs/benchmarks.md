@@ -2247,3 +2247,21 @@ B75: the forward split of the real FFT with one product per pair (D122)
 
     The inverse code did not change; its cells differ by 0.91x to 1.05x between the builds. In a plain loop of `inv` (scratch, not kept) under `perf stat -e cycles,instructions`, both builds took the same cycles and instructions within 0.7% at 2^10 and 2^11, so those differences come from where code and buffers land in each binary (as in B72 and B73).
 *   **Not claimed:** other machines; threads.
+
+B76: the AVX2 middle radix-8 stage in the C++ OTFFT's loop order (D123)
+-----------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept): one thread, `ComplexFft::new(n)` `process` at 2^4 to 2^11 and `RealFft::new(n)` `process_fwd` / `process_inv` at 2^5 to 2^12, `Scale::None`, against the C++ library's `fwd0` / `inv`; built before (`main` at b8ff81e) and after and run alternately, three rounds.
+*   **Result** where the new stage runs (mean of the three rounds, ns before -> after, ratio after / before; the ratio to the C++ time before -> after):
+
+    | | before -> after | vs C++ |
+    |--|--|--|
+    | complex fwd 2^9 | 945 -> 857 (0.91) | 1.45 -> 1.31 |
+    | complex inv 2^9 | 970 -> 869 (0.90) | 1.40 -> 1.26 |
+    | real fwd 2^10 | 1412 -> 1344 (0.95) | 1.46 -> 1.39 |
+    | real inv 2^10 | 1435 -> 1340 (0.93) | 1.26 -> 1.18 |
+
+    The other default plans do not run the stage; their cells differ by 0.88x to 1.12x between the builds (real 2^6 to 2^9 1.05x to 1.12x in all rounds). In a plain loop (scratch, not kept) under `perf stat -e cycles,instructions`, both builds took the same instructions within 0.05% and cycles within 4% for the real plans of 64, 256 and 512, so those differences come from where code and buffers land in each binary (as in B72, B73 and B75).
+*   **Also measured** (a hot loop of one plan, scratch, ns per forward call): `Dif8` against `Dif4` after the change: 2^8 410 / 380, 2^9 850 / 1060, 2^10 2240 to 2310 / 2220 to 2260, 2^11 6150 / 5200, 2^12 14600 / 9500, 2^14 89000 / 51000.
+*   **Not claimed:** other machines; threads.
