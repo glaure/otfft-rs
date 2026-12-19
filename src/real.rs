@@ -30,6 +30,9 @@ pub struct RealFft {
     half: ComplexFft,
     /// `exp(-2 pi i k / n)` for `k` in `0..=n/2`.
     twiddle: Vec<Complex>,
+    /// The factors of the forward split (D122): `u[k] = (1 + i w^k) / 2`, `w^k` the entry `k` of
+    /// `twiddle`, for `k` in `0..=n/4`.
+    u: Vec<Complex>,
 }
 
 /// The `2 * z.len()` values of `z`, real and imaginary parts in turn (D121).
@@ -64,7 +67,9 @@ impl RealFft {
         let mut twiddle: Vec<Complex> =
             (0..=m).map(|k| Complex::expj(-2.0 * std::f64::consts::PI * k as f64 / n as f64)).collect();
         twiddle[m] = Complex::new(-1.0, 0.0); // exp(-i pi), exactly
-        Ok(RealFft { n, half, twiddle })
+        // (1 + i w) / 2 = ((1 - w.im) / 2, w.re / 2)
+        let u = twiddle[..=m / 2].iter().map(|w| Complex::new(0.5 * (1.0 - w.im), 0.5 * w.re)).collect();
+        Ok(RealFft { n, half, twiddle, u })
     }
 
     /// The forward complex transform of length `n / 2` of the pairs of `x` (`re`, `im`), to `lo`,
@@ -214,8 +219,8 @@ impl RealFft {
         let k = match self.half.isa() {
             // SAFETY: a plan has these instruction sets only if the CPU has their features; `yp` and
             // the bins of `ks` as the caller guarantees.
-            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(yp.0, self.n, &self.twiddle, f, ks.clone()) },
-            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(yp.0, self.n, &self.twiddle, f, ks.clone()) },
+            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(yp.0, self.n, &self.u, f, ks.clone()) },
             _ => ks.start,
         };
         #[cfg(not(target_arch = "x86_64"))]
@@ -225,7 +230,9 @@ impl RealFft {
     }
 
     /// The split step of the forward transform for the bins `k` of `ks` and their mirrors, one at
-    /// a time. `X[k] = (a + conj b) / 2 + w * (a - conj b) * (-i / 2)`, `a = Z[k]`, `b = Z[M-k]`.
+    /// a time (D122, the formula of the C++ library): with `a = Z[k]`, `b = conj Z[M-k]` and
+    /// `c = u[k] (a - b)`, `X[k] = a - c` and `X[M-k] = conj(b + c)`, both times the scale `f`
+    /// (skipped when it is 1, which changes no bit). That is `X[k] = (a + b) / 2 + w (a - b) (-i / 2)`.
     ///
     /// # Safety
     /// `yp` points to the `n` values of `y`, and `ks` is below `m / 2 + 1`; nothing else reads or
@@ -233,24 +240,21 @@ impl RealFft {
     unsafe fn split_fwd_bins(&self, yp: Shared, ks: std::ops::Range<usize>, f: f64) {
         let (n, m) = (self.n, self.n / 2);
         debug_assert!(ks.end <= m / 2 + 1);
-        let bin = |a: Complex, b: Complex, w: Complex| {
-            let (s, d) = (a + b.conj(), a - b.conj());
-            let t = w * Complex::new(d.im, -d.re); // (a - conj b) * (-i)
-            Complex::new(0.5 * (s.re + t.re), 0.5 * (s.im + t.im)).scale(f)
-        };
         let y = yp.0;
         for k in ks {
             // SAFETY: `k <= m / 2`, so every index is below `n`; they are this call's alone.
             unsafe {
-                let (p, q) = (*y.add(k), *y.add(if k == 0 { 0 } else { m - k }));
-                let xk = bin(p, q, self.twiddle[k]);
-                // `w^(M-k) = -conj(w^k)`, which is the table entry `M - k`
-                let xmk = bin(q, p, self.twiddle[m - k]);
-                *y.add(k) = xk;
-                *y.add(m - k) = xmk;
+                let (a, b) = (*y.add(k), (*y.add(if k == 0 { 0 } else { m - k })).conj());
+                let c = self.u[k] * (a - b);
+                let (mut lo, mut hi) = (a - c, (b + c).conj());
+                if f != 1.0 {
+                    (lo, hi) = (lo.scale(f), hi.scale(f));
+                }
+                *y.add(k) = lo;
+                *y.add(m - k) = hi;
                 if k > 0 {
-                    *y.add(n - k) = xk.conj();
-                    *y.add(m + k) = xmk.conj();
+                    *y.add(n - k) = lo.conj();
+                    *y.add(m + k) = hi.conj();
                 }
             }
         }

@@ -586,55 +586,45 @@ macro_rules! stages {
             _mm256_permute2f128_pd::<0x01>(z, z)
         }
 
-        /// The split of `RealFft::process_fwd` for two bins: `((a + conj b) + w * (a - conj b) * (-i)) / 2`
-        /// times `f`, in the order of the scalar `bin` there. `wr` and `wi` hold the real and the
-        /// imaginary parts of the two factors `w`, each twice.
-        #[inline]
-        #[target_feature(enable = $features)]
-        fn split_bin(a: __m256d, b: __m256d, wr: __m256d, wi: __m256d, f: __m256d) -> __m256d {
-            let (s, d) = (_mm256_add_pd(a, conj(b)), _mm256_sub_pd(a, conj(b)));
-            let t = mul(mul_j(d, false), wr, wi); // w * ((a - conj b) * (-i))
-            let half = _mm256_set1_pd(0.5);
-            _mm256_mul_pd(_mm256_mul_pd(half, _mm256_add_pd(s, t)), f)
-        }
-
         /// The pairs of bins `k` and `k + 1` of the split of `RealFft::process_fwd`, for `k = ks.start,
         /// ks.start + 2, ...` (`ks.start` odd) while `k + 1 < ks.end` and `2k + 3 <= m` (so that the two
         /// vectors at `k` and at `m - k - 1` do not overlap), with `m = n / 2`: the four values `X[k]`,
         /// `X[k+1]`, `X[m-k]`, `X[m-k-1]` and the conjugate mirrors of the bins `k`, `k+1`, `m-k`,
-        /// `m-k-1`. `y[0..m]` holds the complex transform `Z` of the pairs; `twiddle` has `m + 1`
-        /// entries `exp(-2 pi i k / n)`. Returns the next `k`, where the scalar code goes on. Same
-        /// operations and order as the scalar split. It reads and writes only the indices `k`, `m - k`,
-        /// `m + k` and `n - k` of the bins it does, so calls for disjoint ranges below `m / 2 + 1` touch
-        /// disjoint values (D106).
+        /// `m-k-1`. `y[0..m]` holds the complex transform `Z` of the pairs; `u` has `m / 2 + 1` entries
+        /// `(1 + i w^k) / 2` (D122). Returns the next `k`, where the scalar code goes on. Same operations
+        /// and order as the scalar split. It reads and writes only the indices `k`, `m - k`, `m + k` and
+        /// `n - k` of the bins it does, so calls for disjoint ranges below `m / 2 + 1` touch disjoint
+        /// values (D106).
         ///
         /// # Safety
         /// The CPU must support the target features; `yp` points to `n` values that nothing else reads
         /// or writes at the indices of the bins of `ks` during the call.
         #[target_feature(enable = $features)]
-        pub(crate) unsafe fn real_split_fwd_pairs(yp: *mut Complex, n: usize, twiddle: &[Complex], f: f64, ks: std::ops::Range<usize>) -> usize {
-            assert!(n >= 2 && n.is_multiple_of(2) && twiddle.len() == n / 2 + 1 && ks.start % 2 == 1);
+        pub(crate) unsafe fn real_split_fwd_pairs(yp: *mut Complex, n: usize, u: &[Complex], f: f64, ks: std::ops::Range<usize>) -> usize {
+            assert!(n >= 2 && n.is_multiple_of(2) && u.len() == n / 4 + 1 && ks.start % 2 == 1);
             let m = n / 2;
-            let fv = _mm256_set1_pd(f);
-            let tp = twiddle.as_ptr();
+            let (fv, scaled) = (_mm256_set1_pd(f), f != 1.0);
+            let up = u.as_ptr();
             let mut k = ks.start;
             while 2 * k + 3 <= m && k + 1 < ks.end {
                 // Indices: `k + 2 <= m - k - 1 < m`; the loads and stores at `k`, `m - k - 1`,
                 // `m + k` (up to `m + k + 1 < n`) and `n - k - 1` (from `n - k - 1 > m`) are below
-                // `n`; the twiddle loads at `k` and `m - k - 1` (up to `m - k < m + 1`) are below `m + 1`.
+                // `n`; the loads of `u` at `k` and `k + 1 <= m / 2` are below `m / 2 + 1`.
                 // SAFETY: in bounds by the assertion on the lengths and the loop condition; no other
                 // access to these indices by the caller's guarantee.
                 unsafe {
-                    let p = load(yp.add(k));
-                    let q = swap_halves(load(yp.add(m - k - 1))); // [y[m-k], y[m-k-1]]
-                    let w = load(tp.add(k)); // [w[k], w[k+1]]
-                    let wm = swap_halves(load(tp.add(m - k - 1))); // [w[m-k], w[m-k-1]]
-                    let xk = split_bin(p, q, _mm256_movedup_pd(w), _mm256_permute_pd::<0b1111>(w), fv);
-                    let xm = split_bin(q, p, _mm256_movedup_pd(wm), _mm256_permute_pd::<0b1111>(wm), fv);
-                    store(yp.add(k), xk);
-                    store(yp.add(m - k - 1), swap_halves(xm));
-                    store(yp.add(n - k - 1), swap_halves(conj(xk)));
-                    store(yp.add(m + k), conj(xm));
+                    let a = load(yp.add(k));
+                    let b = conj(swap_halves(load(yp.add(m - k - 1)))); // conj [y[m-k], y[m-k-1]]
+                    let w = load(up.add(k)); // [u[k], u[k+1]]
+                    let c = mul(_mm256_sub_pd(a, b), _mm256_movedup_pd(w), _mm256_permute_pd::<0b1111>(w));
+                    let (mut lo, mut hi) = (_mm256_sub_pd(a, c), conj(_mm256_add_pd(b, c)));
+                    if scaled {
+                        (lo, hi) = (_mm256_mul_pd(lo, fv), _mm256_mul_pd(hi, fv));
+                    }
+                    store(yp.add(k), lo);
+                    store(yp.add(m - k - 1), swap_halves(hi));
+                    store(yp.add(n - k - 1), swap_halves(conj(lo)));
+                    store(yp.add(m + k), conj(hi));
                 }
                 k += 2;
             }
