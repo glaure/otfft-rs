@@ -17,7 +17,8 @@ ported from (D116).
 
 *   **What counts:** the C++ OTFFT of the DEWETRON fork and otfft-rs, built for and run on the same
     machine, timed by the same code (`otfft-bench`, or a benchmark recorded in `docs/benchmarks.md` with
-    the machine, the compilers and the command, AGENTS.md rule 9).
+    the machine, the compilers and the command, AGENTS.md rule 9). On x86-64 the C++ library's AVX2
+    backend is the measure (`--cpp-backend avx2`); its AVX-512 backend is recorded for information only (D127).
 *   **When it is met:** otfft-rs takes at most the C++ library's time, within the noise of the run, for
     every transform the two share (complex and real, forward and inverse), at every power-of-two length
     from 2^4 to 2^22 and on 1 to all threads, on x86-64 with AVX2 and on AArch64.
