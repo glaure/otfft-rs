@@ -2309,3 +2309,32 @@ B78: a padded work space for the real FFT's half plan, and `Dif8` as the default
     The lengths whose plans did not change moved by 0.99x to 1.08x between the builds.
 *   **Also seen:** with one thread, the real FFT is within 1.00x to 1.06x of the C++ time at 2^17 and 2^18, and faster at 2^13 and 2^19 (0.59x to 0.84x); the C++ complex transform took 2.19 ms forward at 2^18 against 1.12 ms for ours.
 *   **Not claimed:** other machines; threads.
+
+B79: C++ OTFFT rc4, AVX-512 against AVX2, and otfft-rs against both, on a Core i7-1165G7 (D126, #132)
+-----------------------------------------------------------------------------------------------------
+*   **Machine:** Intel Core i7-1165G7 (Tiger Lake-U, 4 cores, 8 logical CPUs, AVX2, FMA, AVX-512 F/DQ/BW/VL/CD/VNNI), 15.7 GiB, Windows 11 Pro 10.0.26300, notebook on AC power, power mode *Best performance* (overlay `ded574b5-…`, read before every run), VS Code and Firefox open, background load not controlled.
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, `main` at e247b81. C++ OTFFT `v11.6.0-rc4` release artefact `otfft_c-windows-x86_64.dll` (MSVC 19.52.37032.0), fetched with `otfft-bench-cli fetch-cpp --prerelease` and checked against the manifest's SHA-256.
+*   **Command:** (1) `otfft-bench-cli run --preset profile --cpp-lib otfft_c.dll --cpp-backend avx2|avx512 --out FILE`, three rounds of an AVX2 run then an AVX-512 run (17:45 to 18:52; 8.6 to 12.5 minutes a run). (2) A scratch example (not kept): both backends loaded in one process (`Cpp::with_backend`), each case timed with `otfft_bench_measure::measure_samples` (5 samples of 20 ms) for AVX2 and AVX-512 right after each other, the order swapped every round, seven rounds; complex and real `fwd0`, 2^10 to 2^22 on one thread (pinned, raised priority), and 4 threads (complex from 2^16, real from 2^18). All 8,682 profile rows (1,447 a run) and all 266 rows of (2) were correct; every plan reported the backend it was asked for.
+*   **Drift between runs:** (1) cannot compare the two backends across runs. In round 1 every library was slower in the AVX-512 run than in the AVX2 run, the unchanged Rust code too (otfft-rs median 1.25x, RustFFT 1.24x over the one-thread rows), and the runs got longer from round to round (8.6 to 12.5 minutes); heat of the notebook is the likely cause. So the backends are compared by (2) only, and (1) gives otfft-rs against C++ within each run.
+*   **Result** (2), C++ AVX-512 time / AVX2 time, median of seven rounds (rounds below 1.0 in brackets where not all seven):
+
+    | log2 N | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex, 1 thread | 0.91 (4) | 0.94 (6) | 0.84 | 0.95 (6) | 0.90 | 0.93 (6) | 0.98 (5) | 0.99 (4) | 0.82 | 0.82 | 0.78 | 0.74 | 0.72 |
+    | complex, 4 threads | | | | | | | 1.03 (3) | 0.98 (5) | 0.96 | 0.94 (4) | 0.87 | 0.88 | 0.90 |
+    | real, 1 thread | 0.76 (4) | 1.00 (4) | 0.95 (6) | 0.88 | 0.92 | 0.92 | 0.93 | 1.00 (3) | 0.95 (5) | 0.88 | 0.95 (6) | 0.94 | 0.71 |
+    | real, 4 threads | | | | | | | | | 0.99 (4) | 0.97 (6) | 0.96 (6) | 0.88 | 0.91 (6) |
+
+    The AVX-512 backend is faster or even everywhere, most at the largest complex lengths on one thread (0.72x to 0.82x from 2^18), less on 4 threads (0.87x to 0.90x from 2^20). The C++ project measured 0.70x to 0.84x at 2^20 and 2^22 on the same CPU model (C++ D93).
+*   **Result** (1), otfft-rs (`ComplexFft::new` / `RealFft::new`, `Isa::detect()` = `avx2`) time / C++ time of the same run, one thread, median of three rounds:
+
+    | log2 N | 6 | 8 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex, C++ AVX2 | 1.20 | 1.27 | 1.56 | 2.66 | 1.22 | 2.08 | 1.87 | 2.71 | 1.23 | 2.80 | 1.90 | 2.05 | 1.94 | 1.28 | 1.32 |
+    | complex, C++ AVX-512 | 1.29 | 1.33 | 1.53 | 2.72 | 1.42 | 2.33 | 3.07 | 3.00 | 1.21 | 2.49 | 2.26 | 2.52 | 1.95 | 1.69 | 1.91 |
+    | real, C++ AVX2 | 1.17 | 1.35 | 1.16 | 1.17 | 1.71 | 1.50 | 2.06 | 1.93 | 1.43 | 1.05 | 1.40 | 1.46 | 1.18 | 1.34 | 1.29 |
+    | real, C++ AVX-512 | 0.77 | 1.33 | 1.30 | 1.13 | 1.97 | 1.67 | 2.30 | 1.48 | 1.59 | 1.06 | 1.36 | 1.40 | 1.33 | 1.39 | 1.43 |
+
+    On threads, against C++ AVX2: complex 0.85x to 1.34x on 4 threads from 2^19, 1.09x to 1.60x on 8 threads from 2^19, 2.5x to 3.2x on 8 threads at 2^16 to 2^18; real 0.99x to 1.55x on 4 threads from 2^19.
+*   **Why otfft-rs is further behind here than on the Ryzen (B70):** the profile times every class and instruction set, and the fastest otfft-rs row at every length from 2^6 was on `avx2fma`, which `detect()` does not choose (D24). The fastest row of any class takes, against C++ AVX2 on one thread, 0.90x to 1.67x (complex) and 0.80x to 1.55x (real) of the C++ time, where the default plan takes 1.20x to 2.80x and 1.05x to 2.06x. FMA alone, default class, gives 0.60x to 0.75x of the `avx2` time from 2^17 to 2^22 (complex, median of six runs), 0.86x to 1.00x below. The rest of the gap is the choice of class, whose built-in table was measured on the Ryzen 9 3900X: `Dif8` or `Dit8` was fastest from 2^11 to 2^19 at most lengths.
+*   **Not claimed:** other machines; the inverse (the profile times the forward transform only); 2 and 8 threads in (2).
