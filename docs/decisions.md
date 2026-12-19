@@ -1579,3 +1579,15 @@ D132: the window loads the newest downloaded C++ library as it opens
 *   **Decision:** as the window opens, `fetch::downloaded` lists the folders of `<data folder>/cpp/` that hold this system's library (`otfft_c.dll`, `libotfft_c.so`, `libotfft_c.dylib`), newest release first by the tag: the numbers, then a release before its pre-releases, then the pre-release's number; a folder whose name is no version comes last. The first that loads (ABI check included, UI-22) is used, with the backend `auto`. Without one the row stays *Not loaded*. The command line is unchanged: it takes a library only from `--cpp-lib`, so a run's comparison does not depend on what was downloaded.
 *   **Rejected:** remembering the last library chosen in the settings file (D104): it would also cover *Choose file...*, but a file outside the data folder can change or go away between starts, and the downloaded copy is the one checked against the manifest. Can be added later beside this.
 
+D133: the results table marks the fastest and the slowest library of each length
+----------------------------------------------------------------------------------
+*   **Context:** the table of UI-6 gives each library's time and its ratio to otfft-rs, but with four libraries the fastest and the slowest of a length had to be found by reading every column.
+*   **Decision:** in the table of times (one thread), the fastest correct time of a row is bold and the slowest is dimmed (egui's strong and weak text), each with a hover text, and a line under the table explains the two. Equal times share a mark; a row with fewer than two correct times, or with all of them equal, has no mark. The ratio columns, the class column and the other tables are unchanged.
+*   **Why this form:** D88 keeps the library colours for libraries and the status colours for states, and asks for no colour alone, so the mark is the weight of the text with words beside it (the hover and the line), not a new colour or a background.
+*   **Rejected:** a mark on the ratios (they compare with otfft-rs only, not across the row); an icon beside the time (the warning icon of a noisy time sits there already).
+
+D134: the *vs otfft-rs* columns of the results table can be hidden
+--------------------------------------------------------------------
+*   **Context:** with four libraries the table of UI-6 has seven columns after *N*, three of them ratios to otfft-rs; with the marks of D133 the fastest and the slowest of a row can be read from the times alone, and the ratios make the table wide.
+*   **Decision:** a check box *vs otfft-rs columns* beside *Lines*/*Bars* shows or hides the ratio columns of the table of times; they are shown by default, as before. The choice lasts while the window is open, like the other view choices (*Lines*/*Bars*, a line for each class), and is not stored in the settings file. The chart, the *Bars* view (which shows the same ratios) and the other tables are unchanged.
+
