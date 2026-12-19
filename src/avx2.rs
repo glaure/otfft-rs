@@ -315,6 +315,48 @@ macro_rules! stages {
             }
         }
 
+        /// The middle stages of `radix8_stage`, with stride `s` at least 4 (D123), in the loop order of the
+        /// C++ OTFFT's stage: for each `p` its eight twiddle factors once, then the pairs `q`, `q + 1` in a
+        /// plain loop, with no tiles and no arrays of vectors. Same arithmetic as the stage.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix8_mid<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let kv = _mm256_set1_pd(k);
+            let total = twiddle.len(); // the length of the plan
+            assert!(s >= 4 && s.is_power_of_two() && n >= 8 && n * s == total);
+            assert!(src.len() >= total && dst.len() >= total);
+            let (step, span, m) = (total / n, total / 8, n / 8);
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            for p in 0..m {
+                // `rr * p * step < 8 * m * step = total`
+                let w: [(__m256d, __m256d); 8] = std::array::from_fn(|rr| {
+                    let w = twiddle[rr * p * step];
+                    let w = if inverse { w.conj() } else { w };
+                    (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+                });
+                for q in (0..s).step_by(2) {
+                    let t = p * s + q; // the butterfly, `t + 1 < m * s = span`
+                    // SAFETY: `j * span + t + 1 < 8 * span = total`, the asserted length of `src`.
+                    let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
+                    let out = q + s * 8 * p;
+                    for (rr, v) in o.into_iter().enumerate() {
+                        // SAFETY: `out + s * rr + 1 < s * 8 * (p + 1) <= s * n = total`.
+                        unsafe { store(dp.add(out + s * rr), scale_if::<SCALE>(mul(v, w[rr].0, w[rr].1), kv)) };
+                    }
+                }
+            }
+        }
+
         /// The first stage of `radix8_stage` (`s = 1`, `n` the length of the plan, at least 16): the
         /// butterflies `t` and `t + 1` (`t` even) in one vector, each lane with its own twiddle factors,
         /// as a plain loop over the pairs (no tiles, no arrays of vectors). Same arithmetic as the stage.

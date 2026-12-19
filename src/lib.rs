@@ -1213,6 +1213,7 @@ impl ComplexFft {
             sse2_stage!(self, true, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, n == 8 && s >= 2, radix8_last::<SCALE>(src, dst, s, inverse, k));
             avx2_stage!(self, s == 1 && !SCALE && self.n >= 16 && n == self.n, radix8_first(src, dst, &self.twiddle, &self.first, inverse));
+            avx2_stage!(self, s >= 4 && n >= 16, radix8_mid::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, self.n >= 16, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         }
         #[cfg(target_arch = "aarch64")]
