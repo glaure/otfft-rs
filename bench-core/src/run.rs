@@ -285,19 +285,19 @@ fn time_complex(fft: &ComplexFft, class: Option<String>, src: &[Complex], want: 
     Some(m)
 }
 
-/// Whether a job gets rows on several threads (UI-4): a power of two whose complex transform is long enough
-/// for `ComplexFft::with_threads` to make a two-phase plan, `ComplexFft::THREADS_MIN_LEN` for the complex
-/// transform and twice that for the real one (its complex transform has half the length, D98).
+/// Whether a job gets rows on several threads (UI-4): a power of two long enough for `with_threads` to run
+/// on threads, `ComplexFft::THREADS_MIN_LEN` for the complex transform and `RealFft::THREADS_MIN_LEN` for
+/// the real one (D98, D117, D118).
 pub fn has_thread_rows(job: Job) -> bool {
-    let half = match job.kind {
-        Kind::Complex => job.length,
-        Kind::Real => job.length / 2,
+    let min = match job.kind {
+        Kind::Complex => ComplexFft::THREADS_MIN_LEN,
+        Kind::Real => RealFft::THREADS_MIN_LEN,
     };
-    job.length.is_power_of_two() && half >= ComplexFft::THREADS_MIN_LEN
+    job.length.is_power_of_two() && job.length >= min
 }
 
 /// The rows of the real transform on several threads at the power of two `n` from
-/// `2 * ComplexFft::THREADS_MIN_LEN` (UI-4, D98), for each count in `scope.threads`:
+/// `RealFft::THREADS_MIN_LEN` (UI-4, D98, D118), for each count in `scope.threads`:
 /// `RealFft::new(n).with_threads(t)`, with `scope.classes` every class on the detected instruction set, and
 /// the C++ OTFFT (D102) and FFTW of `libs`, FFTW where it has its threads library (D101). The caller must not
 /// have pinned itself.

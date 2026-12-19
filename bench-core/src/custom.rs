@@ -1,7 +1,7 @@
 //! The custom run (UI-2): what the user filled in, and the jobs and the scope it stands for.
 
 use crate::run::{Job, Kind, Scope};
-use otfft_rs::ComplexFft;
+use otfft_rs::{ComplexFft, RealFft};
 
 /// The longest length the form accepts: the buffers of a job at 2^26 already take several GB.
 pub const MAX_LENGTH: usize = 1 << 26;
@@ -114,10 +114,10 @@ impl Custom {
             return Err("the real transform needs an even length".to_string());
         }
         if !threads.is_empty() && !jobs.iter().any(|&j| crate::run::has_thread_rows(j)) {
-            let log2 = ComplexFft::THREADS_MIN_LEN.ilog2();
             return Err(format!(
-                "threads are timed for powers of two from 2^{log2} (complex) and 2^{} (real): add such a length, or clear the threads",
-                log2 + 1
+                "threads are timed for powers of two from 2^{} (complex) and 2^{} (real): add such a length, or clear the threads",
+                ComplexFft::THREADS_MIN_LEN.ilog2(),
+                RealFft::THREADS_MIN_LEN.ilog2()
             ));
         }
         let scope = Scope {

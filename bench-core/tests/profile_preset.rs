@@ -72,7 +72,8 @@ fn thread_rows_are_checked_and_carry_their_thread_count() {
     let rows = thread_rows(1 << 19, &threaded(&[2, 3]), 0.0005, &Default::default());
     assert_eq!(rows.iter().map(|r| r.threads).collect::<Vec<_>>(), vec![2, 3]);
     assert!(rows.iter().all(|r| r.correct && r.library == "otfft-rs" && r.class.is_none() && r.length == 1 << 19));
-    assert!(thread_rows(1 << 18, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "below THREADS_MIN_LEN there is no two-phase plan");
+    assert!(thread_rows(1 << 18, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "2^18 needs 3 threads (min_threads), so no two-phase plan on 2");
+    assert!(thread_rows(1 << 15, &threaded(&[24]), 0.0005, &Default::default()).is_empty(), "below THREADS_MIN_LEN there is no two-phase plan");
     assert!(thread_rows(3 << 18, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "not a power of two");
 }
 
@@ -115,16 +116,18 @@ fn a_run_has_thread_rows_only_at_long_powers_of_two_and_keeps_the_pin_setting() 
     assert!(p.measurements.iter().all(|m| m.correct));
 }
 
-/// D98: the real transform gets thread rows from 2^20, where its complex transform of half the length can
-/// be two-phase; each row is checked and carries its thread count, with classes on the detected set.
+/// D98, D118: the real transform gets thread rows from `RealFft::THREADS_MIN_LEN` (2^18), where it can run on
+/// threads (with enough of them, `RealFft::min_threads`); each row is checked and carries its thread count,
+/// with classes on the detected set.
 #[test]
 fn real_thread_rows_start_at_twice_the_complex_length() {
     let job = |kind, length| Job { kind, length };
-    assert!(has_thread_rows(job(Kind::Complex, 1 << 19)));
-    assert!(!has_thread_rows(job(Kind::Real, 1 << 19)));
-    assert!(has_thread_rows(job(Kind::Real, 1 << 20)));
+    assert!(has_thread_rows(job(Kind::Complex, 1 << 16)));
+    assert!(!has_thread_rows(job(Kind::Complex, 1 << 15)));
+    assert!(!has_thread_rows(job(Kind::Real, 1 << 17)));
+    assert!(has_thread_rows(job(Kind::Real, 1 << 18)));
     assert!(!has_thread_rows(job(Kind::Real, 3 << 19)));
-    assert!(real_thread_rows(1 << 19, &threaded(&[2]), 0.0005, &Default::default()).is_empty());
+    assert!(real_thread_rows(1 << 19, &threaded(&[2]), 0.0005, &Default::default()).is_empty(), "the half length 2^18 needs 3 threads");
 
     let rows = real_thread_rows(1 << 20, &Scope { classes: true, ..threaded(&[2, 3]) }, 0.0005, &Default::default());
     let detected = isa_name(Isa::detect());
