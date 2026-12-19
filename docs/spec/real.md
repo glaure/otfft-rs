@@ -72,7 +72,10 @@ How it works
 
 A complex transform of length `n/2` on the pairs `x[2j] + i x[2j+1]`, then a split step that
 separates the spectra of the even and the odd samples and combines them with the factors
-`exp(-2 pi i k / N)` (D41); with AVX2 two bins at a time (D42). The upper half of `y` is the scratch buffer of the complex transform, so
+`exp(-2 pi i k / N)` (D41); with AVX2 two bins at a time (D42). The forward split computes one
+product per pair of bins `k`, `m - k` (`m = n/2`) with the factors `u[k] = (1 + i w^k) / 2` kept in the plan:
+`c = u[k] (a - b)` with `a = Z[k]`, `b = conj(Z[m - k])`, then `X[k] = a - c` and `X[m - k] = conj(b + c)`,
+as the C++ OTFFT does; it multiplies by the scale only when there is one (D122). The upper half of `y` is the scratch buffer of the complex transform, so
 no buffer is allocated.
 
 Decided

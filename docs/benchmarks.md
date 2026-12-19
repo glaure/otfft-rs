@@ -2226,3 +2226,24 @@ B74: the real inverse with a plain copy and no job slots on one thread (D121)
     The forward code did not change; its cells differ by 0.98x to 1.04x between the builds.
 *   **Also seen** (a scratch run before the change, ns forward, the half-length complex transform alone subtracted from the whole): the split and glue took 55, 75, 110, 194, 339 and 645 ns at 2^5 to 2^10, the C++ library's 17, 33, 42, 100, 170 and 315 ns; at 2^13 the C++ real FFT took 22 µs against 9 µs for its half transform, so that length was left out.
 *   **Not claimed:** other machines; threads.
+
+B75: the forward split of the real FFT with one product per pair (D122)
+-----------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept), its real rows: one thread, `RealFft::new(n)` `process_fwd` / `process_inv`, `Scale::None`, at 2^5 to 2^12, against the C++ library's `fwd0` / `inv`; built before (`main` at 24e057b) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | N | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--:|--|--:|--|--|--:|--|
+    | 2^5 | 64 -> 47 (0.73) | 34 | 1.85 -> 1.35 | 45 -> 45 (1.01) | 42 | 1.07 -> 1.08 |
+    | 2^6 | 108 -> 101 (0.93) | 66 | 1.64 -> 1.54 | 93 -> 84 (0.91) | 74 | 1.26 -> 1.14 |
+    | 2^7 | 180 -> 152 (0.85) | 103 | 1.73 -> 1.47 | 141 -> 144 (1.02) | 115 | 1.22 -> 1.25 |
+    | 2^8 | 369 -> 323 (0.87) | 229 | 1.61 -> 1.41 | 312 -> 320 (1.03) | 241 | 1.29 -> 1.33 |
+    | 2^9 | 726 -> 657 (0.90) | 476 | 1.52 -> 1.38 | 666 -> 685 (1.03) | 534 | 1.25 -> 1.28 |
+    | 2^10 | 1578 -> 1469 (0.93) | 964 | 1.64 -> 1.52 | 1415 -> 1486 (1.05) | 1115 | 1.27 -> 1.33 |
+    | 2^11 | 3291 -> 3066 (0.93) | 2243 | 1.47 -> 1.37 | 3226 -> 3314 (1.03) | 2584 | 1.25 -> 1.28 |
+    | 2^12 | 7270 -> 6889 (0.95) | 4778 | 1.52 -> 1.44 | 7109 -> 7076 (1.00) | 5550 | 1.28 -> 1.27 |
+
+    The inverse code did not change; its cells differ by 0.91x to 1.05x between the builds. In a plain loop of `inv` (scratch, not kept) under `perf stat -e cycles,instructions`, both builds took the same cycles and instructions within 0.7% at 2^10 and 2^11, so those differences come from where code and buffers land in each binary (as in B72 and B73).
+*   **Not claimed:** other machines; threads.
