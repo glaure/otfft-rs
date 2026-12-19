@@ -138,7 +138,8 @@ drawn by the app itself: `OTFFT_BENCH_OPEN=<profile.json> OTFFT_BENCH_SCREENSHOT
    step 4.
    Done: `src/bin/ffttune.rs` (`cargo run --release --bin ffttune -- --out FILE`), `Tuning` and
    `ComplexFft::with_tuning` (D47, `docs/spec/tuning.md`); measured table in B30. The built-in rule
-   `Kernel::default_for_isa` is unchanged. Open: threaded table, other lengths, a check of the file
+   `Kernel::default_for_isa` is unchanged. A table written with `ffttune --isa avx2fma` opts in to
+   the fused multiply-add, which `Isa::detect()` never chooses (D24, D130). Open: threaded table, other lengths, a check of the file
    against the machine.
 
 ## Design notes

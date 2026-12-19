@@ -182,7 +182,8 @@ Rules
 *   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28), `Isa::Neon` (D34, AArch64 only),
     `Isa::Avx2` or `Isa::Avx2Fma` (AVX2 and FMA, D24). `with_kernel_isa(n, kernel, isa)` picks it and returns
     `Error::IsaUnavailable(isa)` if the CPU lacks it; `new` and `with_kernel` use `Isa::detect()`
-    (`Avx2`, else `Sse2`, else `Scalar`, D40; never `Neon` or `Avx2Fma`); `isa()` returns it. `Isa::Sse2`, `Isa::Neon` and `Isa::Avx2` give the same bits as
+    (`Avx2`, else `Sse2`, else `Scalar`, D40; never `Neon` or `Avx2Fma`); `with_tuning` too, except that
+    an `avx2fma` entry of the table gives `Avx2Fma` (TUN-4, D130); `isa()` returns it. `Isa::Sse2`, `Isa::Neon` and `Isa::Avx2` give the same bits as
     `Isa::Scalar` for every class and both directions, lengths 1 to 2^11; `Isa::Avx2Fma` differs
     from them by rounding only (below 1e-13 of the largest value); both give the result of CFFT-2
     and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Every class

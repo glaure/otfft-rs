@@ -26,9 +26,13 @@ Rules
     table, sorted by instruction set and length, behind comment lines, in the format of TUN-1, and
     `parse` gives the same table back. (`text_and_table_round_trip`)
 *   **TUN-4** `[done]` `ComplexFft::with_tuning(n, &tuning)` plans a power of two with the class that
-    the table has for `n` on `Isa::detect()`, else with `Kernel::default_for_isa`; any other length is
-    planned as `ComplexFft::new` does, and 0 is refused. The result is the DFT as for any class.
-    (`with_tuning_uses_the_class_of_the_table_and_the_default_elsewhere`)
+    the table has for `n` on `Isa::detect()`; where it has none, with the class of its `avx2fma` entry
+    for `n` and `Isa::Avx2Fma` if the CPU has AVX2 and FMA (D130: the opt-in to the fused multiply-add
+    that D24 promised; `detect()` never chooses it); else with `Kernel::default_for_isa` on
+    `Isa::detect()`. Any other length is planned as `ComplexFft::new` does, and 0 is refused. The result
+    is the DFT as for any class.
+    (`with_tuning_uses_the_class_of_the_table_and_the_default_elsewhere`,
+    `with_tuning_uses_an_avx2fma_entry_where_the_cpu_has_fma`)
 *   **TUN-5** `[done]` `ffttune` (`cargo run --release --bin ffttune -- [--isa NAME] [--min-log N]
     [--max-log N] [--repeats R] [--batch-ms MS] [--out FILE]`; defaults: `Isa::detect()`, 1, 22, 9, 20)
     plans every class for each power-of-two length, drops a class whose forward transform differs from

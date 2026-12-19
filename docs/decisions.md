@@ -1557,3 +1557,12 @@ D129: measured: the one-thread two-phase transform loses on the Core i7-1165G7; 
 *   **Decision:** `SERIAL_TWO_PHASE_LEN` stays `2^19..=2^22`: one machine gains and one loses, and with one point on each side there is no rule (cache sizes, the tile shapes of D57, the non-temporal stores of D112) to tell them apart. The finding goes into the spec (CFFT-18) and the README, so the default is not read as fast everywhere.
 *   **Rejected:** dropping the one-thread two-phase transform from `new` (the Ryzen loses 1.17x to 1.33x, B32); a range per CPU model (a table nobody could keep up to date).
 *   **Open:** why it loses on the i7 (a grid of the tile shape `M`, `C` there, as B41 did at 2^19 on the Ryzen, is the first step); a choice per machine, as a tuning entry for the one-thread two-phase transform (D50's Not done) or a check when the plan is made. A caller who wants the plain plan gets it with `with_threads(0)`.
+
+
+D130: `with_tuning` uses `avx2fma` entries where the CPU has FMA
+----------------------------------------------------------------
+*   **What:** `ComplexFft::with_tuning(n, &tuning)` plans a power of two with the table's entry for `n` on `Isa::detect()`; where there is none and the CPU has AVX2 and FMA, with its `avx2fma` entry for `n` and `Isa::Avx2Fma`; else with the default class on `Isa::detect()` (TUN-4). `ffttune --isa avx2fma` already writes such a table.
+*   **Why:** D24 left FMA to "a CPU or a length where it pays", through README step 8, but `with_tuning` read only the entries of `detect()`, which never returns `Avx2Fma`, so an `avx2fma` entry was never used and `with_kernel_isa` was the only way in. Since D128 keeps the default, the tuning file is where a machine opts in.
+*   **Order:** the entry of the detected set comes first, so a table that works today gives the same plans; an `avx2fma` entry fills only the lengths that the detected set has no entry for. A table from one `ffttune --isa avx2fma` run has only `avx2fma` entries and gets FMA at every length it lists.
+*   **Rejected:** `avx2fma` before the detected set (a table holding both would switch existing lengths to FMA without the writer choosing it per length); entries of every set the CPU has, such as `neon` or `sse2` on a CPU with AVX2 (no measurement where they pay; D34, D40 keep them out of `detect()`).
+*   **Limit:** the complex transform only; `RealFft`, `RealDct`, mixed radix and Bluestein have no tuning table (TUN-6). A plan from `with_tuning` stays plain (no one-thread two-phase transform, CFFT-18), as before.
