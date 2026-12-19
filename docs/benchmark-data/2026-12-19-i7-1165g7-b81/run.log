@@ -1,0 +1,16 @@
+﻿2026-12-19T19:40:13 start; overlay ded574b5-45a0-4f42-8737-46345c09c238; battery status 2; git 3838669; rustc 1.100.0 (0ef1bc386 2026-11-09)
+fma_serial.exe : pinned Some(7), raised true
+In Zeile:1 Zeichen:1184
++ ... d\run.log"; & C:\Development\otfft-rs\target\release\examples\fma_ser ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (pinned Some(7), raised true:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+round 1 done in 102 s
+round 2 done in 98 s
+round 3 done in 105 s
+round 4 done in 106 s
+round 5 done in 107 s
+round 6 done in 98 s
+round 7 done in 101 s
+2026-12-19T19:52:10 exit 0
