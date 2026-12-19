@@ -347,13 +347,39 @@ fn a_scaled_transform_has_the_bits_of_the_unscaled_one_times_the_factor() {
     }
 }
 
-/// The default class (D23, D40): `Dif4` with AVX2 or SSE2 up to 2^19, `Dif8` otherwise, and `new` plans with it.
+/// D119: above `2^16` a `Dif8` plan with AVX2 has no table for its first stage and builds the twiddle factors
+/// from the plan's table; both directions give the scalar bits and match the direct sum at sampled bins.
+#[test]
+fn dif8_above_the_first_stage_table_matches_the_direct_sum() {
+    if !Isa::Avx2.is_available() {
+        return;
+    }
+    let n = 1usize << 17;
+    let input = signal(n);
+    for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+        let run = |isa| {
+            let fft = ComplexFft::with_kernel_isa(n, Kernel::Dif8, isa).unwrap();
+            let mut x = input.clone();
+            let mut scratch = vec![Complex::default(); fft.scratch_len()];
+            fft.process(&mut x, &mut scratch, dir, Scale::None).unwrap();
+            x
+        };
+        let x = run(Isa::Avx2);
+        assert_eq!(x, run(Isa::Scalar), "{dir:?}: not the scalar bits");
+        for k in (0..n).step_by(n / 16 + 7) {
+            assert!((x[k] - direct_bin(&input, k, sign)).abs() < 1e-9 * n as f64, "k={k} {dir:?}");
+        }
+    }
+}
+
+/// The default class (D23, D40, D119): `Dif4` with AVX2 or SSE2 up to 2^19, `Dif8` otherwise, and with AVX2
+/// `Dif8` at 2^6 and 2^9; `new` plans with it.
 #[test]
 fn the_default_class_depends_on_the_instruction_set_and_the_length() {
     for log_n in 0..=24 {
         let n = 1usize << log_n;
         assert_eq!(Kernel::default_for_isa(n, Isa::Scalar), Kernel::Dif8, "scalar n={n}");
-        let avx2 = if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 };
+        let avx2 = if log_n <= 19 && log_n != 6 && log_n != 9 { Kernel::Dif4 } else { Kernel::Dif8 };
         assert_eq!(Kernel::default_for_isa(n, Isa::Sse2), if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 }, "sse2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), avx2, "avx2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2Fma), avx2, "avx2fma n={n}");

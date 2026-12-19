@@ -2144,3 +2144,33 @@ B71: threads below 2^19 where they pay (D117)
     The plain-plan cells (unchanged code) differ by 0.96x to 1.04x between the builds, which is the noise of these runs. The real 2^17 row is the rule of D117 alone; D118 keeps 2^17 on one thread, as before.
 *   **Also seen** (the probe before the rule, the two-phase transform forced with `with_threads_from(t, 0)`, ratio to the plain plan): 2^12 2.39x to 5.84x, 2^13 2.21x to 3.18x, 2^14 1.33x to 2.33x, 2^15 1.22x to 2.08x on 1 to 24 threads.
 *   **Not claimed:** other machines; the inverse transform; the comparison with the C++ library (B70 is before this change).
+
+B72: AVX2 radix-8 first stage, its table, twiddle-free last stages, `Dif8` at 2^6 and 2^9 (D119)
+-------------------------------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** a scratch example (not kept) with `otfft_bench_measure::measure_samples` (7 samples of at least 10 ms, the input refilled every 64 calls) on one thread: `ComplexFft::new(n)` `process`, `Scale::None`, at 2^4 to 2^11, and `RealFft::new(n)` `process_fwd` / `process_inv` at 2^5 to 2^12, forward and inverse, against the C++ library's `fwd0` / `inv`; built before (`main` at 2b67af1) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--|--|--:|--|--|--:|--|
+    | complex 2^4 | 14 -> 14 (0.99) | 18 | 0.78 -> 0.77 | 14 -> 14 (1.01) | 19 | 0.75 -> 0.75 |
+    | complex 2^5 | 35 -> 36 (1.02) | 33 | 1.07 -> 1.10 | 35 -> 37 (1.04) | 35 | 1.00 -> 1.04 |
+    | complex 2^6 | 117 -> 78 (0.66) | 60 | 1.96 -> 1.30 | 118 -> 78 (0.66) | 62 | 1.90 -> 1.26 |
+    | complex 2^7 | 254 -> 234 (0.92) | 128 | 1.99 -> 1.83 | 266 -> 241 (0.91) | 143 | 1.85 -> 1.68 |
+    | complex 2^8 | 393 -> 383 (0.97) | 312 | 1.26 -> 1.23 | 405 -> 387 (0.96) | 329 | 1.23 -> 1.18 |
+    | complex 2^9 | 1076 -> 955 (0.89) | 663 | 1.62 -> 1.44 | 1084 -> 984 (0.91) | 695 | 1.56 -> 1.42 |
+    | complex 2^10 | 1927 -> 2001 (1.04) | 1566 | 1.23 -> 1.28 | 1967 -> 2042 (1.04) | 1630 | 1.21 -> 1.25 |
+    | complex 2^11 | 4635 -> 5525 (1.19) | 3503 | 1.32 -> 1.58 | 4686 -> 5591 (1.19) | 3623 | 1.29 -> 1.54 |
+    | real 2^5 | 58 -> 60 (1.04) | 34 | 1.71 -> 1.77 | 91 -> 84 (0.93) | 42 | 2.18 -> 2.03 |
+    | real 2^6 | 106 -> 119 (1.12) | 65 | 1.63 -> 1.83 | 123 -> 134 (1.09) | 73 | 1.69 -> 1.84 |
+    | real 2^7 | 236 -> 180 (0.76) | 102 | 2.32 -> 1.77 | 266 -> 195 (0.74) | 114 | 2.33 -> 1.71 |
+    | real 2^8 | 426 -> 436 (1.02) | 229 | 1.86 -> 1.90 | 424 -> 421 (0.99) | 238 | 1.78 -> 1.77 |
+    | real 2^9 | 741 -> 734 (0.99) | 477 | 1.55 -> 1.54 | 747 -> 741 (0.99) | 542 | 1.38 -> 1.37 |
+    | real 2^10 | 1700 -> 1608 (0.95) | 968 | 1.75 -> 1.66 | 1725 -> 1623 (0.94) | 1107 | 1.56 -> 1.47 |
+    | real 2^11 | 3157 -> 3358 (1.06) | 2260 | 1.40 -> 1.49 | 3176 -> 3480 (1.10) | 2588 | 1.23 -> 1.34 |
+    | real 2^12 | 7229 -> 7501 (1.04) | 4764 | 1.52 -> 1.57 | 7401 -> 7617 (1.03) | 5434 | 1.36 -> 1.40 |
+
+    The lengths whose code did not change (complex 2^4, 2^5, 2^8, 2^10, 2^11; real 2^5, 2^6, 2^8, 2^9, 2^11, 2^12) differ by 0.93x to 1.19x between the builds, the same in all three rounds (complex 2^11 1.15x to 1.25x). Run in a plain loop (`perf stat`, the default plan at 2^10 and 2^11, `Scale::Length`), both builds take the same cycles and instructions within 0.5%, so these differences come from where the code and the buffers land in each build, not from the change.
+*   **Also seen** (a scratch run before the default changed, ns forward): `Dif8` at 2^6 165 (`main`) -> 107 (last stages) -> 83 to 88 (first stage) -> 74 to 77 (table); with the twiddle factors hoisted out of the loops (wrong results, an upper bound) the default plan at 2^6 took 105 ns before and after, `Dif8` 92.
+*   **Not claimed:** other machines; SSE2, NEON and scalar plans; threads.

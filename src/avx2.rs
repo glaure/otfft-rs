@@ -315,6 +315,142 @@ macro_rules! stages {
             }
         }
 
+        /// The first stage of `radix8_stage` (`s = 1`, `n` the length of the plan, at least 16): the
+        /// butterflies `t` and `t + 1` (`t` even) in one vector, each lane with its own twiddle factors,
+        /// as a plain loop over the pairs (no tiles, no arrays of vectors). Same arithmetic as the stage.
+        /// `table` is the plan's `first8` (D119) or empty: with it the factors of a pair come in one load
+        /// per `r`, without it from `twiddle` by two scalar loads.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix8_first(src: &[Complex], dst: &mut [Complex], twiddle: &[Complex], table: &[Complex], inverse: bool) {
+            let n = twiddle.len();
+            assert!(n >= 16 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
+            let span = n / 8; // even
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            if table.len() == 7 * span {
+                let tp = table.as_ptr();
+                let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
+                for t in (0..span).step_by(2) {
+                    // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `8 * span = n`.
+                    let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
+                    let tw = |rr: usize, v: __m256d| {
+                        // SAFETY: `(rr - 1) * span + t + 1 < 7 * span`, the checked length of `table`.
+                        let w = unsafe { load(tp.add((rr - 1) * span + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
+                        // as `twiddle_pair`: the real parts and the imaginary parts doubled, the inverse conjugated
+                        let (wr, wi) = (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg));
+                        mul(v, wr, wi)
+                    };
+                    let o: [__m256d; 8] = std::array::from_fn(|rr| if rr == 0 { o[0] } else { tw(rr, o[rr]) });
+                    for i in 0..4 {
+                        // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span = n`.
+                        unsafe {
+                            store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(o[2 * i], o[2 * i + 1]));
+                            store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(o[2 * i], o[2 * i + 1]));
+                        }
+                    }
+                }
+                return;
+            }
+            for t in (0..span).step_by(2) {
+                // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `8 * span = n`.
+                let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
+                let tw = |rr: usize, v: __m256d| {
+                    let (wr, wi) = twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse);
+                    mul(v, wr, wi)
+                };
+                let o: [__m256d; 8] = std::array::from_fn(|rr| if rr == 0 { o[0] } else { tw(rr, o[rr]) });
+                for i in 0..4 {
+                    // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span = n`.
+                    unsafe {
+                        // low lanes: outputs `2i` and `2i + 1` of `t`; high lanes: of `t + 1`
+                        store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(o[2 * i], o[2 * i + 1]));
+                        store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(o[2 * i], o[2 * i + 1]));
+                    }
+                }
+            }
+        }
+
+        /// The last stage of `radix8_stage`, where `n = 8` and every twiddle factor is 1: the 8-point DFT
+        /// of `src[q + j s]` (`j` in `0..8`) to `dst[q + r s]`, two neighbouring `q` per vector, with no
+        /// twiddle table. `s` a power of two and at least 2.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix8_last<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            let kv = _mm256_set1_pd(k);
+            assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 8 * s && dst.len() >= 8 * s);
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            for q in (0..s).step_by(2) {
+                // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `8 * s`, the asserted length.
+                unsafe {
+                    let o = dft8(std::array::from_fn(|j| load(sp.add(q + j * s))), inverse);
+                    for (r, v) in o.into_iter().enumerate() {
+                        store(dp.add(q + r * s), scale_if::<SCALE>(v, kv));
+                    }
+                }
+            }
+        }
+
+        /// The last stage of `radix16_stage`, where `n = 16` and every twiddle factor is 1: the
+        /// 16-point DFT of `src[q + j s]` (`j` in `0..16`) to `dst[q + r s]`, two neighbouring `q` per
+        /// vector, in the arithmetic order of `radix16_stage`. `s` a power of two and at least 2.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix16_last<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+            let kv = _mm256_set1_pd(k);
+            assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 16 * s && dst.len() >= 16 * s);
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+            let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
+            for q in (0..s).step_by(2) {
+                // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `16 * s`, the asserted length.
+                let x: [__m256d; 16] = std::array::from_fn(|j| unsafe { load(sp.add(q + j * s)) });
+                let a: [__m256d; 8] = std::array::from_fn(|j| _mm256_add_pd(x[j], x[j + 8]));
+                let b: [__m256d; 8] = std::array::from_fn(|j| {
+                    let d = _mm256_sub_pd(x[j], x[j + 8]);
+                    // times exp(-+2 pi i j / 16), as in `radix16_stage`
+                    match j {
+                        0 => d,
+                        1 => mc(d, C1, S1),
+                        2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                        3 => mc(d, S1, C1),
+                        4 => mul_j(d, inverse),
+                        5 => mc(d, -S1, C1),
+                        6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                        _ => mc(d, -C1, S1),
+                    }
+                });
+                let (even, odd) = (dft8(a, inverse), dft8(b, inverse));
+                for i in 0..8 {
+                    // SAFETY: `q + (2 i + 1) s + 1 < 16 * s`, the asserted length.
+                    unsafe {
+                        store(dp.add(q + 2 * i * s), scale_if::<SCALE>(even[i], kv));
+                        store(dp.add(q + (2 * i + 1) * s), scale_if::<SCALE>(odd[i], kv));
+                    }
+                }
+            }
+        }
+
         /// Multiplication of both values of `z` by the real `k`, as `Complex::scale`.
         #[inline]
         #[target_feature(enable = $features)]
