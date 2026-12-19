@@ -1119,11 +1119,13 @@ pub struct View {
     kind: String,
     classes: bool,
     bars: bool,
+    /// The *vs otfft-rs* columns of the table (D134).
+    ratios: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { kind: "complex".to_string(), classes: false, bars: false }
+        View { kind: "complex".to_string(), classes: false, bars: false, ratios: true }
     }
 }
 
@@ -1163,8 +1165,38 @@ fn none(ui: &mut egui::Ui) {
     ui.label(RichText::new("–").weak());
 }
 
-/// The time of a library at a length, with the marks of UI-3 and UI-5 as status icons.
-fn time_cell(p: &Profile, kind: &str, lib: &str, n: usize, ui: &mut egui::Ui) {
+/// The place of a time among the libraries of one length (UI-6, D133).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rank {
+    Fastest,
+    Slowest,
+    Between,
+}
+
+/// The fastest and the slowest of `times`, the times of the libraries at one length (`None` where a
+/// library has no correct time). Equal times share a mark. With fewer than two times, or all of them
+/// equal, nothing is marked.
+fn ranks(times: &[Option<f64>]) -> Vec<Rank> {
+    let known: Vec<f64> = times.iter().flatten().copied().collect();
+    let (Some(min), Some(max)) =
+        (known.iter().copied().min_by(f64::total_cmp), known.iter().copied().max_by(f64::total_cmp))
+    else {
+        return vec![Rank::Between; times.len()];
+    };
+    times
+        .iter()
+        .map(|t| match *t {
+            _ if known.len() < 2 || min == max => Rank::Between,
+            Some(t) if t == min => Rank::Fastest,
+            Some(t) if t == max => Rank::Slowest,
+            _ => Rank::Between,
+        })
+        .collect()
+}
+
+/// The time of a library at a length, with the marks of UI-3 and UI-5 as status icons, in bold where it
+/// is the fastest of the row and dimmed where it is the slowest (`rank`).
+fn time_cell(p: &Profile, kind: &str, lib: &str, n: usize, rank: Rank, ui: &mut egui::Ui) {
     let dark = ui.visuals().dark_mode;
     match find(p, kind, lib, None, n) {
         Some(m) if !m.correct => {
@@ -1173,7 +1205,18 @@ fn time_cell(p: &Profile, kind: &str, lib: &str, n: usize, ui: &mut egui::Ui) {
         }
         Some(m) => {
             ui.horizontal(|ui| {
-                number(ui, &style::time(m.median_ns.unwrap_or(0.0)));
+                let text = RichText::new(style::time(m.median_ns.unwrap_or(0.0))).monospace();
+                match rank {
+                    Rank::Fastest => {
+                        ui.label(text.strong()).on_hover_text("The fastest at this length.");
+                    }
+                    Rank::Slowest => {
+                        ui.label(text.weak()).on_hover_text("The slowest at this length.");
+                    }
+                    Rank::Between => {
+                        ui.label(text);
+                    }
+                }
                 if m.noisy {
                     ui.label(RichText::new(Tone::Warn.icon()).color(Tone::Warn.color(dark)))
                         .on_hover_text("Noisy: the samples differ by more than 10% of the median.");
@@ -1226,6 +1269,9 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
             ui.separator();
             ui.checkbox(&mut view.classes, "a line for each class");
         }
+        ui.separator();
+        ui.checkbox(&mut view.ratios, "vs otfft-rs columns")
+            .on_hover_text("Show each library's time ÷ otfft-rs time in the table.");
     });
     let kind = view.kind.clone();
     let other = if kind == "real" { "realfft" } else { "rustfft" };
@@ -1251,7 +1297,7 @@ fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
     }
     ui.add_space(4.0);
     egui::ScrollArea::vertical().show(ui, |ui| {
-        main_table(ui, p, &kind, &libs, &lengths, has_classes);
+        main_table(ui, p, &kind, &libs, &lengths, has_classes, view.ratios);
         isa_table(ui, p, &kind, &lengths);
         thread_table(ui, p, &kind);
     });
@@ -1355,14 +1401,37 @@ fn bar_plot(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: 
         });
 }
 
-/// The times of one thread at each length, and each library against otfft-rs.
-fn main_table(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: &[usize], has_classes: bool) {
+/// A column of the table of times: a library's time, or its time against otfft-rs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column<'a> {
+    Time(&'a str),
+    Ratio(&'a str),
+}
+
+/// The columns after *N*: each library's time, and after each library but otfft-rs its ratio to
+/// otfft-rs when `ratios` (D134).
+fn columns<'a>(libs: &[&'a str], ratios: bool) -> Vec<Column<'a>> {
+    let mut v = Vec::new();
+    for &lib in libs {
+        v.push(Column::Time(lib));
+        if ratios && lib != "otfft-rs" {
+            v.push(Column::Ratio(lib));
+        }
+    }
+    v
+}
+
+/// The times of one thread at each length, and, with `ratios`, each library against otfft-rs.
+fn main_table(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths: &[usize], has_classes: bool, ratios: bool) {
+    let columns = columns(libs, ratios);
     egui::Grid::new("table").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
         ui.strong("N");
-        for &lib in libs {
-            lib_heading(ui, lib);
-            if lib != "otfft-rs" {
-                ui.strong("vs otfft-rs").on_hover_text(format!("{} time ÷ otfft-rs time; above 1, otfft-rs is faster.", lib_name(lib)));
+        for c in &columns {
+            match *c {
+                Column::Time(lib) => lib_heading(ui, lib),
+                Column::Ratio(lib) => {
+                    ui.strong("vs otfft-rs").on_hover_text(format!("{} time ÷ otfft-rs time; above 1, otfft-rs is faster.", lib_name(lib)));
+                }
             }
         }
         if has_classes {
@@ -1372,13 +1441,17 @@ fn main_table(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths
         for &n in lengths {
             number(ui, &style::length(n));
             let ours = median(p, kind, "otfft-rs", None, n);
-            for &lib in libs {
-                time_cell(p, kind, lib, n, ui);
-                if lib != "otfft-rs" {
-                    match (median(p, kind, lib, None, n), ours) {
+            let ranks = ranks(&libs.iter().map(|&lib| median(p, kind, lib, None, n)).collect::<Vec<_>>());
+            for c in &columns {
+                match *c {
+                    Column::Time(lib) => {
+                        let rank = libs.iter().position(|&l| l == lib).map_or(Rank::Between, |i| ranks[i]);
+                        time_cell(p, kind, lib, n, rank, ui);
+                    }
+                    Column::Ratio(lib) => match (median(p, kind, lib, None, n), ours) {
                         (Some(a), Some(b)) => number(ui, &style::ratio(a / b)),
                         _ => none(ui),
-                    }
+                    },
                 }
             }
             if has_classes {
@@ -1390,6 +1463,9 @@ fn main_table(ui: &mut egui::Ui, p: &Profile, kind: &str, libs: &[&str], lengths
             ui.end_row();
         }
     });
+    if libs.len() > 1 {
+        style::hint(ui, "Bold: the fastest library at that length. Dimmed: the slowest.");
+    }
 }
 
 /// The fastest class per instruction set at the powers of two, for a profile that has more than one set.
@@ -1558,6 +1634,33 @@ mod tests {
         style::apply(ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.show(ui));
         out.textures_delta.clear();
+    }
+
+    /// D133: the fastest and the slowest time of a row are marked; equal times share a mark, and a row
+    /// with fewer than two times or with all times equal has no mark.
+    #[test]
+    fn the_fastest_and_the_slowest_of_a_row_are_marked() {
+        use Rank::{Between, Fastest, Slowest};
+        assert_eq!(ranks(&[Some(13.3), Some(11.6), Some(20.8), Some(17.6)]), [Between, Fastest, Slowest, Between]);
+        assert_eq!(ranks(&[Some(2.0), None, Some(1.0)]), [Slowest, Between, Fastest]);
+        assert_eq!(ranks(&[Some(1.0), Some(1.0), Some(3.0)]), [Fastest, Fastest, Slowest]);
+        assert_eq!(ranks(&[Some(1.0), None]), [Between, Between]);
+        assert_eq!(ranks(&[Some(2.0), Some(2.0)]), [Between, Between]);
+        assert_eq!(ranks(&[None, None]), [Between, Between]);
+        assert!(ranks(&[]).is_empty());
+    }
+
+    /// D134: the *vs otfft-rs* columns follow each library but otfft-rs, and go with `ratios` off.
+    #[test]
+    fn the_vs_columns_can_be_hidden() {
+        use Column::{Ratio, Time};
+        let libs = ["otfft-rs", "rustfft", CPP, FFTW];
+        assert_eq!(
+            columns(&libs, true),
+            [Time("otfft-rs"), Time("rustfft"), Ratio("rustfft"), Time(CPP), Ratio(CPP), Time(FFTW), Ratio(FFTW)]
+        );
+        assert_eq!(columns(&libs, false), [Time("otfft-rs"), Time("rustfft"), Time(CPP), Time(FFTW)]);
+        assert!(View::default().ratios, "shown unless hidden");
     }
 
     #[test]
