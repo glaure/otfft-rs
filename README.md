@@ -9,6 +9,22 @@ license, with the notices of the original author and of the DEWETRON fork (see `
 The C++ fork and its measurements are the reference: <https://github.com/DEWETRON/otfft>
 (`docs/benchmarks.md` has the speeds to compare with, `docs/spec/` the behaviour rules).
 
+## Goal
+
+otfft-rs is meant to show, by measurement, that Rust code can be as fast as C++ code: the same
+algorithm, written in safe Rust where possible and without dependencies, matching the C++ OTFFT it is
+ported from (D116).
+
+*   **What counts:** the C++ OTFFT of the DEWETRON fork and otfft-rs, built for and run on the same
+    machine, timed by the same code (`otfft-bench`, or a benchmark recorded in `docs/benchmarks.md` with
+    the machine, the compilers and the command, AGENTS.md rule 9).
+*   **When it is met:** otfft-rs takes at most the C++ library's time, within the noise of the run, for
+    every transform the two share (complex and real, forward and inverse), at every power-of-two length
+    from 2^4 to 2^22 and on 1 to all threads, on x86-64 with AVX2 and on AArch64.
+*   **Where it stands:** on a Ryzen 9 3900X, at 2^19 to 2^22, 0.96x to 1.54x of the C++ time for the
+    complex transform and 1.04x to 1.28x for the real one (B68; 2^19 on threads since then 0.71x to 0.94x of
+    that time, B69). Shorter lengths, the inverse and AArch64 are not compared yet.
+
 ## Status
 
 A scalar Stockham FFT for power-of-two lengths (classes `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8` and `Dit16`, step 3 in progress), with the names
