@@ -2204,3 +2204,25 @@ B73: AVX2 radix-16 first stage with its table, radix-16 stages in two halves, `D
     The changed plans are the complex 2^7 and the real 2^8 (its half plan is 2^7). Of the others, complex 2^5 took 1.46x forward and 1.20x inverse in this binary, in all three rounds, and complex 2^10 1.09x, complex 2^11 0.88x. Run in a plain loop (`perf stat`, the default plan at 2^5 and 2^10, `Scale::Length`), both builds take the same instructions and cycles within 1%, so, as in B72, these differences come from where code and buffers land in each build.
 *   **Also seen** (scratch runs, ns forward): `Dif16` at 2^7 645 (`main`) -> 227 to 235 (first stage with table) -> 186 to 197 (both stages in halves); at 2^8 about 600 -> 405 to 435, against 380 to 400 for `Dif4`; at 2^11 13 to 14 µs against 5 for `Dif4` (the middle stage).
 *   **Not claimed:** other machines; SSE2, NEON and scalar plans; threads.
+
+B74: the real inverse with a plain copy and no job slots on one thread (D121)
+-----------------------------------------------------------------------------
+*   **Machine:** AMD Ryzen 9 3900X (12 cores, 24 logical CPUs, AVX2), Ubuntu 26.04.1 LTS, desktop in use (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile. C++ OTFFT v11.6.0-rc3 (`libotfft_c.so`, `OTFFT_C_LIBRARY`).
+*   **Command:** the scratch example of B72 (not kept), its real rows: one thread, `RealFft::new(n)` `process_fwd` / `process_inv`, `Scale::None`, at 2^5 to 2^12, against the C++ library's `fwd0` / `inv`; built before (`main` at d15bb09) and after and run alternately, three rounds.
+*   **Result** (mean of the three rounds, ns before -> after, ratio after / before; the C++ time; the ratio to the C++ time before -> after):
+
+    | N | fwd: otfft-rs | C++ | vs C++ | inv: otfft-rs | C++ | vs C++ |
+    |--:|--|--:|--|--|--:|--|
+    | 2^5 | 57 -> 59 (1.04) | 34 | 1.70 -> 1.77 | 84 -> 45 (0.54) | 41 | 2.02 -> 1.08 |
+    | 2^6 | 110 -> 108 (0.98) | 64 | 1.70 -> 1.67 | 129 -> 88 (0.69) | 72 | 1.79 -> 1.23 |
+    | 2^7 | 181 -> 176 (0.98) | 102 | 1.77 -> 1.73 | 197 -> 141 (0.72) | 114 | 1.74 -> 1.24 |
+    | 2^8 | 370 -> 370 (1.00) | 226 | 1.64 -> 1.64 | 358 -> 314 (0.88) | 238 | 1.51 -> 1.32 |
+    | 2^9 | 717 -> 741 (1.03) | 472 | 1.52 -> 1.57 | 741 -> 670 (0.90) | 531 | 1.40 -> 1.26 |
+    | 2^10 | 1592 -> 1593 (1.00) | 964 | 1.65 -> 1.65 | 1592 -> 1424 (0.89) | 1100 | 1.45 -> 1.29 |
+    | 2^11 | 3294 -> 3287 (1.00) | 2211 | 1.49 -> 1.49 | 3421 -> 3232 (0.94) | 2524 | 1.36 -> 1.28 |
+    | 2^12 | 7183 -> 7195 (1.00) | 4685 | 1.53 -> 1.54 | 7326 -> 6954 (0.95) | 5391 | 1.36 -> 1.29 |
+
+    The forward code did not change; its cells differ by 0.98x to 1.04x between the builds.
+*   **Also seen** (a scratch run before the change, ns forward, the half-length complex transform alone subtracted from the whole): the split and glue took 55, 75, 110, 194, 339 and 645 ns at 2^5 to 2^10, the C++ library's 17, 33, 42, 100, 170 and 315 ns; at 2^13 the C++ real FFT took 22 µs against 9 µs for its half transform, so that length was left out.
+*   **Not claimed:** other machines; threads.

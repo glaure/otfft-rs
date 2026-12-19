@@ -32,6 +32,13 @@ pub struct RealFft {
     twiddle: Vec<Complex>,
 }
 
+/// The `2 * z.len()` values of `z`, real and imaginary parts in turn (D121).
+fn values(z: &[Complex]) -> &[f64] {
+    // SAFETY: `Complex` is `repr(C)` with two `f64` fields, so `z` is `2 * z.len()` `f64` in a row,
+    // aligned for `f64`; the view borrows `z`, so it lives no longer than it.
+    unsafe { std::slice::from_raw_parts(z.as_ptr().cast::<f64>(), 2 * z.len()) }
+}
+
 impl RealFft {
     /// Plan for an even length `n` of at least 2: the complex transform of length `n / 2` is
     /// `ComplexFft::new(n / 2)`, so any even `n` works (mixed radix or Bluestein inside, D53).
@@ -271,20 +278,21 @@ impl RealFft {
         }
         let (lo, hi) = x.split_at_mut(m);
         self.half_transform(lo, hi, Direction::Inverse)?;
-        let size = self.split_pieces(m).1;
-        let jobs = y.chunks_mut(2 * size).zip(lo.chunks(size));
-        self.on_threads(jobs, |(out, z)| {
-            for (pair, z) in out.as_chunks_mut::<2>().0.iter_mut().zip(z) {
-                pair[0] = z.re;
-                pair[1] = z.im;
-            }
-        });
+        // `x[2n] + i x[2n+1]` is `lo[n]`: the same memory as `y`, so a plain copy (D121)
+        let z = values(lo);
+        let size = 2 * self.split_pieces(m).1;
+        self.on_threads(y.chunks_mut(size).zip(z.chunks(size)), |(out, z)| out.copy_from_slice(z));
         Ok(())
     }
 
     /// Runs `f` on every job, on the kept threads of the half plan when there is more than one job
     /// (D106, D109); each job is taken once from its slot.
     fn on_threads<J: Send>(&self, jobs: impl Iterator<Item = J>, f: impl Fn(J) + Sync) {
+        if self.half.threads() == 1 {
+            // one thread: the jobs in order, without the slots (D121)
+            jobs.for_each(f);
+            return;
+        }
         let jobs: Vec<std::sync::Mutex<Option<J>>> = jobs.map(|j| std::sync::Mutex::new(Some(j))).collect();
         self.half.run_pieces(jobs.len(), &|p| {
             if let Some(job) = jobs[p].lock().unwrap_or_else(|e| e.into_inner()).take() {
