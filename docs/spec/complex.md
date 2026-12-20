@@ -69,10 +69,13 @@ Rules
     past a line within the noise, with a buffer on a line on one thread 0.73x at 2^19 and 0.76x at 2^20 (B65).
     Phase 2's twiddle factors two at a time with AVX2 (D113): one thread 0.85x to 0.93x of the earlier time at 2^19
     to 2^22, the real FFT forward 0.92x from 2^21, 4 threads 0.84x to 0.99x (B66;
-    `the_avx_twiddle_column_is_the_scalar_one` in `src/threads.rs`). 2^19 on two or more threads runs in strips of 16
-    with `M = 2^9` instead of the C++ library's strips of 4 with `M = 2^10` (D115): 0.71x to 0.94x of the earlier time on
-    2 to 24 threads, the real FFT at 2^20 on 2 to 12 threads 0.78x to 0.94x (B69;
-    `two_to_the_19_on_threads_runs_in_strips_of_16` in `src/threads.rs`). Threads below 2^19 (D117): 2^16 and 2^17
+    `the_avx_twiddle_column_is_the_scalar_one` in `src/threads.rs`). 2^19 on two or more threads ran in strips of 16
+    with `M = 2^9` (D115, B69), and runs the C++ library's strips of 4 with `M = 2^10` again since the strided copies
+    are tight loops (D150): where the rows start on a 64-byte line, whole strips of 4 values, and of 8 and 16 values
+    with at most one thread per core, are copied with a loop of a fixed width; 2^19 on 2 to 24 threads 0.84x to 0.94x
+    of the earlier time, 2^18 from 3 threads 0.86x to 0.94x, 2^22 from 2 threads 0.88x to 0.96x (B100;
+    `two_to_the_19_on_threads_runs_in_strips_of_4` and `the_tight_copies_of_8_values_keep_the_bits_of_the_slice_copies`
+    in `src/threads.rs`). Threads below 2^19 (D117): 2^16 and 2^17
     from 6 threads take 0.68x to 0.90x of the plain plan's time, 2^18 from 3 threads 0.42x to 0.86x, the real FFT at
     2^18 and 2^19 0.60x to 0.84x (its own minimum: 2^18, `RealFft::min_threads`, D118) (B71; `with_threads_chooses_where_two_phase_pays` and
     `the_new_threaded_lengths_below_2_19_match_the_direct_sum_and_round_trip` in `tests/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,

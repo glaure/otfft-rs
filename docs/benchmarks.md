@@ -3158,3 +3158,96 @@ B99: the two-phase transform at 2^19 on 4 threads, phase by phase against the C+
 *   **Also seen:** on one die (CPUs 0, 1, 3, 4) ours took 1,748 us with 85k DRAM fills, the C++ pass 1,566 us with 67k; the C++ pass does not depend on how the threads are spread, ours does. The C++ pass with tiles allocated per call, as ours did, took 5,833 us on four L3 groups and 1,925 on one die (cause not looked into).
 *   **Reading:** each phase alone is as fast as the C++ one or faster; run one after the other, ours read about three times as many lines from DRAM, at the stores of the strided copies, where the C++ pass finds them in an L3. Why is not found; the order and the split of the work over the threads are the same in both.
 *   **Not claimed:** a cause; other lengths; other machines. Single runs unless a range is given.
+
+
+B100: tight strided copies in the two-phase transform, and strips of 4 at 2^19 on threads again (D150)
+------------------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82 (Ryzen 9 3900X, rustc 1.100.0, the C++ OTFFT v11.6.0-rc4 with its AVX2 backend); `main` at 96304d0. Data, probes and `summarize.py` are in `docs/benchmark-data/2026-12-20-ryzen3900x-b100/`. `phase.cpp` is B99's C++ pass harness, `copy_pass.rs` a copy-only two-phase pass without otfft-rs, `thread_one.rs` one cell of `thread_probe.rs` in a loop; none needs a hook in the library.
+*   **Question:** B99 found that each phase of 2^19 on 4 threads is as fast as the C++ one alone but the whole call takes about 1.3x its time, with more DRAM reads at the strided copies. This entry narrows it down by making our pass more like the C++ one, step by step.
+*   **Bisection** (2^19, 4 threads, `(2^10, 4)` in both; one run of 1 to 2 s each with `perf stat` unless a range is given):
+    *   Both passes with the tile transforms and twiddles skipped (copies only): ours about 1,830 us and 17 M instructions a call, the C++ pass about 1,400 us; `copy_pass.rs`, the same copies in a plain Rust loop, about 1,400 us and 8.2 M instructions. So the gap is in the copies alone, and the copies are not slow because they are Rust.
+    *   Our copy loops (`chunks_exact` over slices, a branch for a strip that wraps, bounds checks, values spilled to the stack) run about 20 more instructions for each 64-byte piece than the plain loop. With 4 values a piece that is about as much work as the copy itself, so fewer loads and stores are in flight at once, and more of the strided lines are still being fetched from DRAM when the next phase wants them.
+    *   The DRAM counters were no reliable guide: `copy_pass.rs` alone read 39k to 129k lines from DRAM a call over repeated runs at the same speed. Instructions and time were.
+    *   Ruled out again on the way, each measured with the copies-only pass: the pool against scoped threads, the spinning barrier against a sleeping one, tiles kept against fresh ones, pinning the threads, the work-space offset.
+*   **Change:** the gather in phase 1 and the stores of both phases copy whole strips of 4, 8 or 16 values with `copy_rows`, a loop of a few instructions a piece (`ptr::copy_nonoverlapping` of a fixed width), where the rows start on a 64-byte line. With that, the C++ library's shape `(2^10, 4)` is fastest at 2^19 on 2 to 24 threads again (three rounds of every shape from `(2^9, 4)` to `(2^10, 16)`), so 2^19 on threads goes back to it.
+*   **Where the tight copies lose:** where the rows do not start on a line (one thread below 2^21, more than `LINE_MAX_SHARE` values a thread), 2^19 on one thread took 1.36x and 2^20 on 1 to 3 threads 1.10x to 1.35x of `main`'s time; those keep the copies of slices. Pieces of 8 and 16 values on more threads than cores lost too, at 2^20 (the only length with strips of 8 on threads), five rounds of 0.5 s alternating `main`, tight copies of every width and tight copies of 4 only (`wide20.csv`):
+
+    | 2^20, threads | main, us | every width, us | only 4, us | every width / main | only 4 / main |
+    |--:|--:|--:|--:|--:|--:|
+    | 12 | 1,574 | 1,426 | 1,507 | 0.91 | 0.96 |
+    | 16 | 1,909 | 2,108 | 2,011 | 1.10 | 1.05 |
+    | 20 | 1,673 | 1,786 | 1,672 | 1.07 | 1.00 |
+    | 24 | 1,778 | 1,865 | 1,740 | 1.05 | 0.98 |
+
+    So pieces of 8 and 16 are copied tight only up to one thread per core (`affinity::cores`). With that rule, five rounds of 0.5 s against `main` (`rule.csv`): 2^20 on 8 and 12 threads 0.93x, 16 threads 0.97x, 20 and 24 threads 1.00x and 1.01x (the code they run is `main`'s); 2^19 on 4 threads 0.88x, on 24 threads 0.82x. All rounds faster at 2^19 and at 2^20 up to 12 threads.
+*   **Result:** four rounds alternating `main` and the change, `thread_probe.rs` with `with_threads(t)`, otfft-rs time in us (median), forward, `Scale::None`, unpinned:
+
+    | N | threads | main, us | change, us | C++, us | change / main | main / C++ | change / C++ |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | 2^16 | 1 | 215 | 208 | 187 | 0.97 | 1.15 | 1.11 |
+    | 2^16 | 2 | 196 | 210 | 182 | 1.07 | 1.07 | 1.15 |
+    | 2^16 | 3 | 194 | 207 | 182 | 1.06 | 1.07 | 1.13 |
+    | 2^16 | 4 | 183 | 178 | 185 | 0.97 | 0.99 | 0.96 |
+    | 2^16 | 6 | 139 | 130 | 184 | 0.94 | 0.76 | 0.71 |
+    | 2^16 | 8 | 124 | 113 | 129 | 0.91 | 0.96 | 0.87 |
+    | 2^16 | 12 | 120 | 105 | 118 | 0.88 | 1.01 | 0.89 |
+    | 2^16 | 16 | 127 | 117 | 116 | 0.92 | 1.10 | 1.01 |
+    | 2^16 | 24 | 125 | 120 | 150 | 0.96 | 0.83 | 0.80 |
+    | 2^17 | 1 | 429 | 444 | 502 | 1.03 | 0.85 | 0.88 |
+    | 2^17 | 2 | 478 | 438 | 403 | 0.92 | 1.19 | 1.09 |
+    | 2^17 | 3 | 467 | 418 | 404 | 0.90 | 1.16 | 1.04 |
+    | 2^17 | 4 | 418 | 421 | 405 | 1.01 | 1.03 | 1.04 |
+    | 2^17 | 6 | 424 | 372 | 422 | 0.88 | 1.00 | 0.88 |
+    | 2^17 | 8 | 390 | 348 | 344 | 0.89 | 1.13 | 1.01 |
+    | 2^17 | 12 | 366 | 338 | 330 | 0.92 | 1.11 | 1.02 |
+    | 2^17 | 16 | 376 | 363 | 337 | 0.97 | 1.11 | 1.08 |
+    | 2^17 | 24 | 366 | 353 | 442 | 0.96 | 0.83 | 0.80 |
+    | 2^18 | 1 | 1005 | 1005 | 1593 | 1.00 | 0.63 | 0.63 |
+    | 2^18 | 2 | 974 | 1013 | 1148 | 1.04 | 0.85 | 0.88 |
+    | 2^18 | 3 | 863 | 754 | 807 | 0.87 | 1.07 | 0.93 |
+    | 2^18 | 4 | 701 | 606 | 632 | 0.87 | 1.11 | 0.96 |
+    | 2^18 | 6 | 512 | 456 | 493 | 0.89 | 1.04 | 0.92 |
+    | 2^18 | 8 | 449 | 388 | 458 | 0.86 | 0.98 | 0.85 |
+    | 2^18 | 12 | 411 | 356 | 411 | 0.87 | 1.00 | 0.86 |
+    | 2^18 | 16 | 403 | 374 | 390 | 0.93 | 1.03 | 0.96 |
+    | 2^18 | 24 | 386 | 364 | 569 | 0.94 | 0.68 | 0.64 |
+    | 2^19 | 1 | 3857 | 4060 | 4483 | 1.05 | 0.86 | 0.91 |
+    | 2^19 | 2 | 2602 | 2364 | 2547 | 0.91 | 1.02 | 0.93 |
+    | 2^19 | 3 | 2110 | 1989 | 1857 | 0.94 | 1.14 | 1.07 |
+    | 2^19 | 4 | 1856 | 1705 | 1534 | 0.92 | 1.21 | 1.11 |
+    | 2^19 | 6 | 1614 | 1360 | 1254 | 0.84 | 1.29 | 1.08 |
+    | 2^19 | 8 | 1463 | 1248 | 1315 | 0.85 | 1.11 | 0.95 |
+    | 2^19 | 12 | 1439 | 1221 | 1310 | 0.85 | 1.10 | 0.93 |
+    | 2^19 | 16 | 1479 | 1310 | 1269 | 0.89 | 1.17 | 1.03 |
+    | 2^19 | 24 | 1538 | 1324 | 1987 | 0.86 | 0.77 | 0.67 |
+    | 2^20 | 1 | 10792 | 10850 | 9241 | 1.01 | 1.17 | 1.17 |
+    | 2^20 | 2 | 5259 | 5291 | 5663 | 1.01 | 0.93 | 0.93 |
+    | 2^20 | 3 | 3618 | 3638 | 3631 | 1.01 | 1.00 | 1.00 |
+    | 2^20 | 4 | 2682 | 2498 | 2956 | 0.93 | 0.91 | 0.85 |
+    | 2^20 | 6 | 2271 | 2083 | 2303 | 0.92 | 0.99 | 0.90 |
+    | 2^20 | 8 | 1671 | 1585 | 2603 | 0.95 | 0.64 | 0.61 |
+    | 2^20 | 12 | 1576 | 1417 | 2067 | 0.90 | 0.76 | 0.69 |
+    | 2^20 | 16 | 1905 | 1914 | 1726 | 1.00 | 1.10 | 1.11 |
+    | 2^20 | 24 | 1722 | 1798 | 2707 | 1.04 | 0.64 | 0.66 |
+    | 2^21 | 1 | 18526 | 17976 | 20083 | 0.97 | 0.92 | 0.90 |
+    | 2^21 | 2 | 12999 | 12378 | 12162 | 0.95 | 1.07 | 1.02 |
+    | 2^21 | 3 | 9079 | 8877 | 8679 | 0.98 | 1.05 | 1.02 |
+    | 2^21 | 4 | 7857 | 7467 | 7682 | 0.95 | 1.02 | 0.97 |
+    | 2^21 | 6 | 6596 | 6189 | 6026 | 0.94 | 1.09 | 1.03 |
+    | 2^21 | 8 | 6071 | 5756 | 7000 | 0.95 | 0.87 | 0.82 |
+    | 2^21 | 12 | 5600 | 5350 | 5870 | 0.96 | 0.95 | 0.91 |
+    | 2^21 | 16 | 6179 | 5998 | 5561 | 0.97 | 1.11 | 1.08 |
+    | 2^21 | 24 | 5721 | 5456 | 5836 | 0.95 | 0.98 | 0.93 |
+    | 2^22 | 1 | 42230 | 40475 | 41798 | 0.96 | 1.01 | 0.97 |
+    | 2^22 | 2 | 33206 | 29116 | 25751 | 0.88 | 1.29 | 1.13 |
+    | 2^22 | 3 | 22983 | 20161 | 18259 | 0.88 | 1.26 | 1.10 |
+    | 2^22 | 4 | 18102 | 16132 | 15983 | 0.89 | 1.13 | 1.01 |
+    | 2^22 | 6 | 14257 | 12808 | 12386 | 0.90 | 1.15 | 1.03 |
+    | 2^22 | 8 | 12488 | 11572 | 14140 | 0.93 | 0.88 | 0.82 |
+    | 2^22 | 12 | 11200 | 10805 | 11950 | 0.96 | 0.94 | 0.90 |
+    | 2^22 | 16 | 13285 | 12538 | 11178 | 0.94 | 1.19 | 1.12 |
+    | 2^22 | 24 | 11480 | 11504 | 11412 | 1.00 | 1.01 | 1.01 |
+
+    The cells where the change cannot act are within the noise of the run: the plain plans (2^16 on 1 to 3 threads, 2^17 on 1, 2^18 on 1 and 2, 2^19 on 1; 0.97x to 1.07x) and 2^20 on 16 and 24 threads (1.00x, 1.04x). Elsewhere 0.84x to 0.95x at 2^19, 0.86x to 0.94x at 2^18 from 3 threads, 0.88x to 0.96x at 2^22 from 2 threads.
+*   **Against the C++ library** (same table): 2^19 on 4 and 6 threads 1.11x and 1.08x (1.21x and 1.29x before); 2^19 on 2, 8, 12 threads 0.93x to 0.95x, on 3 and 16 threads 1.07x and 1.03x. Still above 1.1x: 2^22 on 2, 3 and 16 threads (1.10x to 1.13x), 2^16 on 1 to 3 threads (the plain plan, 1.11x to 1.15x), 2^20 on 1 and 16 threads (1.17x, 1.11x).
+*   **Not claimed:** other machines; the inverse; that fewer instructions a piece is the whole cause at other lengths (only 2^19 on 4 threads was bisected).
