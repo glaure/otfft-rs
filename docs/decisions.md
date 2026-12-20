@@ -1687,3 +1687,21 @@ D147: no table of the factors of the stride-8 radix-8 stage
 *   **Decision:** the middle radix-8 stage keeps reading its factors from the plan's table (D146); no table per stage is built, as D146 had named as the next step.
 *   **Why:** a prototype with a table of ready vectors for the stride-8 stage (B96) removed about 240 of 5,400 instructions per call at 2^8 and no cycles, and took 1.11x of the time at 2^7. Both libraries run about 3.3 to 3.5 instructions per cycle there, so the setup is not the limit; the remaining gap at 2^7 to 2^9 is the floating-point work, which the C++ library does with fused multiply-add and another factoring of the radix-8 butterfly. Either would change the bits against the scalar stages, which the default instruction sets keep (D24).
 *   **Limit:** measured on one machine (Ryzen 9 3900X), without port counters.
+
+
+D148: the kept threads spin before they sleep, the barrier spins, and several threads put the strips on a 64-byte line
+----------------------------------------------------------------------------------------------------------------------
+*   **Decision:** three changes to the two-phase transform on several threads.
+    1.  **Waiting:** a thread of the pool (`src/pool.rs`) spins for up to `SPIN` (50 us) on an atomic copy of the call counter before it sleeps on the condition variable. The caller spins on an atomic count of the threads still running before it sleeps on `done`, and wakes the threads only when one of them is asleep. The barrier between the phases is a one-shot counter (`SpinBarrier` in `src/threads.rs`) that spins for `SPIN`, then yields until the last thread arrives; it no longer sleeps.
+    2.  **Strip placement:** below 2^21 (`STREAM_MIN`), a plan on several threads with at most `LINE_MAX_SHARE` (2^18) values per thread starts its strips where the rows of the input and of `x` fall on a 64-byte line (`grid(.., true)`), instead of at column 0. One thread, more values per thread (2^20 on 2 and 3 threads) and 2^21 and above are unchanged (D112).
+    3.  **Work space and copies:** for a two-phase plan on several threads, `ComplexFft::work` puts the work space at the same place in a 64-byte line as `x`, as well as off its 4 KB grid (`work_offset_line`, D124). The copies of 4 values in the gather and scatter are made as arrays (`copy_piece`).
+*   **Why:** the C++ OTFFT runs the same algorithm with the same shapes, and ours took 1.15x to 1.72x of its time on several threads at 2^16 to 2^18 (B97).
+    *   **Waiting:** our threads slept and woke twice per call, about 15 context switches per call on 8 threads against none for the OpenMP threads of the C++ library, which spin.
+    *   **Placement:** the C++ buffers are 64-byte aligned, and a `Vec` of that size starts 16 bytes past a line, so every piece of 4 values in a strided row took two lines instead of one.
+    *   **Result:** 0.55x to 0.90x of the time on several threads from 2^16 to 2^18, and 0.88x to 0.97x at 2^21 and 2^22 (B97).
+*   **Rejected:**
+    *   Rows on a line at every share: 2^20 on 2 and 3 threads took 1.1x to 1.3x of the time.
+    *   `Dif8` or `Dif16` tiles: not faster (B97).
+    *   The array copies alone gave 0.93x at 2^18 on 2 threads, since the cycles were cache misses.
+*   **Cost:** after each call, every kept thread spins for up to 50 us before it sleeps, so a plan called rarely spends that much CPU time per thread and call.
+*   **Limit:** measured on one machine (Ryzen 9 3900X). `SPIN` and `LINE_MAX_SHARE` were not swept, and the share rule rests on 2^19 and 2^20 on 2 to 4 threads. A buffer that is only 8-byte aligned is not placed.

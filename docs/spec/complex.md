@@ -77,6 +77,12 @@ Rules
     2^18 and 2^19 0.60x to 0.84x (its own minimum: 2^18, `RealFft::min_threads`, D118) (B71; `with_threads_chooses_where_two_phase_pays` and
     `the_new_threaded_lengths_below_2_19_match_the_direct_sum_and_round_trip` in `tests/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,
     a pool shared between threads, a panic, and on Linux the threads on disjoint cores inside the caller's CPUs).
+    The kept threads, the caller and the barrier between the phases spin for up to 50 us before they sleep or yield
+    (D148; `calls_after_the_threads_fell_asleep_and_while_they_spin_run_every_index` in `src/pool.rs`,
+    `a_thread_that_reaches_the_barrier_late_is_waited_for` in `src/threads.rs`), and below 2^21 a plan on several threads
+    with at most 2^18 values per thread starts its strips where the rows fall on a 64-byte line, with the work space at
+    the data's place in a line (`every_alignment_of_the_buffers_gives_the_dft`, now also 2^20 on 2 and 4 threads).
+    Speed: 0.55x to 0.90x of the earlier time on several threads at 2^16 to 2^18, 0.88x to 0.97x at 2^21 and 2^22 (B97).
     (`every_length_matches_the_direct_sum_in_both_directions_and_all_scales`,
     `every_shape_of_the_table_matches_the_direct_sum`, `every_class_works_in_a_threaded_plan`,
     `large_threaded_transform_matches_the_direct_sum_and_round_trips`,
@@ -158,7 +164,8 @@ Rules
 *   **CFFT-8** `[done]` `process` needs a scratch buffer of `scratch_len()` elements: `N`, and from
     `ComplexFft::SCRATCH_PAD_MIN` (2048) `N + ComplexFft::SCRATCH_PAD` (64) for a plan that is not
     Bluestein (D124). With those extra values the stages work in `N` of them that start 512 to 3584 bytes
-    off the 4 KB grid of the data; a buffer of exactly `N` values is accepted too, without that placement,
+    off the 4 KB grid of the data, and for a two-phase plan on several threads also at the data's place in a 64-byte
+    line (D148; `the_line_work_offset_keeps_the_place_in_the_line` in `src/lib.rs`); a buffer of exactly `N` values is accepted too, without that placement,
     and every placement gives the same bits (`a_padded_scratch_gives_the_same_bits_wherever_it_lies` in
     `tests/dft.rs`, `the_work_offset_moves_the_scratch_off_the_4k_grid` in `src/lib.rs`).
     The content of the scratch buffer on entry and on return is not defined, and one buffer can be

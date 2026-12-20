@@ -700,7 +700,8 @@ impl ComplexFft {
         if self.bluestein.is_some() || y.len() < self.n + Self::SCRATCH_PAD {
             return y;
         }
-        let o = work_offset((y.as_ptr() as usize).wrapping_sub(x.as_ptr() as usize) % 4096);
+        let d = (y.as_ptr() as usize).wrapping_sub(x.as_ptr() as usize) % 4096;
+        let o = if self.threaded.as_ref().is_some_and(|t| t.threads() > 1) { work_offset_line(d) } else { work_offset(d) };
         &mut y[o..o + self.n]
     }
 
@@ -1554,8 +1555,33 @@ fn work_offset(d: usize) -> usize {
     if (512..=3584).contains(&d) { 0 } else { ((512 + 4096 - d) % 4096).div_ceil(16) }
 }
 
+/// `work_offset` for a two-phase plan on several threads (D148): the fewest values that put the work space
+/// 512 to 3584 bytes off the 4 KB grid of the data and at the same place in a 64-byte line, so that a strip
+/// whose rows of one buffer start on a line starts the rows of the other on one too; `work_offset(d)` when
+/// `d` is not a multiple of 16, where no such offset exists.
+fn work_offset_line(d: usize) -> usize {
+    (0..=ComplexFft::SCRATCH_PAD).find(|o| {
+        let moved = (d + 16 * o) % 4096;
+        (512..=3584).contains(&moved) && moved.is_multiple_of(64)
+    }).unwrap_or_else(|| work_offset(d))
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// D148: on several threads the work space is also on the data's place in a 64-byte line.
+    #[test]
+    fn the_line_work_offset_keeps_the_place_in_the_line() {
+        for d in (0..4096).step_by(8) {
+            let o = super::work_offset_line(d);
+            assert!(o <= super::ComplexFft::SCRATCH_PAD, "d={d} o={o}");
+            let moved = (d + 16 * o) % 4096;
+            assert!((512..=3584).contains(&moved), "d={d} o={o} moved={moved}");
+            if d.is_multiple_of(16) {
+                assert_eq!(moved % 64, 0, "d={d} o={o}");
+            }
+        }
+    }
 
     /// D124: the work space starts 512 to 3584 bytes off the data's 4 KB grid, within the extra values.
     #[test]

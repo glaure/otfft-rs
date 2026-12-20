@@ -13,8 +13,33 @@
 //! between threads) runs on `std::thread::scope` instead, as before D108.
 
 use crate::affinity;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// How long a waiting thread spins before it sleeps (D148): a thread of the pool after its job, the caller
+/// for the pool's threads, and the threads of a two-phase call at the barrier between the phases. Sleeping
+/// and waking on a condition variable cost about 15 context switches per call on 8 threads (B97); the
+/// OpenMP threads of the C++ library spin as well.
+pub(crate) const SPIN: Duration = Duration::from_micros(50);
+
+/// Spins until `done()` or until `SPIN` has passed; whether `done()` held.
+#[inline]
+pub(crate) fn spin_until(done: impl Fn() -> bool) -> bool {
+    let t0 = Instant::now();
+    loop {
+        for _ in 0..64 {
+            if done() {
+                return true;
+            }
+            std::hint::spin_loop();
+        }
+        if t0.elapsed() >= SPIN {
+            return done();
+        }
+    }
+}
 
 /// The job of a call: `f(i)` for thread `i`.
 type Job<'a> = dyn Fn(usize) + Sync + 'a;
@@ -25,8 +50,8 @@ struct State {
     job: Option<*const Job<'static>>,
     /// Counts the calls; a thread runs a job once per new value.
     generation: u64,
-    /// Threads still running the job of this call.
-    pending: usize,
+    /// Threads of the pool asleep on `start`.
+    sleeping: usize,
     /// A thread's part of the job panicked.
     panicked: bool,
     stop: bool,
@@ -41,6 +66,12 @@ struct Inner {
     start: Condvar,
     /// Signals `pending == 0` to the caller.
     done: Condvar,
+    /// `State::generation`, read without the lock by a spinning thread; written under the lock.
+    generation: AtomicU64,
+    /// Threads still running the job of this call. Set under the lock before `generation` moves; a thread
+    /// takes the lock after it brings it to 0 and before it signals `done`, so the caller, which checks it
+    /// under the lock before it waits, does not miss the signal.
+    pending: AtomicUsize,
 }
 
 impl Inner {
@@ -75,10 +106,17 @@ impl std::fmt::Debug for Pool {
 impl Pool {
     /// A pool of `threads` threads besides the caller's; none is started yet.
     pub(crate) fn new(threads: usize) -> Self {
-        let state = State { job: None, generation: 0, pending: 0, panicked: false, stop: false };
+        let state = State { job: None, generation: 0, sleeping: 0, panicked: false, stop: false };
+        let inner = Inner {
+            state: Mutex::new(state),
+            start: Condvar::new(),
+            done: Condvar::new(),
+            generation: AtomicU64::new(0),
+            pending: AtomicUsize::new(0),
+        };
         Pool {
             threads,
-            inner: Arc::new(Inner { state: Mutex::new(state), start: Condvar::new(), done: Condvar::new() }),
+            inner: Arc::new(inner),
             busy: Mutex::new(()),
             handles: Mutex::new(Vec::new()),
         }
@@ -108,21 +146,29 @@ impl Pool {
         // moment they decrement `pending`, and `Wait` below keeps this function from returning or
         // unwinding before `pending` is 0, so `f` outlives every use.
         let job: *const Job<'static> = unsafe { std::mem::transmute::<*const Job<'_>, *const Job<'static>>(f) };
-        {
+        let sleeping = {
             let mut st = self.inner.lock();
             st.job = Some(job);
-            st.generation += 1;
-            st.pending = self.threads;
             st.panicked = false;
+            self.inner.pending.store(self.threads, Ordering::Relaxed);
+            st.generation += 1;
+            // after `job` and `pending`: a thread that sees the new value takes the lock and finds both
+            self.inner.generation.store(st.generation, Ordering::Release);
+            st.sleeping
+        };
+        // the spinning threads see the new generation by themselves
+        if sleeping > 0 {
+            self.inner.start.notify_all();
         }
-        self.inner.start.notify_all();
 
         /// Waits for the threads when dropped, so that even an unwinding `f(0)` leaves only after them.
         struct Wait<'a>(&'a Inner);
         impl Drop for Wait<'_> {
             fn drop(&mut self) {
+                let pending = || self.0.pending.load(Ordering::Acquire);
+                spin_until(|| pending() == 0);
                 let mut st = self.0.lock();
-                while st.pending > 0 {
+                while pending() > 0 {
                     st = self.0.done.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
                 st.job = None;
@@ -164,10 +210,14 @@ impl Pool {
 fn worker(inner: &Inner, i: usize) {
     let mut seen = 0;
     loop {
+        // the next call of a plan that runs in a loop comes within microseconds: wait for it awake first
+        spin_until(|| inner.generation.load(Ordering::Acquire) != seen);
         let job = {
             let mut st = inner.lock();
             while st.generation == seen && !st.stop {
+                st.sleeping += 1;
                 st = inner.start.wait(st).unwrap_or_else(|e| e.into_inner());
+                st.sleeping -= 1;
             }
             if st.stop {
                 return;
@@ -178,10 +228,13 @@ fn worker(inner: &Inner, i: usize) {
         // SAFETY: the caller of `run` set `job` for this generation and waits until `pending` is 0,
         // which this thread makes happen only after its last use of `job` below.
         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*job)(i) })).is_ok();
-        let mut st = inner.lock();
-        st.panicked |= !ok;
-        st.pending -= 1;
-        if st.pending == 0 {
+        if !ok {
+            inner.lock().panicked = true;
+        }
+        // the release orders this thread's writes (and `panicked`) before the caller's acquire of 0
+        if inner.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // the lock: a caller that saw `pending > 0` under it is now asleep on `done`, or will see 0
+            drop(inner.lock());
             inner.done.notify_one();
         }
     }
@@ -213,6 +266,23 @@ mod tests {
             assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == call + 1));
         }
         assert_eq!(pool.handles.lock().unwrap().len(), 5);
+    }
+
+    /// D148: calls further apart than `SPIN` find the threads asleep on the condition variable; calls close
+    /// together find them spinning. Both run every index once and see what the caller wrote before.
+    #[test]
+    fn calls_after_the_threads_fell_asleep_and_while_they_spin_run_every_index() {
+        let pool = Pool::new(3);
+        for call in 0..20 {
+            if call % 2 == 0 {
+                std::thread::sleep(super::SPIN * 4);
+            }
+            let hits: Vec<AtomicUsize> = (0..4).map(|_| AtomicUsize::new(0)).collect();
+            pool.run(&|i| {
+                hits[i].fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1), "call {call}");
+        }
     }
 
     #[test]
