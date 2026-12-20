@@ -730,7 +730,10 @@ impl ComplexFft {
             Scale::Unitary => Some(1.0 / (self.n as f64).sqrt()),
         };
         let inverse = dir == Direction::Inverse;
-        if self.bluestein.is_some() || self.straight || self.small_simd || self.n < 4 {
+        if self.small_simd && self.n >= 64 {
+            // the one-function transforms read `src` in their first stage (D139)
+            self.small_simd(Some(src), x, inverse, factor);
+        } else if self.bluestein.is_some() || self.straight || self.small_simd || self.n < 4 {
             x.copy_from_slice(src);
             self.stockham(x, y, dir, factor);
         } else if let Some(t) = &self.threaded {
@@ -768,7 +771,7 @@ impl ComplexFft {
         }
         #[cfg(target_arch = "x86_64")]
         if self.small_simd {
-            return self.small_simd(x, inverse, factor);
+            return self.small_simd(None, x, inverse, factor);
         }
         if !self.radices.is_empty() {
             return self.stockham_mixed(x, y, inverse, factor, None);
@@ -836,20 +839,24 @@ impl ComplexFft {
     /// The register transform of `avx2::small_dft` for the lengths 16 and 32 (D58), and the one-function
     /// transforms `avx2::dif8_64` for 64 and `avx2::dif16_128` for 128 (D138).
     #[cfg(target_arch = "x86_64")]
-    fn small_simd(&self, x: &mut [Complex], inverse: bool, factor: Option<f64>) {
+    /// With `src` (64 and 128 only, `process_from`), the input is read from it instead of `x` (D139).
+    fn small_simd(&self, src: Option<&[Complex]>, x: &mut [Complex], inverse: bool, factor: Option<f64>) {
+        debug_assert!(src.is_none_or(|s| s.len() == self.n) && (src.is_none() || self.n >= 64));
         macro_rules! go {
             ($m:ident) => {
-                // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if the CPU has the features.
+                // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if the CPU has the features; `sp`, if
+                // given, is `src`, a slice of `n` values that the borrow rules keep apart from `x`.
                 unsafe {
+                    let sp = src.map(|s| s.as_ptr());
                     match (self.n, factor) {
                         (16, None) => avx2::$m::small_dft::<16, 4, 2, false>(x, &self.twiddle, inverse, 1.0),
                         (16, Some(k)) => avx2::$m::small_dft::<16, 4, 2, true>(x, &self.twiddle, inverse, k),
                         (32, None) => avx2::$m::small_dft::<32, 8, 4, false>(x, &self.twiddle, inverse, 1.0),
                         (32, Some(k)) => avx2::$m::small_dft::<32, 8, 4, true>(x, &self.twiddle, inverse, k),
-                        (64, None) => avx2::$m::dif8_64::<false>(x, &self.first, inverse, 1.0),
-                        (64, Some(k)) => avx2::$m::dif8_64::<true>(x, &self.first, inverse, k),
-                        (128, None) => avx2::$m::dif16_128::<false>(x, &self.first, inverse, 1.0),
-                        (128, Some(k)) => avx2::$m::dif16_128::<true>(x, &self.first, inverse, k),
+                        (64, None) => avx2::$m::dif8_64::<false>(sp, x, &self.first, inverse, 1.0),
+                        (64, Some(k)) => avx2::$m::dif8_64::<true>(sp, x, &self.first, inverse, k),
+                        (128, None) => avx2::$m::dif16_128::<false>(sp, x, &self.first, inverse, 1.0),
+                        (128, Some(k)) => avx2::$m::dif16_128::<true>(sp, x, &self.first, inverse, k),
                         _ => unreachable!("small_simd is set for 16, 32, 64 and 128 only"),
                     }
                 }

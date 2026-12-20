@@ -219,8 +219,10 @@ impl RealFft {
         let k = match self.half.isa() {
             // SAFETY: a plan has these instruction sets only if the CPU has their features; `yp` and
             // the bins of `ks` as the caller guarantees.
-            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs(yp.0, self.n, &self.u, f, ks.clone()) },
-            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx2 if f == 1.0 => unsafe { crate::avx2::plain::real_split_fwd_pairs::<false>(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs::<true>(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx2Fma if f == 1.0 => unsafe { crate::avx2::fused::real_split_fwd_pairs::<false>(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs::<true>(yp.0, self.n, &self.u, f, ks.clone()) },
             _ => ks.start,
         };
         #[cfg(not(target_arch = "x86_64"))]

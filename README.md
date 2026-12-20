@@ -25,7 +25,7 @@ ported from (D116).
 *   **Where it stands:** on a Ryzen 9 3900X against the C++ AVX2 backend (B82, 2^4 to 2^22, both
     directions; one thread again after D136 in B84): on one thread the complex transform at or below the
     C++ time at 2^4, 2^5, 2^12, 2^18 and 2^19, 1.06x to 1.48x at 2^6 to 2^11 and 2^13 to 2^17, 0.94x to 1.18x
-    from 2^20; the real forward 1.26x to 1.63x from 2^4 to 2^12; on 4 to 24 threads mostly 0.9x to 1.3x (B82).
+    from 2^20; the real forward 1.19x to 1.40x from 2^4 to 2^12 (B87); on 4 to 24 threads mostly 0.9x to 1.3x (B82).
     AArch64 is not compared yet.
 
 ## Status
