@@ -454,12 +454,16 @@ macro_rules! stages {
             assert!(src.len() >= total && dst.len() >= total);
             let (step, span, m) = (total / n, total / 8, n / 8);
             let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 }); // the sign of the imaginary parts
             for p in 0..m {
                 // `rr * p * step < 8 * m * step = total`
+                // the factors read without bounds checks and conjugated for the inverse by a sign, with no
+                // branch (D146)
+                let tp = twiddle.as_ptr();
                 let w: [(__m256d, __m256d); 8] = std::array::from_fn(|rr| {
-                    let w = twiddle[rr * p * step];
-                    let w = if inverse { w.conj() } else { w };
-                    (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
+                    // SAFETY: `rr * p * step < 8 * m * step = total`, the asserted length of `twiddle`.
+                    let w = unsafe { &*tp.add(rr * p * step) };
+                    (_mm256_set1_pd(w.re), _mm256_xor_pd(_mm256_set1_pd(w.im), neg))
                 });
                 // four butterflies `q` to `q + 3` per step, as the C++ OTFFT's stage: each output stream gets
                 // its two vectors (a whole cache line) one after the other (D137)
