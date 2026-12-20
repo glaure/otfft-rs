@@ -2612,7 +2612,9 @@ B87: the real forward transform: the split with a constant scale, the input read
     | 2^12 | 6628.9 | 6311.8 | 0.95 |
     | 2^13 | 12653.4 | 12030.0 | 0.95 |
 
-*   **Result** (2), against the C++ OTFFT's AVX2 backend, one thread, median of the three rounds (`*`: rounds differ by more than 0.1):
+*   **Result** (2), against the C++ OTFFT's AVX2 backend, median of the three rounds (`*`: rounds differ by more than 0.1):
+
+    **1 thread**
 
     | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
     |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
@@ -2620,18 +2622,34 @@ B87: the real forward transform: the split with a constant scale, the input read
     | complex inv | 0.77 | 1.57* | 1.00 | 1.00 | 1.21 | 1.12 | 1.21 | 1.29 | 0.97 | 1.16 | 1.06* | 1.24 | 1.15 | 0.98* | 0.64 | 0.96 | 1.02 | 0.94 | 1.16 |
     | real fwd | 1.39 | 1.40 | 1.54* | 1.25 | 1.30 | 1.22 | 1.20 | 1.19 | 1.31 | 0.94 | 1.09 | 1.03 | 1.14 | 1.02 | 1.01 | 0.72 | 1.31* | 1.14* | 1.04 |
     | real inv | 1.77 | 1.08 | 1.34 | 1.06 | 1.06 | 1.20 | 1.13 | 1.10 | 1.28 | 1.00 | 1.07 | 1.07 | 1.20 | 1.08* | 0.97 | 0.83 | 0.93 | 0.94 | 0.90 |
+
+    **4 threads**
+
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.13* | 1.44* | 1.27* | 1.18* | 1.01* | 1.25 | 1.22 |
+    | complex inv | 1.11 | 1.24 | 1.16* | 1.19* | 0.92* | 1.09 | 1.32* |
+    | real fwd | 1.16 | 1.05 | 1.07 | 1.23 | 1.11* | 1.00 | 1.06* |
+    | real inv | 1.23 | 1.09 | 1.06 | 0.90 | 0.88 | 0.79* | 0.99* |
+
+    **12 threads**
+
     | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
     |--|--:|--:|--:|--:|--:|--:|--:|
     | complex fwd | 1.43* | 1.35* | 1.07 | 1.11 | 0.86* | 1.01* | 1.03* |
     | complex inv | 1.49* | 1.36 | 1.01 | 1.06* | 0.88* | 1.22* | 1.03* |
     | real fwd | 1.08 | 1.01* | 0.83* | 1.09 | 1.06 | 1.06* | 0.99 |
     | real inv | 1.24 | 1.09 | 1.02* | 0.65 | 1.04* | 0.91 | 0.93 |
+
+    **24 threads**
+
     | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
     |--|--:|--:|--:|--:|--:|--:|--:|
     | complex fwd | 1.80* | 1.32 | 1.03* | 1.18* | 0.92* | 1.21* | 1.13 |
     | complex inv | 1.64* | 1.06* | 0.98 | 1.28 | 0.90* | 1.24* | 1.14 |
     | real fwd | 1.13 | 1.02 | 0.95* | 1.21 | 1.23* | 1.13* | 1.08* |
     | real inv | 1.19 | 1.08* | 1.02* | 0.78* | 1.24* | 1.02* | 0.93 |
+
 *   **Reading:** the real forward transform takes 0.82x to 0.95x of its time from 2^6 to 2^13 (2^7 0.82x, 2^8 0.85x, where both changes apply); 2^4 and 2^5 (1.02x), whose split is scalar, do not change. Against the C++ library 1.19x to 1.31x from 2^7 to 2^12 (B86: 1.25x to 1.50x). In (2) the cells whose plans run the register transform of 32 or a straight-line one (complex 2^5, real 2^4 to 2^6), which this change does not touch, are off from B86 by up to 0.5 (complex 2^5 1.71x, real inverse 2^4 1.77x): the per-process effect of B86's *Odd*, so they are not read here.
 *   **Not claimed:** other machines; the inverse (not changed); plans from `with_kernel_isa` (their half plans copy the input, as before).
 
@@ -2696,3 +2714,50 @@ B89: the half swap of the real forward split as `vperm2f128` (D141)
 
 *   **Reading:** the real forward transform takes 0.95x to 0.99x of its time from 2^6 to 2^16; the fastest single runs agree (0.95x to 0.98x). After the change the four forms of the split (`plain` and `fused`, with and without the scale) have `vperm2f128` and no `vpermpd`.
 *   **Not claimed:** Intel CPUs (not measured: there both instructions are one micro-op, so no gain is expected); the inverse, which has no swap; the comparison with the C++ library (not run again).
+
+
+B90: the goal sweep again after D139 to D141
+--------------------------------------------
+*   **Machine and compiler:** as B82; `main` at d6196bb.
+*   **Command:** the sweep of B82, `cargo run --release -p otfft-bench-core --example goal_sweep -- ~/.local/share/otfft-bench/cpp/v11.6.0-rc4/libotfft_c.so avx2 3 sweep.csv` (`docs/benchmark-data/2026-12-20-ryzen3900x-b90/goal_sweep.rs`, not kept in `examples/`), three rounds of 56 to 57 s; `python -I summarize.py sweep.csv`. Ratio otfft-rs / C++ OTFFT (AVX2 backend), median of the three rounds; `*`: the rounds differ by more than 0.1.
+*   **Result:**
+
+    
+    **1 thread**
+    
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 0.88 | 0.97 | 1.01 | 1.18 | 1.29 | 1.20 | 1.15* | 1.25 | 0.97 | 1.20* | 1.21* | 1.26 | 1.17* | 0.89* | 0.62 | 0.92 | 1.11 | 1.02* | 1.14* |
+    | complex inv | 0.79 | 0.93 | 0.99 | 0.99 | 1.18 | 1.13 | 1.16 | 1.24 | 0.98 | 1.16* | 1.17 | 1.30 | 1.15 | 0.86 | 0.64 | 0.92 | 1.08 | 1.00 | 1.14 |
+    | real fwd | 1.44 | 1.42 | 1.24 | 1.16 | 1.19 | 1.18 | 1.18 | 1.22 | 1.19 | 0.92 | 1.05 | 0.95 | 1.10 | 0.95 | 0.88 | 0.68 | 1.25 | 1.09 | 1.03 |
+    | real inv | 1.25 | 1.34 | 1.01 | 1.06 | 1.05 | 1.22 | 1.17 | 1.11* | 1.24* | 1.01 | 1.04 | 1.03 | 1.16 | 1.00* | 0.88 | 0.80 | 0.92 | 0.98 | 0.95 |
+    
+    **4 threads**
+    
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.10 | 1.13 | 1.25* | 1.22* | 1.06 | 1.08* | 1.42* |
+    | complex inv | 1.15 | 1.08 | 1.18 | 1.27* | 1.05* | 1.06* | 1.35* |
+    | real fwd | 1.07 | 0.99 | 1.01 | 1.14 | 1.05 | 1.04 | 1.19 |
+    | real inv | 1.23* | 1.02 | 0.99* | 0.82 | 1.10* | 1.06* | 0.99* |
+    
+    **12 threads**
+    
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.26* | 1.16* | 1.27* | 1.14 | 0.97* | 1.04* | 1.00* |
+    | complex inv | 1.44* | 1.09* | 1.34* | 1.11 | 1.14* | 1.10* | 1.12* |
+    | real fwd | 1.08 | 0.93 | 0.91 | 1.15* | 1.07 | 1.04 | 0.98 |
+    | real inv | 1.14 | 1.01 | 0.95 | 0.57 | 1.00 | 1.00* | 0.90 |
+    
+    **24 threads**
+    
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.26* | 1.12* | 1.36* | 1.27* | 1.13* | 1.11* | 1.11* |
+    | complex inv | 1.91* | 1.09* | 1.31* | 1.29* | 1.05* | 1.10 | 1.11 |
+    | real fwd | 1.09 | 0.94 | 0.83 | 1.04* | 1.18 | 1.51* | 1.01 |
+    | real inv | 1.14 | 1.01 | 1.10 | 0.60* | 1.26 | 1.03 | 0.98 |
+
+*   **Reading** (one thread, against B87): the complex transform at 2^11, 2^13, 2^15 and 2^17 is 1.25x, 1.20x, 1.26x and 0.89x (B87 1.32x, 1.26x, 1.29x, 1.00x; D140); the real forward 1.16x to 1.22x from 2^6 to 2^12 (B87 1.25x to 1.54x; D140, D141). Still above 1.15x on one thread: the real transforms at 2^4 and 2^5 (forward 1.42x to 1.44x, inverse 1.25x to 1.34x), the complex one at 2^7 to 2^11 and 2^13 to 2^16 (1.13x to 1.30x), the real inverse at 2^9, 2^10, 2^12 and 2^16 (1.16x to 1.24x). On 4 to 24 threads the complex transform is mostly 1.05x to 1.45x, with outliers that differ between rounds (`*`).
+*   **Not claimed:** other machines.
