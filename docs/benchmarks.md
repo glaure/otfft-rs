@@ -2544,3 +2544,50 @@ B85: the middle radix-8 stage alone against the C++ OTFFT's, and in the C++ stor
 *   **Reading:** timed alone, our middle stage took 1.10x to 1.28x of the C++ stage's time, and 1.50x to 1.56x at stride 512 when the destination starts right after the source (as a work space of exactly `len()` values does), where the C++ stage is not slowed. The C++ library's FMA does not matter here (with and without it within 0.05). In the C++ store order (D137) the stride-512 stage takes 1.05x to 1.11x of the C++ time and the others 1.12x to 1.21x; the whole `Dif8` transform with its work space on the data's 4 KB grid 0.88x to 0.91x of its time from 2^13, and within the noise (0.98x to 1.02x) off it or below 2^13. The stride-8 stage stays at 1.17x to 1.21x of the C++ time.
 *   **Counters** (`perf stat -e cycles,instructions,ls_bad_status2.stli_other,ls_stlf`, one run of each stage binary, the three stages in both directions, 0.3 s each, so the counts cover the same time, not the same work): store-to-load interlocks (`stli_other`) with the work space right after the data 36.5 million (Rust before), 63.6 million (after), 56.2 million (C++); with a gap of 512 B 12.0, 47.7 and 59.6 million. Store-to-load forwards (`ls_stlf`) 0.35 to 0.73 billion for Rust, 1.85 to 1.94 billion for C++ (its spilled values read back from the stack). The faster stride-512 stage in the new order does not come with fewer interlocks.
 *   **Not claimed:** other machines; the default plans, which use `Dif8` only at 2^9 and 2^6 (no stage with stride 4 or more at 2^6); a cause for the gain.
+
+B86: `new(64)` and `new(128)` with their two stages in one function (D138)
+-------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 7144f61 against the change.
+*   **Command:** (1) the probe of B83 with a plan from `new` (`docs/benchmark-data/2026-12-20-ryzen3900x-b86/dif8_probe.rs`, kernel argument `new`), built from `main` and from the change, run alternately (the order swapped every round), 0.5 s per run on CPU 2, five rounds; `python -I summarize.py ab.txt`. (2) The sweep of B82 (`goal_sweep.rs`) on the change, three rounds of 56 to 57 s; compared with the sweep of B84 by `python -I ../2026-12-20-ryzen3900x-b84/compare.py ../2026-12-20-ryzen3900x-b84/sweep.csv sweep.csv`. Also `perf stat` and `perf record` of the probe at 2^6 and 2^7.
+*   **Result** (1):
+
+    | N | main, ns | change, ns | change / main |
+    |--:|--|--|--:|
+    | 2^5 | 31.9 (31.2 to 40.5) | 40.4 (31.2 to 40.9) | 1.27 |
+    | 2^6 | 74.5 (74.4 to 75.0) | 59.7 (58.0 to 60.0) | 0.80 |
+    | 2^7 | 205.6 (204.9 to 206.3) | 147.1 (145.3 to 150.3) | 0.72 |
+    | 2^8 | 405.3 (402.9 to 406.7) | 409.4 (407.8 to 409.8) | 1.01 |
+
+*   **Result** (2), otfft-rs time / B84's, the default plans on one thread (two runs, so about 0.05 of noise either way):
+
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.01 | 1.23 | 0.79 | 0.80 | 1.02 | 0.97 | 0.98 | 1.01 | 1.00 | 1.01 | 1.03 | 1.06 | 1.00 | 0.89 | 1.00 | 1.01 | 0.99 | 1.01 | 1.02 |
+    | complex inv | 1.01 | 1.26 | 0.80 | 0.81 | 1.01 | 0.99 | 1.02 | 1.04 | 1.10 | 1.04 | 1.12 | 1.07 | 0.99 | 1.09 | 1.11 | 1.03 | 1.01 | 1.02 | 1.11 |
+    | real fwd | 0.99 | 1.00 | 0.99 | 0.93 | 0.90 | 1.01 | 0.96 | 1.00 | 1.02 | 1.00 | 1.02 | 0.99 | 1.03 | 0.98 | 1.02 | 1.02 | 1.05 | 0.99 | 1.01 |
+    | real inv | 0.97 | 0.98 | 1.02 | 0.82 | 0.79 | 0.95 | 0.95 | 0.91 | 0.99 | 0.97 | 0.98 | 1.03 | 1.05 | 1.01 | 1.00 | 1.01 | 0.99 | 0.99 | 0.98 |
+
+    And against the C++ OTFFT's AVX2 backend, one thread, median of the three rounds (`*`: rounds differ by more than 0.1):
+
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 0.80 | 1.19* | 0.99 | 1.19 | 1.38 | 1.16 | 1.26 | 1.32* | 0.97 | 1.16* | 1.17* | 1.25* | 1.10 | 0.96 | 0.62 | 0.92 | 1.02* | 0.96* | 1.21 |
+    | complex inv | 0.76 | 1.15* | 0.96 | 1.01 | 1.30 | 1.11 | 1.22 | 1.32 | 1.04 | 1.14* | 1.11* | 1.23 | 1.10 | 1.05 | 0.67 | 0.92 | 1.01 | 0.94* | 1.24 |
+    | real fwd | 1.36 | 1.37 | 1.39 | 1.50 | 1.47 | 1.36 | 1.28 | 1.25 | 1.41 | 0.97 | 1.23 | 1.08 | 1.19 | 1.05* | 0.96* | 0.74 | 1.30 | 1.14 | 0.98* |
+    | real inv | 1.41 | 1.08 | 1.05 | 1.03 | 1.05 | 1.20 | 1.14 | 1.09 | 1.30 | 1.01 | 1.12 | 1.08 | 1.21 | 1.08 | 1.04* | 0.82 | 0.92 | 0.94 | 0.89 |
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.45* | 1.30 | 1.06 | 1.07 | 0.96 | 0.99 | 1.03* |
+    | complex inv | 1.44* | 1.35 | 1.05 | 1.06 | 0.84* | 1.01 | 1.08* |
+    | real fwd | 1.17 | 1.02 | 0.84 | 1.14* | 1.10 | 1.18 | 1.02 |
+    | real inv | 1.18 | 1.07 | 0.86 | 0.72 | 1.04* | 0.90* | 0.95 |
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.64 | 1.31* | 1.03* | 1.28* | 1.07* | 1.11* | 1.17 |
+    | complex inv | 1.74* | 1.28 | 1.03* | 1.29 | 0.91* | 0.93* | 1.13 |
+    | real fwd | 1.17 | 1.04* | 0.84 | 1.20* | 1.21 | 1.15* | 1.05 |
+    | real inv | 1.19 | 1.07 | 0.94* | 0.79* | 1.22* | 1.26* | 0.95* |
+*   **Found:** at 2^6 the default plan (`Dif8`) ran about 1,216 instructions and 320 cycles per call against about 835 and 255 for the C++ library: of the 4 iterations of the first stage's loop, the stage's set-up, the driver and the work space; at 2^7 (`Dif16`) about 2,840 and 880 against 1,790 and 550. The first version of `dif8_64` zeroed its stack array: a `memset` of 16% of the instructions, so the array is left uninitialised; `dif16_128` gained from 180 to about 147 ns only when its radix-16 loop was compiled with the length as a constant (`Fixed`), as the optimiser did not inline the loop into it. The same for the radix-8 loops of `dif8_64` changed nothing and was left out.
+*   **Reading:** `new(64)` takes 0.80x and `new(128)` 0.72x of its time; against the C++ library 0.96x to 0.99x at 2^6 (was 1.21x to 1.26x in B84) and 1.01x to 1.19x at 2^7 (was 1.24x to 1.48x). The real inverse at 2^7 and 2^8, whose half plans are 64 and 128, takes 0.79x to 0.82x of its B84 time, the forward 0.90x to 0.93x. Other lengths within the noise.
+*   **Odd:** `new(32)` (the register transform of D58, not changed here) takes about 31 or about 40 ns depending on the process, in both builds (eight runs each: 31.1 to 40.7 ns), with the same instructions per call; so the 2^5 column of (2) (1.23x and 1.26x, one process) and the median of (1) at 2^5 (1.27x) say which processes were slow, not that the change is. Likely where the stack and the data fall; not looked into.
+*   **Not claimed:** other machines; plans from `with_kernel`, `with_isa` or a tuning table (they run the stages, as for 16 and 32); SSE2, NEON and scalar plans.

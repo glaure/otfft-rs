@@ -522,3 +522,41 @@ fn the_last_stage_in_place_keeps_the_scalar_bits() {
         }
     }
 }
+
+/// D138: with AVX2, `new(64)` and `new(128)` run their two stages in one function (`dif8_64`, `dif16_128`);
+/// the result has the bits of the `Dif8` and `Dif16` plans of `with_kernel_isa`, which run the stages one by
+/// one, in both directions, scaled and not, and matches the direct sum in every bin. (Only `new` takes the
+/// one-function path, with the set `Isa::detect()` chooses; on a CPU without AVX2 the test checks nothing.)
+#[test]
+fn new_64_and_128_keep_the_bits_of_their_class() {
+    let isa = Isa::detect();
+    if isa != Isa::Avx2 {
+        return;
+    }
+    for (n, kernel) in [(64, Kernel::Dif8), (128, Kernel::Dif16)] {
+        let input = signal(n);
+        for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+            for scale in [Scale::None, Scale::Length, Scale::Unitary] {
+                let run = |fft: ComplexFft| {
+                    let mut x = input.clone();
+                    let mut scratch = vec![Complex::default(); fft.scratch_len()];
+                    fft.process(&mut x, &mut scratch, dir, scale).unwrap();
+                    x
+                };
+                let plan = ComplexFft::new(n).unwrap();
+                assert_eq!((plan.kernel(), plan.isa()), (Some(kernel), isa));
+                let got = run(plan);
+                assert_eq!(got, run(ComplexFft::with_kernel_isa(n, kernel, isa).unwrap()), "n={n} {dir:?} {scale:?}");
+                let k = match scale {
+                    Scale::None => 1.0,
+                    Scale::Length => 1.0 / n as f64,
+                    Scale::Unitary => 1.0 / (n as f64).sqrt(),
+                };
+                for (bin, v) in got.iter().enumerate() {
+                    let want = direct_bin(&input, bin, sign);
+                    assert!((*v - Complex::new(want.re * k, want.im * k)).abs() < 1e-9 * n as f64 * k, "n={n} bin {bin}");
+                }
+            }
+        }
+    }
+}

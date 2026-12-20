@@ -90,7 +90,10 @@ Rules
     24.5 ns (16) against 19.3, 22.5, 28.0 and 32.4 ns for the stages, and 2.8, 5.9, 9.7 and 13.9 ns for RustFFT.
     With AVX2 (`Isa::detect`), 16 and 32 run a register transform instead (D58, `avx2::small_dft`; the same DFT, rounding
     differs from the stages in the last bits): 13.7 ns and 30.6 ns against 23.5 ns and 92 ns before (B43; C++ 14.2 and 29.2 ns,
-    RustFFT 13.8 and 27.1 ns, same machine).
+    RustFFT 13.8 and 27.1 ns, same machine). With AVX2, 64 and 128 run the two stages of their class (`Dif8`, `Dif16`)
+    in one function, with a work array on the stack (D138, `avx2::dif8_64`, `avx2::dif16_128`): the bits of the
+    `with_kernel_isa` plan of that class, 0.80x and 0.72x of the time of the stages one by one (B86;
+    `new_64_and_128_keep_the_bits_of_their_class` in `tests/dft.rs`).
     (`lengths_2_to_32_match_the_direct_sum_in_both_directions_and_all_scales`,
     `they_agree_with_the_stages_of_every_class`, `the_round_trip_and_the_scratch_buffer_are_unchanged` in
     `tests/small.rs`)
