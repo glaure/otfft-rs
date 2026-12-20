@@ -44,7 +44,7 @@ pub(crate) fn padded_len(n: usize) -> usize {
 impl Bluestein {
     pub(crate) fn new(n: usize) -> Result<Self, Error> {
         let padded = padded_len(n);
-        let inner = ComplexFft::new(padded)?;
+        let inner = ComplexFft::new_inner(padded)?;
         // `k^2 mod 2n` keeps the angle small and exact; `k^2` is a `u64`, so no overflow below
         // 2^32 values (the C++ issue #16 was an `int` overflow in such an index product)
         let chirp: Vec<Complex> = (0..n as u64)

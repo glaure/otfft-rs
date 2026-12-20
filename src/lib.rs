@@ -395,12 +395,29 @@ impl ComplexFft {
     /// AVX2, SSE2 or scalar stages by the CPU, D65); any other length gets Bluestein's algorithm (D45),
     /// with the instruction set of its power-of-two FFT. Only 0 is refused. A plan that is not for a
     /// power of two has no class: `kernel()` is `None`.
+    ///
+    /// With AVX2, a plan of 2^15 from `new` takes `Dif8` (five stages against eight of `Dif4`), not
+    /// `Kernel::default_for_isa`, which plans inside other plans keep (D145): the half plan of `RealFft`,
+    /// whose work space lies on the data's 4 KB grid, where `Dif8` is slower (D125, B94), Bluestein's
+    /// inner plan and the parts of the mixed and two-phase plans.
     pub fn new(n: usize) -> Result<Self, Error> {
+        Self::new_with(n, |n, isa| {
+            if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n == 1 << 15 { Kernel::Dif8 } else { Kernel::default_for_isa(n, isa) }
+        })
+    }
+
+    /// `new` with the class of `Kernel::default_for_isa` at every length (D145): for the plans that other
+    /// plans hold.
+    pub(crate) fn new_inner(n: usize) -> Result<Self, Error> {
+        Self::new_with(n, Kernel::default_for_isa)
+    }
+
+    fn new_with(n: usize, class: fn(usize, Isa) -> Kernel) -> Result<Self, Error> {
         if n != 0 && !n.is_power_of_two() {
             return Self::other_length(n);
         }
         let isa = Isa::detect();
-        let mut plan = Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)?;
+        let mut plan = Self::with_kernel_isa(n, class(n, isa), isa)?;
         plan.small_simd = cfg!(target_arch = "x86_64")
             && matches!(plan.isa, Isa::Avx2 | Isa::Avx2Fma)
             && (matches!(n, 16 | 32)

@@ -1,0 +1,120 @@
+1 rust 6 new 2^6 off pad: 58.6 ns/call
+1 rust 7 new 2^7 off pad: 147.9 ns/call
+1 rust 8 new 2^8 off pad: 360.2 ns/call
+1 rust 9 new 2^9 off pad: 743.3 ns/call
+1 rust 10 new 2^10 off pad: 1709.4 ns/call
+1 rust 11 new 2^11 off pad: 4014.3 ns/call
+1 rust 12 new 2^12 off pad: 7869.9 ns/call
+1 rust 13 new 2^13 off pad: 17554.5 ns/call
+1 rust 14 new 2^14 off pad: 38366.0 ns/call
+1 rust 15 new 2^15 off pad: 101320.1 ns/call
+1 rust 16 new 2^16 off pad: 204924.2 ns/call
+1 rust 17 new 2^17 off pad: 445489.5 ns/call
+1 cpp 6 C++ avx2 2^6: 58.3 ns/call
+1 cpp 7 C++ avx2 2^7: 124.0 ns/call
+1 cpp 8 C++ avx2 2^8: 298.8 ns/call
+1 cpp 9 C++ avx2 2^9: 636.3 ns/call
+1 cpp 10 C++ avx2 2^10: 1586.6 ns/call
+1 cpp 11 C++ avx2 2^11: 3361.0 ns/call
+1 cpp 12 C++ avx2 2^12: 8705.2 ns/call
+1 cpp 13 C++ avx2 2^13: 17891.9 ns/call
+1 cpp 14 C++ avx2 2^14: 40544.0 ns/call
+1 cpp 15 C++ avx2 2^15: 85937.4 ns/call
+1 cpp 16 C++ avx2 2^16: 186335.3 ns/call
+1 cpp 17 C++ avx2 2^17: 508545.0 ns/call
+2 rust 6 new 2^6 off pad: 60.2 ns/call
+2 rust 7 new 2^7 off pad: 146.3 ns/call
+2 rust 8 new 2^8 off pad: 360.3 ns/call
+2 rust 9 new 2^9 off pad: 742.0 ns/call
+2 rust 10 new 2^10 off pad: 1716.6 ns/call
+2 rust 11 new 2^11 off pad: 3997.9 ns/call
+2 rust 12 new 2^12 off pad: 7877.4 ns/call
+2 rust 13 new 2^13 off pad: 17470.6 ns/call
+2 rust 14 new 2^14 off pad: 39763.2 ns/call
+2 rust 15 new 2^15 off pad: 100437.0 ns/call
+2 rust 16 new 2^16 off pad: 194540.2 ns/call
+2 rust 17 new 2^17 off pad: 434836.5 ns/call
+2 cpp 6 C++ avx2 2^6: 58.7 ns/call
+2 cpp 7 C++ avx2 2^7: 124.1 ns/call
+2 cpp 8 C++ avx2 2^8: 298.4 ns/call
+2 cpp 9 C++ avx2 2^9: 631.2 ns/call
+2 cpp 10 C++ avx2 2^10: 1590.1 ns/call
+2 cpp 11 C++ avx2 2^11: 3360.2 ns/call
+2 cpp 12 C++ avx2 2^12: 8732.1 ns/call
+2 cpp 13 C++ avx2 2^13: 18442.2 ns/call
+2 cpp 14 C++ avx2 2^14: 37582.1 ns/call
+2 cpp 15 C++ avx2 2^15: 80369.1 ns/call
+2 cpp 16 C++ avx2 2^16: 187627.9 ns/call
+2 cpp 17 C++ avx2 2^17: 506226.2 ns/call
+3 rust 6 new 2^6 off pad: 59.0 ns/call
+3 rust 7 new 2^7 off pad: 146.7 ns/call
+3 rust 8 new 2^8 off pad: 359.6 ns/call
+3 rust 9 new 2^9 off pad: 739.1 ns/call
+3 rust 10 new 2^10 off pad: 1715.9 ns/call
+3 rust 11 new 2^11 off pad: 3982.4 ns/call
+3 rust 12 new 2^12 off pad: 7875.1 ns/call
+3 rust 13 new 2^13 off pad: 18231.1 ns/call
+3 rust 14 new 2^14 off pad: 39590.8 ns/call
+3 rust 15 new 2^15 off pad: 95475.7 ns/call
+3 rust 16 new 2^16 off pad: 195462.9 ns/call
+3 rust 17 new 2^17 off pad: 419665.4 ns/call
+3 cpp 6 C++ avx2 2^6: 58.6 ns/call
+3 cpp 7 C++ avx2 2^7: 124.2 ns/call
+3 cpp 8 C++ avx2 2^8: 298.1 ns/call
+3 cpp 9 C++ avx2 2^9: 636.9 ns/call
+3 cpp 10 C++ avx2 2^10: 1597.9 ns/call
+3 cpp 11 C++ avx2 2^11: 3345.3 ns/call
+3 cpp 12 C++ avx2 2^12: 8525.8 ns/call
+3 cpp 13 C++ avx2 2^13: 18950.7 ns/call
+3 cpp 14 C++ avx2 2^14: 40420.8 ns/call
+3 cpp 15 C++ avx2 2^15: 86242.9 ns/call
+3 cpp 16 C++ avx2 2^16: 198411.0 ns/call
+3 cpp 17 C++ avx2 2^17: 491501.5 ns/call
+4 rust 6 new 2^6 off pad: 61.3 ns/call
+4 rust 7 new 2^7 off pad: 146.6 ns/call
+4 rust 8 new 2^8 off pad: 358.8 ns/call
+4 rust 9 new 2^9 off pad: 739.9 ns/call
+4 rust 10 new 2^10 off pad: 1709.9 ns/call
+4 rust 11 new 2^11 off pad: 4033.0 ns/call
+4 rust 12 new 2^12 off pad: 8085.1 ns/call
+4 rust 13 new 2^13 off pad: 19161.5 ns/call
+4 rust 14 new 2^14 off pad: 40080.5 ns/call
+4 rust 15 new 2^15 off pad: 101974.9 ns/call
+4 rust 16 new 2^16 off pad: 194375.2 ns/call
+4 rust 17 new 2^17 off pad: 450676.4 ns/call
+4 cpp 6 C++ avx2 2^6: 58.7 ns/call
+4 cpp 7 C++ avx2 2^7: 124.2 ns/call
+4 cpp 8 C++ avx2 2^8: 299.1 ns/call
+4 cpp 9 C++ avx2 2^9: 640.1 ns/call
+4 cpp 10 C++ avx2 2^10: 1596.0 ns/call
+4 cpp 11 C++ avx2 2^11: 3338.7 ns/call
+4 cpp 12 C++ avx2 2^12: 8565.2 ns/call
+4 cpp 13 C++ avx2 2^13: 17950.8 ns/call
+4 cpp 14 C++ avx2 2^14: 38081.8 ns/call
+4 cpp 15 C++ avx2 2^15: 80015.3 ns/call
+4 cpp 16 C++ avx2 2^16: 186708.4 ns/call
+4 cpp 17 C++ avx2 2^17: 494475.0 ns/call
+5 rust 6 new 2^6 off pad: 59.4 ns/call
+5 rust 7 new 2^7 off pad: 147.6 ns/call
+5 rust 8 new 2^8 off pad: 359.9 ns/call
+5 rust 9 new 2^9 off pad: 747.3 ns/call
+5 rust 10 new 2^10 off pad: 1710.9 ns/call
+5 rust 11 new 2^11 off pad: 3990.6 ns/call
+5 rust 12 new 2^12 off pad: 7883.4 ns/call
+5 rust 13 new 2^13 off pad: 17417.4 ns/call
+5 rust 14 new 2^14 off pad: 38514.6 ns/call
+5 rust 15 new 2^15 off pad: 99090.0 ns/call
+5 rust 16 new 2^16 off pad: 206958.3 ns/call
+5 rust 17 new 2^17 off pad: 442383.5 ns/call
+5 cpp 6 C++ avx2 2^6: 58.5 ns/call
+5 cpp 7 C++ avx2 2^7: 124.2 ns/call
+5 cpp 8 C++ avx2 2^8: 298.7 ns/call
+5 cpp 9 C++ avx2 2^9: 637.5 ns/call
+5 cpp 10 C++ avx2 2^10: 1586.8 ns/call
+5 cpp 11 C++ avx2 2^11: 3336.9 ns/call
+5 cpp 12 C++ avx2 2^12: 8607.3 ns/call
+5 cpp 13 C++ avx2 2^13: 18513.8 ns/call
+5 cpp 14 C++ avx2 2^14: 40057.8 ns/call
+5 cpp 15 C++ avx2 2^15: 81221.3 ns/call
+5 cpp 16 C++ avx2 2^16: 196570.4 ns/call
+5 cpp 17 C++ avx2 2^17: 495947.7 ns/call

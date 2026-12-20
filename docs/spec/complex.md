@@ -172,7 +172,10 @@ Rules
 *   **CFFT-12** `[done]` The algorithm class is chosen with `ComplexFft::with_kernel(n, Kernel)`;
     `kernel()` returns it (`None` for a mixed-radix plan). `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
     up to 2^19, `Dif8` otherwise (D40); with AVX2, 2^6 and 2^9 take `Dif8` (D119) and 2^7 `Dif16` (D120:
-    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). A `Dif8` plan with AVX2 from 16,
+    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). With AVX2, `new` plans
+    2^15 with `Dif8`, where `default_for_isa` stays `Dif4`; plans held by other plans (the half plan of `RealFft`,
+    Bluestein's inner plan, the parts of mixed and two-phase plans) and `with_tuning` without an entry keep
+    `default_for_isa` (D145: `new_takes_dif8_at_2_15_with_avx2`). A `Dif8` plan with AVX2 from 16,
     and a `Dif16` plan from 32, to 2^16 keeps a table for its first stage, its rows padded by 8 values (D135: `the_first_stage_table_is_filled_where_its_stage_runs`
     in `src/lib.rs`); above that it builds those factors from the plan's table
     (`dif8_and_dif16_above_the_first_stage_table_match_the_direct_sum`). Every

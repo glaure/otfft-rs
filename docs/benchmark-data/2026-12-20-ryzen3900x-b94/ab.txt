@@ -1,0 +1,105 @@
+1 main complex14 14 new 2^14 off pad: 40677.9 ns/call
+1 main complex15 15 new 2^15 off pad: 100697.5 ns/call
+1 main complex16 16 new 2^16 off pad: 195525.6 ns/call
+1 main realfwd16 16 rust real fwd 2^16: 130115.0 ns/call
+1 main realinv16 16 rust real inv 2^16: 143826.5 ns/call
+1 new complex14 14 new 2^14 off pad: 39852.4 ns/call
+1 new complex15 15 new 2^15 off pad: 97315.1 ns/call
+1 new complex16 16 new 2^16 off pad: 207422.8 ns/call
+1 new realfwd16 16 rust real fwd 2^16: 122551.7 ns/call
+1 new realinv16 16 rust real inv 2^16: 140018.3 ns/call
+1 cpp complex14 14 C++ avx2 2^14: 38787.3 ns/call
+1 cpp complex15 15 C++ avx2 2^15: 85369.2 ns/call
+1 cpp complex16 16 C++ avx2 2^16: 196840.3 ns/call
+1 cpp realfwd16 16 cpp real fwd 2^16: 124447.2 ns/call
+1 cpp realinv16 16 cpp real inv 2^16: 130242.7 ns/call
+2 main complex14 14 new 2^14 off pad: 39664.4 ns/call
+2 main complex15 15 new 2^15 off pad: 101006.3 ns/call
+2 main complex16 16 new 2^16 off pad: 194625.4 ns/call
+2 main realfwd16 16 rust real fwd 2^16: 124043.7 ns/call
+2 main realinv16 16 rust real inv 2^16: 137341.6 ns/call
+2 new complex14 14 new 2^14 off pad: 41280.1 ns/call
+2 new complex15 15 new 2^15 off pad: 90597.6 ns/call
+2 new complex16 16 new 2^16 off pad: 199927.0 ns/call
+2 new realfwd16 16 rust real fwd 2^16: 127273.5 ns/call
+2 new realinv16 16 rust real inv 2^16: 142192.9 ns/call
+2 cpp complex14 14 C++ avx2 2^14: 38330.1 ns/call
+2 cpp complex15 15 C++ avx2 2^15: 81586.5 ns/call
+2 cpp complex16 16 C++ avx2 2^16: 188031.6 ns/call
+2 cpp realfwd16 16 cpp real fwd 2^16: 121588.5 ns/call
+2 cpp realinv16 16 cpp real inv 2^16: 124609.5 ns/call
+3 main complex14 14 new 2^14 off pad: 40855.1 ns/call
+3 main complex15 15 new 2^15 off pad: 99207.0 ns/call
+3 main complex16 16 new 2^16 off pad: 207304.4 ns/call
+3 main realfwd16 16 rust real fwd 2^16: 127990.5 ns/call
+3 main realinv16 16 rust real inv 2^16: 141943.9 ns/call
+3 new complex14 14 new 2^14 off pad: 39837.0 ns/call
+3 new complex15 15 new 2^15 off pad: 95570.5 ns/call
+3 new complex16 16 new 2^16 off pad: 202259.1 ns/call
+3 new realfwd16 16 rust real fwd 2^16: 127548.5 ns/call
+3 new realinv16 16 rust real inv 2^16: 139976.2 ns/call
+3 cpp complex14 14 C++ avx2 2^14: 39754.8 ns/call
+3 cpp complex15 15 C++ avx2 2^15: 85896.5 ns/call
+3 cpp complex16 16 C++ avx2 2^16: 193246.4 ns/call
+3 cpp realfwd16 16 cpp real fwd 2^16: 121572.6 ns/call
+3 cpp realinv16 16 cpp real inv 2^16: 125868.5 ns/call
+4 main complex14 14 new 2^14 off pad: 38045.5 ns/call
+4 main complex15 15 new 2^15 off pad: 101442.5 ns/call
+4 main complex16 16 new 2^16 off pad: 208587.1 ns/call
+4 main realfwd16 16 rust real fwd 2^16: 121653.0 ns/call
+4 main realinv16 16 rust real inv 2^16: 139843.2 ns/call
+4 new complex14 14 new 2^14 off pad: 38269.7 ns/call
+4 new complex15 15 new 2^15 off pad: 89227.9 ns/call
+4 new complex16 16 new 2^16 off pad: 206890.4 ns/call
+4 new realfwd16 16 rust real fwd 2^16: 128860.8 ns/call
+4 new realinv16 16 rust real inv 2^16: 140365.2 ns/call
+4 cpp complex14 14 C++ avx2 2^14: 40232.9 ns/call
+4 cpp complex15 15 C++ avx2 2^15: 84730.9 ns/call
+4 cpp complex16 16 C++ avx2 2^16: 187767.0 ns/call
+4 cpp realfwd16 16 cpp real fwd 2^16: 120245.8 ns/call
+4 cpp realinv16 16 cpp real inv 2^16: 122915.0 ns/call
+5 main complex14 14 new 2^14 off pad: 39772.0 ns/call
+5 main complex15 15 new 2^15 off pad: 94973.9 ns/call
+5 main complex16 16 new 2^16 off pad: 196458.1 ns/call
+5 main realfwd16 16 rust real fwd 2^16: 120966.3 ns/call
+5 main realinv16 16 rust real inv 2^16: 134503.1 ns/call
+5 new complex14 14 new 2^14 off pad: 37714.2 ns/call
+5 new complex15 15 new 2^15 off pad: 90101.4 ns/call
+5 new complex16 16 new 2^16 off pad: 194284.2 ns/call
+5 new realfwd16 16 rust real fwd 2^16: 128617.7 ns/call
+5 new realinv16 16 rust real inv 2^16: 134098.6 ns/call
+5 cpp complex14 14 C++ avx2 2^14: 37996.7 ns/call
+5 cpp complex15 15 C++ avx2 2^15: 83737.0 ns/call
+5 cpp complex16 16 C++ avx2 2^16: 196169.5 ns/call
+5 cpp realfwd16 16 cpp real fwd 2^16: 123504.9 ns/call
+5 cpp realinv16 16 cpp real inv 2^16: 122871.8 ns/call
+6 main complex14 14 new 2^14 off pad: 37775.5 ns/call
+6 main complex15 15 new 2^15 off pad: 94805.6 ns/call
+6 main complex16 16 new 2^16 off pad: 203006.8 ns/call
+6 main realfwd16 16 rust real fwd 2^16: 130411.4 ns/call
+6 main realinv16 16 rust real inv 2^16: 134276.3 ns/call
+6 new complex14 14 new 2^14 off pad: 38426.1 ns/call
+6 new complex15 15 new 2^15 off pad: 92269.1 ns/call
+6 new complex16 16 new 2^16 off pad: 207455.4 ns/call
+6 new realfwd16 16 rust real fwd 2^16: 129140.2 ns/call
+6 new realinv16 16 rust real inv 2^16: 138087.6 ns/call
+6 cpp complex14 14 C++ avx2 2^14: 39754.1 ns/call
+6 cpp complex15 15 C++ avx2 2^15: 85046.3 ns/call
+6 cpp complex16 16 C++ avx2 2^16: 197802.5 ns/call
+6 cpp realfwd16 16 cpp real fwd 2^16: 121377.6 ns/call
+6 cpp realinv16 16 cpp real inv 2^16: 128530.0 ns/call
+7 main complex14 14 new 2^14 off pad: 41140.5 ns/call
+7 main complex15 15 new 2^15 off pad: 102415.4 ns/call
+7 main complex16 16 new 2^16 off pad: 206878.9 ns/call
+7 main realfwd16 16 rust real fwd 2^16: 133314.6 ns/call
+7 main realinv16 16 rust real inv 2^16: 141955.8 ns/call
+7 new complex14 14 new 2^14 off pad: 40411.0 ns/call
+7 new complex15 15 new 2^15 off pad: 95031.5 ns/call
+7 new complex16 16 new 2^16 off pad: 206615.0 ns/call
+7 new realfwd16 16 rust real fwd 2^16: 130216.2 ns/call
+7 new realinv16 16 rust real inv 2^16: 147833.2 ns/call
+7 cpp complex14 14 C++ avx2 2^14: 41058.8 ns/call
+7 cpp complex15 15 C++ avx2 2^15: 84550.8 ns/call
+7 cpp complex16 16 C++ avx2 2^16: 197799.6 ns/call
+7 cpp realfwd16 16 cpp real fwd 2^16: 124105.1 ns/call
+7 cpp realinv16 16 cpp real inv 2^16: 126868.9 ns/call
