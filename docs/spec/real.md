@@ -76,7 +76,9 @@ separates the spectra of the even and the odd samples and combines them with the
 product per pair of bins `k`, `m - k` (`m = n/2`) with the factors `u[k] = (1 + i w^k) / 2` kept in the plan:
 `c = u[k] (a - b)` with `a = Z[k]`, `b = conj(Z[m - k])`, then `X[k] = a - c` and `X[m - k] = conj(b + c)`,
 as the C++ OTFFT does; it multiplies by the scale only when there is one (D122; with AVX2 the scale is a constant of
-the loop, D139). The upper half of `y` is the scratch buffer of the complex transform, so
+the loop, D139). Up to `n = 32` on x86-64 the split runs one complex value per SSE2 register, unless the plan is
+`Isa::Scalar`, with the same bits (D142: `every_isa_gives_the_scalar_bits_and_the_direct_sum` in `tests/real.rs`). The
+inverse on one thread runs its split and its final copy whole, on more threads in one piece per thread (D106, D142). The upper half of `y` is the scratch buffer of the complex transform, so
 no buffer is allocated. The complex transform reads the pairs of `x` in its first stage, also where it is a
 one-function transform of 64 or 128 (D56, D139: `new_reads_its_input_directly_and_keeps_the_bits_of_its_class` in
 `tests/real.rs`).
@@ -84,7 +86,7 @@ one-function transform of 64 or 128 (D56, D139: `new_reads_its_input_directly_an
 Decided
 -------
 
-*   D41, D42, D98, D122, D139.
+*   D41, D42, D98, D122, D139, D142.
 
 Questions
 ---------

@@ -537,3 +537,52 @@ pub(crate) unsafe fn mixed_stage<const R: usize, const SCALE: bool>(
         crate::mixed::stage_r::<Cx2, R, SCALE, false>(src, dst, twiddle, n, s, k)
     }
 }
+
+/// `z` conjugated: the sign of the imaginary part flipped, as `Complex::conj`.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn conj(z: __m128d) -> __m128d {
+    _mm_xor_pd(z, _mm_set_pd(-0.0, 0.0))
+}
+
+/// The whole split of `RealFft::process_fwd` for a short transform (`n` even, from 4 to 32, D142): every bin
+/// `k = 0 ..= m / 2` (`m = n / 2`) and its mirrors, one `Complex` per vector, with the arithmetic of the
+/// scalar `split_fwd_bins` in the same order and the same stores: `a = y[k]`, `b = conj y[m - k]` (`y[0]`
+/// for `k = 0`), `c = u[k] (a - b)`, `y[k] = a - c` and `y[m - k] = conj(b + c)`, both times `f` with
+/// `SCALED`, then for `k > 0` `y[n - k]` and `y[m + k]` their conjugates.
+///
+/// # Safety
+/// The CPU must support SSE2. `yp` points to the `n` values of `y`, which nothing else reads or writes
+/// during the call.
+#[target_feature(enable = "sse2")]
+pub(crate) unsafe fn real_split_fwd_all<const SCALED: bool>(yp: *mut Complex, n: usize, u: &[Complex], f: f64) {
+    let m = n / 2;
+    assert!(n >= 4 && n.is_multiple_of(2) && u.len() == m / 2 + 1);
+    let fv = _mm_set1_pd(f);
+    let scaled = |v| if SCALED { _mm_mul_pd(v, fv) } else { v };
+    // Bin 0: `b = conj y[0]`, no mirrors. Indices 0 and `m < n`.
+    // SAFETY: in bounds by the assertion; the values are this call's alone (the caller's guarantee).
+    unsafe {
+        let a = load(yp);
+        let b = conj(a);
+        let (wr, wi) = factor(u[0], false);
+        let c = mul(_mm_sub_pd(a, b), wr, wi);
+        store(yp, scaled(_mm_sub_pd(a, c)));
+        store(yp.add(m), scaled(conj(_mm_add_pd(b, c))));
+    }
+    for (k, &w) in u.iter().enumerate().skip(1) {
+        // `1 <= k <= m / 2`, so `m - k`, `m + k` and `n - k` are below `n`.
+        // SAFETY: as for bin 0.
+        unsafe {
+            let a = load(yp.add(k));
+            let b = conj(load(yp.add(m - k)));
+            let (wr, wi) = factor(w, false);
+            let c = mul(_mm_sub_pd(a, b), wr, wi);
+            let (lo, hi) = (scaled(_mm_sub_pd(a, c)), scaled(conj(_mm_add_pd(b, c))));
+            store(yp.add(k), lo);
+            store(yp.add(m - k), hi);
+            store(yp.add(n - k), conj(lo));
+            store(yp.add(m + k), conj(hi));
+        }
+    }
+}

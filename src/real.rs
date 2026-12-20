@@ -176,6 +176,20 @@ impl RealFft {
         self.half_transform_from(x, lo, hi)?;
         let yp = Shared(y.as_mut_ptr());
         if self.n <= SPLIT_SCALAR_MAX {
+            // With SSE2 (any plan but a scalar one on x86-64), the packed form of the same split (D142).
+            #[cfg(target_arch = "x86_64")]
+            if self.n >= 4 && self.half.isa() != Isa::Scalar {
+                // SAFETY: the instruction sets of these plans include SSE2, part of the x86-64 baseline;
+                // `yp` is `y`, of `n` values, borrowed for this call and used on this thread only.
+                unsafe {
+                    if f == 1.0 {
+                        crate::sse2::real_split_fwd_all::<false>(yp.0, self.n, &self.u, f);
+                    } else {
+                        crate::sse2::real_split_fwd_all::<true>(yp.0, self.n, &self.u, f);
+                    }
+                }
+                return Ok(());
+            }
             // SAFETY: `yp` is `y`, of `n` values, borrowed for this call and used on this thread only.
             unsafe { self.split_fwd_bins(yp, 0..m / 2 + 1, f) };
             return Ok(());
@@ -276,18 +290,29 @@ impl RealFft {
         // `Z[k] = (X[k] + X[k+M]) + i (X[k] - X[k+M]) conj(w^k)`, the input of the inverse
         // complex transform of length M, which gives `x[2n] + i x[2n+1]`; in pieces, one per thread
         // of the half plan (D106), each its own part of both halves, so no piece sees another's
+        // On one thread the split and the copy run whole, without the pieces, whose sizes cost three integer
+        // divisions (D142).
+        let one = self.half.threads() == 1;
         {
             let (lo, hi) = x.split_at_mut(m);
-            let size = self.split_pieces(m).1;
-            let jobs = lo.chunks_mut(size).zip(hi.chunks(size)).zip(self.twiddle[..m].chunks(size));
-            self.on_threads(jobs, |((lo, hi), w)| self.split_inv_piece(lo, hi, w, f));
+            if one {
+                self.split_inv_piece(lo, hi, &self.twiddle[..m], f);
+            } else {
+                let size = self.split_pieces(m).1;
+                let jobs = lo.chunks_mut(size).zip(hi.chunks(size)).zip(self.twiddle[..m].chunks(size));
+                self.on_threads(jobs, |((lo, hi), w)| self.split_inv_piece(lo, hi, w, f));
+            }
         }
         let (lo, hi) = x.split_at_mut(m);
         self.half_transform(lo, hi, Direction::Inverse)?;
         // `x[2n] + i x[2n+1]` is `lo[n]`: the same memory as `y`, so a plain copy (D121)
         let z = values(lo);
-        let size = 2 * self.split_pieces(m).1;
-        self.on_threads(y.chunks_mut(size).zip(z.chunks(size)), |(out, z)| out.copy_from_slice(z));
+        if one {
+            y.copy_from_slice(z);
+        } else {
+            let size = 2 * self.split_pieces(m).1;
+            self.on_threads(y.chunks_mut(size).zip(z.chunks(size)), |(out, z)| out.copy_from_slice(z));
+        }
         Ok(())
     }
 
