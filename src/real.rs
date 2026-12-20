@@ -43,13 +43,14 @@ fn values(z: &[Complex]) -> &[f64] {
 }
 
 impl RealFft {
-    /// Plan for an even length `n` of at least 2: the complex transform of length `n / 2` is
-    /// `ComplexFft::new(n / 2)`, so any even `n` works (mixed radix or Bluestein inside, D53).
+    /// Plan for an even length `n` of at least 2: the complex transform of length `n / 2` is planned as
+    /// `ComplexFft::new(n / 2)` does, with the class of `Kernel::default_for_isa` (D145: `Dif4` at 2^15, whose
+    /// work space here lies on the data's 4 KB grid), so any even `n` works (mixed radix or Bluestein inside, D53).
     pub fn new(n: usize) -> Result<Self, Error> {
         if n < 2 || !n.is_multiple_of(2) {
             return Err(Error::UnsupportedLength(n));
         }
-        Self::from_half(n, ComplexFft::new(n / 2)?)
+        Self::from_half(n, ComplexFft::new_inner(n / 2)?)
     }
 
     /// Plan with the class and the instruction set of the complex transform of length `n / 2`

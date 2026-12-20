@@ -73,7 +73,7 @@ impl TwoPhaseMixed {
         let lo = table(m, 1);
         let lo_inv = lo.iter().map(|w| w.conj()).collect();
         let avx2 = cfg!(target_arch = "x86_64") && crate::Isa::detect() == crate::Isa::Avx2;
-        Some(TwoPhaseMixed { m, r, plan_m: ComplexFft::new(m).ok()?, plan_r: ComplexFft::new(r).ok()?, lo, hi: table(r, m), lo_inv, avx2 })
+        Some(TwoPhaseMixed { m, r, plan_m: ComplexFft::new_inner(m).ok()?, plan_r: ComplexFft::new_inner(r).ok()?, lo, hi: table(r, m), lo_inv, avx2 })
     }
 
     /// Transform of `x` with `y` as work space (both `n` values); `factor` is the scale. With `src`

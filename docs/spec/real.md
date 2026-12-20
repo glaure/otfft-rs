@@ -37,10 +37,10 @@ Rules
     (`docs/benchmarks.md`, B28; the split is AVX2, D42; one CPU, and `realfft` writes N/2 + 1 bins where
     this writes N). The inverse is faster at N = 8192; the forward transform at no length measured. The
     shortest lengths (B33, N = 4 to 128, forward): 3.1x, 2.0x, 2.2x, 2.1x, 2.2x, 1.6x the time of
-    `realfft`; the inner transform of N <= 32 is straight-line (CFFT-17) and the split of N <= 32 is one scalar
-    loop (D49).
+    `realfft`; the inner transform of N <= 32 is straight-line (CFFT-17) and the split of N <= 32 is one loop over
+    the bins (D49; one complex value per SSE2 register on x86-64, D142).
 *   **RFFT-13** `[done]` `RealFft::new(n)` also makes a plan for every even `n` of at least 2 (the complex transform of
-    length `n / 2` is `ComplexFft::new(n / 2)`: mixed radix or Bluestein, CFFT-14, CFFT-15; D53). The forward and the
+    length `n / 2` is planned as `ComplexFft::new(n / 2)`, with the class of `Kernel::default_for_isa` (D145): mixed radix or Bluestein, CFFT-14, CFFT-15; D53). The forward and the
     inverse transform give the direct sum in every bin (error below `1e-9 * N`) for every even `n` up to 260, with all
     three scales, and the round trip for `2 * 10007`, `2 * 3^9`, `2 * 7^5` and `2 * 3 * 11 * 13 * 17`. Odd lengths, 0 and 1 are refused with
     `Error::UnsupportedLength` (RFFT-3, RFFT-12); `with_kernel_isa` still needs a power of two. When the half plan is
@@ -86,7 +86,7 @@ one-function transform of 64 or 128 (D56, D139: `new_reads_its_input_directly_an
 Decided
 -------
 
-*   D41, D42, D98, D122, D139, D142.
+*   D41, D42, D98, D122, D139, D142, D145.
 
 Questions
 ---------

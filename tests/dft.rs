@@ -375,6 +375,27 @@ fn dif8_and_dif16_above_the_first_stage_table_match_the_direct_sum() {
 
 /// The default class (D23, D40, D119, D120): `Dif4` with AVX2 or SSE2 up to 2^19, `Dif8` otherwise, and with
 /// AVX2 `Dif8` at 2^6 and 2^9 and `Dif16` at 2^7; `new` plans with it.
+/// D145: with AVX2, `new` plans 2^15 with `Dif8`, while `Kernel::default_for_isa` (the class of the plans
+/// held by other plans, such as the half plan of `RealFft`) stays `Dif4`; the plan matches the direct sum.
+#[test]
+fn new_takes_dif8_at_2_15_with_avx2() {
+    let n = 1 << 15;
+    let plan = ComplexFft::new(n).unwrap();
+    let avx2 = matches!(plan.isa(), Isa::Avx2 | Isa::Avx2Fma);
+    assert_eq!(plan.kernel(), Some(if avx2 { Kernel::Dif8 } else { Kernel::default_for_isa(n, plan.isa()) }));
+    assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), Kernel::Dif4);
+    let input = signal(n);
+    for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+        let mut x = input.clone();
+        let mut scratch = vec![Complex::default(); plan.scratch_len()];
+        plan.process(&mut x, &mut scratch, dir, Scale::None).unwrap();
+        for bin in [0, 1, 7, n / 3, n / 2, n - 1] {
+            let want = direct_bin(&input, bin, sign);
+            assert!((x[bin] - want).abs() < 1e-9 * n as f64, "bin {bin} {dir:?}");
+        }
+    }
+}
+
 #[test]
 fn the_default_class_depends_on_the_instruction_set_and_the_length() {
     for log_n in 0..=24 {

@@ -2864,3 +2864,36 @@ B93: the middle radix-16 stage as a plain loop below 4096 points (D144)
 
 *   **Reading:** `Dif16` takes 0.85x of its time at 2^9 and 2^10 and 0.94x at 2^11; from 2^12 the stage keeps the tiles and the times stay within noise. The default plans do not run the stage (`Dif16` is the default only at 2^7, a one-function transform, D138) and stay within noise (0.96x to 1.00x). Without the bound the plain loop took 2.4 times the tiled one's time at 2^13 and 2^15 (one pass, not saved): there the 16 input streams are 8 KB or more apart.
 *   **Not claimed:** other machines; the inverse; a change of the default classes (our `Dif16` at 2^11 is still slower than our `Dif4`: 4,774 against 4,013 ns).
+
+
+B94: the probe with a scratch_len() work space; Dif8 for ComplexFft::new at 2^15 (D145)
+---------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 9df0ad4 against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b94/dif8_probe.rs` with the new offset argument `pad` (the work space a buffer of its own of `scratch_len()` values, as a caller allocates it, which `process` moves off the data's 4 KB grid, D124), `real_probe.rs` (forward, and the inverse with `PROBE_INV=1`) and `cpp_probe.rs` / `real_probe.rs cpp` for the C++ OTFFT (AVX2 backend, rc4), examples of `otfft-bench-core` not kept there, `Scale::None`, on CPU 2. (1) `pad.txt`: `main` against the C++ library, 2^6 to 2^17, 0.25 s per length, five rounds. (2) `ab.txt`: `main`, the change and the C++ library in turn, 0.3 s per case, seven rounds. `python -I summarize.py ab.txt pad.txt` (medians). Before: every class at 2^8 to 2^17 with the work space at 512 and at 2048 bytes off the grid, three rounds (not saved).
+*   **Found:** the probe of B83 to B93 gave the transform a work space of exactly `len()` values right after the data, on its 4 KB grid, which no caller with a `scratch_len()` buffer gets. At 2^15 our `Dif8` took 95 us there, 87 to 93 us at 512 to 2048 bytes off the grid (the C++ library 87.4 us); with the work space off the grid `Dif8` was the fastest class at 2^15 (0.89x and 0.98x of the default `Dif4`), and `Dif4`, the default, at 2^10 to 2^14, 2^16 and 2^17. The real FFT's half plan, whose work space is the upper half of the output and so on the grid, was 1.15x to 1.16x slower at 2^16 with `Dif8` (seven rounds, first version of the change, not saved).
+*   **Result** ((2), then (1)):
+    | case | main, ns | change, ns | C++, ns | change / main | main / C++ | change / C++ |
+    |--|--:|--:|--:|--:|--:|--:|
+    | complex14 | 39772 | 39837 | 39754 | 1.00 | 1.00 | 1.00 |
+    | complex15 | 100698 | 92269 | 84731 | 0.92 | 1.19 | 1.09 |
+    | complex16 | 203007 | 206615 | 196170 | 1.02 | 1.03 | 1.05 |
+    | realfwd16 | 127990 | 128618 | 121588 | 1.00 | 1.05 | 1.06 |
+    | realinv16 | 139843 | 140018 | 125868 | 1.00 | 1.11 | 1.11 |
+    
+    | N | otfft-rs, ns | C++, ns | ratio |
+    |--:|--:|--:|--:|
+    | 2^6 | 59.4 | 58.6 | 1.01 |
+    | 2^7 | 146.7 | 124.2 | 1.18 |
+    | 2^8 | 359.9 | 298.7 | 1.20 |
+    | 2^9 | 742.0 | 636.9 | 1.17 |
+    | 2^10 | 1710.9 | 1590.1 | 1.08 |
+    | 2^11 | 3997.9 | 3345.3 | 1.20 |
+    | 2^12 | 7877.4 | 8607.3 | 0.92 |
+    | 2^13 | 17554.5 | 18442.2 | 0.95 |
+    | 2^14 | 39590.8 | 40057.8 | 0.99 |
+    | 2^15 | 100437.0 | 81221.3 | 1.24 |
+    | 2^16 | 195462.9 | 187627.9 | 1.04 |
+    | 2^17 | 442383.5 | 495947.7 | 0.89 |
+
+*   **Reading:** (1) with a `scratch_len()` work space the ratios to the C++ library are those of B92 within 0.03 at every length: the gaps of B92 are not an artefact of its placement. (2) `ComplexFft::new` at 2^15 takes 0.92x of its time (1.09x of the C++ time, was 1.19x); 2^14 and 2^16 and the real transform of 2^16, whose half plan keeps `Dif4`, stay within noise (1.00x to 1.02x).
+*   **Not claimed:** other machines (on the i7-1165G7 the classes ranked differently before, D129); the complex inverse; plans from `with_tuning` without an entry for 2^15 (they keep `Dif4`).
