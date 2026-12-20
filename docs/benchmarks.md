@@ -3086,3 +3086,52 @@ B97: the two-phase plan on threads, kept threads that spin and strips on a 64-by
 
 *   **Reading:** the two-phase plan on several threads takes 0.55x to 0.90x of its time at 2^16 to 2^18 (from 6 threads at 2^16 and 2^17, from 3 at 2^18), 0.98x to 1.03x at 2^19 and 2^20 (0.91x at 2^20 on 3 threads), and 0.88x to 0.97x at 2^21 and 2^22. Against the C++ library at 2^16 to 2^18 from 8 threads: 0.89x to 1.20x, before 1.10x to 1.60x (without 2^17 and 2^18 on 24 threads, where the C++ times are outliers: 859 and 1,110 us in this run, 8,097 and 536 us in the first, with single rounds of up to 8,838 us). The goal sweep shows no loss beyond its noise; the threaded real FFT gains at several lengths (0.69x to 0.90x), with two rounds a cell. At 2^16 on 4 threads the forced two-phase plan takes 0.91x of the plain plan's time (`min_threads` is 6 there); not changed here.
 *   **Not claimed:** other machines; the cost of the spin in CPU time when a plan is called rarely (each kept thread spins up to 50 us after a call before it sleeps); the inverse except in the goal sweep.
+
+B98: the fewest threads at 2^16 and 2^17 after D148 (D149)
+----------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 6239506 (with D148).
+*   **Commands:** `thread_probe.rs` of B97 (copied to `docs/benchmark-data/2026-12-20-ryzen3900x-b98/`), `LOGS="15 16 17" THREADS="3 4 5 6 8 12 24" thread_probe libotfft_c.so 5 threads.csv`; the real FFT with `docs/benchmark-data/2026-12-20-ryzen3900x-b98/real_threads_probe.rs` (`real_threads_probe 18 "4 5 6" 5`: `RealFft::new(2^18).with_threads(t)` against `with_threads_from(t, 0)`, median of five runs of 0.05 s, forward `Scale::None`, inverse in place with `Scale::Length`, five rounds); after the change `LOGS="16 17" THREADS="4 5" thread_probe libotfft_c.so 3 after.csv`. Built as examples of `otfft-bench-core` for the run and not kept there. Summary: `python3 -I summarize.py`.
+*   **Result** (median of the rounds; "rounds forced faster": the rounds in which the forced two-phase plan beat the plan of `with_threads`):
+
+    | N | threads | with_threads, us | forced two-phase, us | C++, us | forced / with_threads | rounds forced faster |
+    |--|--:|--:|--:|--:|--:|--:|
+    | 2^15 | 3 | 97.9 | 175.7 | 81.3 | 1.80 | 0/5 |
+    | 2^15 | 4 | 98.3 | 142.1 | 81.3 | 1.45 | 0/5 |
+    | 2^15 | 5 | 100.1 | 130.6 | 82.3 | 1.31 | 0/5 |
+    | 2^15 | 6 | 98.0 | 120.1 | 80.8 | 1.22 | 0/5 |
+    | 2^15 | 8 | 103.6 | 103.8 | 84.3 | 1.00 | 2/5 |
+    | 2^15 | 12 | 102.8 | 96.6 | 82.2 | 0.94 | 5/5 |
+    | 2^15 | 24 | 102.6 | 109.1 | 82.0 | 1.06 | 0/5 |
+    | 2^16 | 3 | 213.1 | 222.0 | 186.7 | 1.04 | 0/5 |
+    | 2^16 | 4 | 204.6 | 191.6 | 186.2 | 0.94 | 5/5 |
+    | 2^16 | 5 | 217.0 | 150.3 | 187.9 | 0.69 | 5/5 |
+    | 2^16 | 6 | 139.4 | 138.9 | 186.6 | 1.00 | 3/5 |
+    | 2^16 | 8 | 120.8 | 120.9 | 121.9 | 1.00 | 2/5 |
+    | 2^16 | 12 | 112.1 | 113.2 | 107.5 | 1.01 | 3/5 |
+    | 2^16 | 24 | 128.4 | 124.4 | 182.7 | 0.97 | 3/5 |
+    | 2^17 | 3 | 479.6 | 651.3 | 419.3 | 1.36 | 0/5 |
+    | 2^17 | 4 | 478.0 | 544.1 | 420.6 | 1.14 | 0/5 |
+    | 2^17 | 5 | 485.1 | 463.0 | 423.8 | 0.95 | 4/5 |
+    | 2^17 | 6 | 421.9 | 420.7 | 422.5 | 1.00 | 3/5 |
+    | 2^17 | 8 | 388.2 | 390.2 | 323.8 | 1.01 | 3/5 |
+    | 2^17 | 12 | 369.0 | 363.7 | 319.1 | 0.99 | 4/5 |
+    | 2^17 | 24 | 369.2 | 368.6 | 627.7 | 1.00 | 1/5 |
+
+    | real 2^18 | threads | with_threads, us | forced two-phase, us | forced / with_threads | rounds forced faster |
+    |--|--:|--:|--:|--:|--:|
+    | fwd | 4 | 537.9 | 558.5 | 1.04 | 0/5 |
+    | inv | 4 | 590.9 | 701.2 | 1.19 | 0/5 |
+    | fwd | 5 | 519.5 | 510.1 | 0.98 | 4/5 |
+    | inv | 5 | 567.0 | 628.4 | 1.11 | 0/5 |
+    | fwd | 6 | 513.6 | 514.6 | 1.00 | 2/5 |
+    | inv | 6 | 578.0 | 578.0 | 1.00 | 2/5 |
+
+    | after | threads | with_threads, us | forced two-phase, us | C++, us |
+    |--|--:|--:|--:|--:|
+    | 2^16 | 4 | 185.0 | 187.1 | 190.4 |
+    | 2^16 | 5 | 155.4 | 154.9 | 185.8 |
+    | 2^17 | 4 | 475.3 | 544.2 | 413.9 |
+    | 2^17 | 5 | 471.4 | 470.3 | 404.8 |
+
+*   **Reading:** with the pool and placement of D148 the two-phase plan is faster than the plain plan at 2^16 from 4 threads (0.94x on 4, 0.69x on 5, every round) and at 2^17 from 5 (0.95x, 4 of 5 rounds); with fewer it stays slower (1.04x at 2^16 on 3, 1.14x at 2^17 on 4). At 2^15 it pays only on 12 threads (0.94x) and loses on 24 (1.06x), so `THREADS_MIN_LEN` stays 2^16. The real FFT of 2^18 on 5 threads with a two-phase half plan takes 0.98x of the time forward and 1.11x inverse (no round faster), so it keeps 6. After the change `with_threads` takes 0.84x of the C++ time at 2^16 on 5 threads and 0.97x on 4.
+*   **Not claimed:** other machines; 2^17 on 5 threads is a small gain (0.95x).

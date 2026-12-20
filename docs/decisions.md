@@ -1705,3 +1705,9 @@ D148: the kept threads spin before they sleep, the barrier spins, and several th
     *   The array copies alone gave 0.93x at 2^18 on 2 threads, since the cycles were cache misses.
 *   **Cost:** after each call, every kept thread spins for up to 50 us before it sleeps, so a plan called rarely spends that much CPU time per thread and call.
 *   **Limit:** measured on one machine (Ryzen 9 3900X). `SPIN` and `LINE_MAX_SHARE` were not swept, and the share rule rests on 2^19 and 2^20 on 2 to 4 threads. A buffer that is only 8-byte aligned is not placed.
+
+D149: two-phase from 4 threads at 2^16 and from 5 at 2^17; the real FFT of 2^18 keeps 6
+---------------------------------------------------------------------------------------
+*   **Decision:** `ComplexFft::min_threads` is 4 at 2^16 and 5 at 2^17 (both were 6, D117); 2^18 (3), 2^19 and above (2) and `THREADS_MIN_LEN` (2^16) are unchanged. `RealFft::min_threads` keeps 6 at 2^18 instead of following its half plan's new 5; from 2^19 it follows the half plan as before (D118).
+*   **Why:** D148 made the two-phase plan faster on several threads, and B98 measured where it now beats the plain plan: 2^16 on 4 threads 0.94x and on 5 threads 0.69x (every round), 2^17 on 5 threads 0.95x (4 of 5 rounds). The real FFT of 2^18 on 5 threads lost with a two-phase half plan (inverse 1.11x, forward 0.98x), and 2^15 paid only on 12 threads.
+*   **Limit:** measured on one machine (Ryzen 9 3900X), forward only for the complex transform.

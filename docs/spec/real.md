@@ -49,8 +49,8 @@ Rules
     `long_lengths_with_bluestein_and_mixed_halves`, `odd_lengths_and_zero_and_one_are_still_refused` in `tests/real_other.rs`)
 *   **RFFT-14** `[done]` `RealFft::with_threads(t)` runs the complex transform of length `n / 2` as
     `ComplexFft::with_threads(t)` does (CFFT-16), from `RealFft::THREADS_MIN_LEN` (2^18, D118) with
-    `RealFft::min_threads(n)` threads or more, that is `ComplexFft::min_threads(n / 2)`: 6 at 2^18, 3 at 2^19, 2 from
-    2^20; 2^17 stays on one thread although its half plan alone would take threads (`with_threads_follows_the_half_plan`
+    `RealFft::min_threads(n)` threads or more, that is `ComplexFft::min_threads(n / 2)` except at 2^18 (6, where the half plan's 5
+    made the inverse 1.11x slower, D149, B98): 6 at 2^18, 3 at 2^19, 2 from 2^20; 2^17 stays on one thread although its half plan alone would take threads (`with_threads_follows_the_half_plan`
     in `tests/real_threads.rs`); `threads()` tells the count, `is_two_phase()` whether the half plan is two-phase, and
     `with_threads(0)` gives the plain plan back. `with_threads_from(t, min_len)` makes the two-phase half
     plan whatever the length. The split steps run on the same number of threads as the half plan, in

@@ -105,9 +105,16 @@ impl RealFft {
     pub const THREADS_MIN_LEN: usize = 1 << 18;
 
     /// The fewest threads (two or more) with which `with_threads` runs a length `n` on threads (D118): those of
-    /// its half plan, `ComplexFft::min_threads(n / 2)`, from `THREADS_MIN_LEN`; `None` below it.
+    /// its half plan, `ComplexFft::min_threads(n / 2)`, from `THREADS_MIN_LEN`, except 6 at 2^18, where the half
+    /// plan's 5 made the inverse 1.11x slower (D149, B98); `None` below it.
     pub const fn min_threads(n: usize) -> Option<usize> {
-        if n >= Self::THREADS_MIN_LEN { ComplexFft::min_threads(n / 2) } else { None }
+        if n == Self::THREADS_MIN_LEN {
+            Some(6)
+        } else if n > Self::THREADS_MIN_LEN {
+            ComplexFft::min_threads(n / 2)
+        } else {
+            None
+        }
     }
 
     /// The same plan with the complex transform of length `n / 2` on `threads` threads, where that

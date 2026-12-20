@@ -36,7 +36,7 @@ Rules
     `a_smooth_padded_length_matches_the_direct_sum_and_round_trips` in `tests/bluestein.rs`;
     `the_padded_length_is_a_power_of_two_or_a_smooth_length_with_a_smaller_estimate` in `src/bluestein.rs`)
 *   **CFFT-16** `[done]` `ComplexFft::with_threads(t)` returns the plan as a two-phase transform on `t`
-    threads where that is faster (B32): for `t >= ComplexFft::min_threads(n)` (D117, B71: 6 at 2^16 and 2^17, 3 at
+    threads where that is faster (B32): for `t >= ComplexFft::min_threads(n)` (D117, B71; D149, B98: 4 at 2^16, 5 at 2^17, 3 at
     2^18, 2 from 2^19; none below `ComplexFft::THREADS_MIN_LEN`, 2^16), for
     `t = 1` inside `ComplexFft::SERIAL_TWO_PHASE_LEN` (2^20 to 2^22); any other length, a plan that is not a power of
     two of 4 or more, and `t = 0` stay the plain plan. `with_threads_from(t, min_len)` makes it for any
