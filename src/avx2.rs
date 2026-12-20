@@ -295,11 +295,35 @@ macro_rules! stages {
             inverse: bool,
             k: f64,
         ) {
-            let kv = _mm256_set1_pd(k);
             assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 4 * s && dst.len() >= 4 * s);
-            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            // SAFETY: both slices hold `4 * s` values (asserted) and are distinct (one is `&mut`).
+            unsafe { radix4_last_raw::<SCALE>(src.as_ptr(), dst.as_mut_ptr(), s, inverse, k) }
+        }
+
+        /// `radix4_last` in place in `x` (D136): each group of four reads all its inputs before it writes
+        /// its outputs to the same four places.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix4_last_in_place<const SCALE: bool>(x: &mut [Complex], s: usize, inverse: bool, k: f64) {
+            assert!(s >= 2 && s.is_multiple_of(2) && x.len() >= 4 * s);
+            let p = x.as_mut_ptr();
+            // SAFETY: `x` holds `4 * s` values (asserted); `p` is the one pointer to it used for both.
+            unsafe { radix4_last_raw::<SCALE>(p, p, s, inverse, k) }
+        }
+
+        /// The loop of `radix4_last`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `s` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `4 * s` values; the two are equal or the ranges do not overlap (each
+        /// group of four loads all its inputs before it stores to the same indices).
+        #[target_feature(enable = $features)]
+        unsafe fn radix4_last_raw<const SCALE: bool>(sp: *const Complex, dp: *mut Complex, s: usize, inverse: bool, k: f64) {
+            let kv = _mm256_set1_pd(k);
             for q in (0..s).step_by(2) {
-                // SAFETY: `q + 1 < s`, so every index is below `4 * s`, the asserted length.
+                // SAFETY: `q + 1 < s`, so every index is below `4 * s`, the length the caller guarantees.
                 unsafe {
                     let o = dft4(
                         load(sp.add(q)),
@@ -516,11 +540,35 @@ macro_rules! stages {
             inverse: bool,
             k: f64,
         ) {
-            let kv = _mm256_set1_pd(k);
             assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 8 * s && dst.len() >= 8 * s);
-            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            // SAFETY: both slices hold `8 * s` values (asserted) and are distinct (one is `&mut`).
+            unsafe { radix8_last_raw::<SCALE>(src.as_ptr(), dst.as_mut_ptr(), s, inverse, k) }
+        }
+
+        /// `radix8_last` in place in `x` (D136): each group of eight reads all its inputs before it writes
+        /// its outputs to the same eight places.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix8_last_in_place<const SCALE: bool>(x: &mut [Complex], s: usize, inverse: bool, k: f64) {
+            assert!(s >= 2 && s.is_multiple_of(2) && x.len() >= 8 * s);
+            let p = x.as_mut_ptr();
+            // SAFETY: `x` holds `8 * s` values (asserted); `p` is the one pointer to it used for both.
+            unsafe { radix8_last_raw::<SCALE>(p, p, s, inverse, k) }
+        }
+
+        /// The loop of `radix8_last`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `s` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `8 * s` values; the two are equal or the ranges do not overlap (each
+        /// group of eight loads all its inputs, `dft8` takes them as one array, before it stores).
+        #[target_feature(enable = $features)]
+        unsafe fn radix8_last_raw<const SCALE: bool>(sp: *const Complex, dp: *mut Complex, s: usize, inverse: bool, k: f64) {
+            let kv = _mm256_set1_pd(k);
             for q in (0..s).step_by(2) {
-                // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `8 * s`, the asserted length.
+                // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `8 * s`, the guaranteed length.
                 unsafe {
                     let o = dft8(std::array::from_fn(|j| load(sp.add(q + j * s))), inverse);
                     for (r, v) in o.into_iter().enumerate() {

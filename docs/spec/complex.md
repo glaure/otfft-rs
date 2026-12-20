@@ -179,6 +179,11 @@ Rules
     `large_lengths_of_every_log2_remainder_match_the_direct_sum`,
     `new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths`,
     `the_default_class_depends_on_the_instruction_set_and_the_length`)
+*   **CFFT-21** `[done]` A `Dif` class whose stages would leave the result in the work space (an odd
+    number of stages) runs its last stage in place in the data instead, with no copy back, where that
+    stage has an in-place form: the radix-2 last stage with every instruction set, the radix-4 and radix-8
+    last stages with AVX2 (D136). The result keeps the bits of the scalar stages, with a work space of
+    `len()` or of `scratch_len()` values (`the_last_stage_in_place_keeps_the_scalar_bits` in `tests/dft.rs`).
 *   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28), `Isa::Neon` (D34, AArch64 only),
     `Isa::Avx2` or `Isa::Avx2Fma` (AVX2 and FMA, D24). `with_kernel_isa(n, kernel, isa)` picks it and returns
     `Error::IsaUnavailable(isa)` if the CPU lacks it; `new` and `with_kernel` use `Isa::detect()`

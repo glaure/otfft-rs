@@ -23,9 +23,10 @@ ported from (D116).
     every transform the two share (complex and real, forward and inverse), at every power-of-two length
     from 2^4 to 2^22 and on 1 to all threads, on x86-64 with AVX2 and on AArch64.
 *   **Where it stands:** on a Ryzen 9 3900X against the C++ AVX2 backend (B82, 2^4 to 2^22, both
-    directions): on one thread the complex transform at or below the C++ time at 2^4, 2^5, 2^12, 2^18 and
-    2^19, 1.14x to 1.56x at 2^6 to 2^11 and 2^13 to 2^16, 1.01x to 1.12x from 2^20; the real forward 1.36x to
-    1.91x from 2^4 to 2^12; on 4 to 24 threads mostly 0.9x to 1.3x. AArch64 is not compared yet.
+    directions; one thread again after D136 in B84): on one thread the complex transform at or below the
+    C++ time at 2^4, 2^5, 2^12, 2^18 and 2^19, 1.06x to 1.48x at 2^6 to 2^11 and 2^13 to 2^17, 0.94x to 1.18x
+    from 2^20; the real forward 1.26x to 1.63x from 2^4 to 2^12; on 4 to 24 threads mostly 0.9x to 1.3x (B82).
+    AArch64 is not compared yet.
 
 ## Status
 

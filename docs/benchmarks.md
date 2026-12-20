@@ -2448,3 +2448,51 @@ B83: the rows of the first-stage table padded off the 4 KB grid (D135)
 *   **Found before the change** (`Dif8`, 2^15, work space +512 B): 1.21 million instructions and about 560,000 cycles per call against 1.58 million and 460,000 for `Dif4`: `Dif8` waits, it does not compute more. `perf record`: the first stage 34% of the time, the three middle stages 47%, the last stage 10%, the copy after an odd number of stages (`memmove`) 9%. The C++ library's `Dif8` at 2^15 took 81 µs, about 348,000 cycles: its three middle stages (`fwdcore<4096,8>`, `<512,64>`, `<64,512>`) 59%, its first and last stages (inlined into `fwd0`) 41%, no copy. With the data moved 1 to 3 KB from a page boundary, our `Dif8` took 0.81x to 0.86x of its time at 2^14 and 2^15: the 8 input streams of the first stage and the 7 rows of its table (each `n / 8` values, 64 KB at 2^15) all fell into the same set of the 8-way L1 cache.
 *   **Reading:** `Dif8` takes 0.79x to 0.87x and `Dif16` 0.77x to 0.88x of its time at 2^14 to 2^16, where the rows are at least 4 KB long; below that and at 2^17 (no table above `FIRST_TABLE_MAX`) the change is within the noise, as is `Dif4`, which has no such table (its 1.07 at 2^17 on the grid is one length of a class the change does not touch). `Dif8` stays slower than `Dif4` at 2^14 to 2^16 (52 against 47 µs at 2^14, 249 against 206 µs at 2^16, work space +512 B).
 *   **Not claimed:** other machines; the default plans, which use `Dif8` with a table only at 2^6 and 2^9 and `Dif16` at 2^7, where the rows are shorter than 4 KB.
+
+B84: the last stage in place in the data where the stage count is odd (D136)
+---------------------------------------------------------------------------
+*   **Machine and compiler:** as B82. The previous commit (bb49054) against the change.
+*   **Command:** (1) the probe of B83 (`docs/benchmark-data/2026-12-20-ryzen3900x-b83/dif8_probe.rs`), built from bb49054 and from the change, the two run alternately, three rounds, as B83; `python -I ../2026-12-20-ryzen3900x-b83/summarize.py ab.txt`. (2) The sweep of B82 (`goal_sweep.rs`) on the change, three rounds of 56 to 57 s; `python -I compare.py ../2026-12-20-ryzen3900x-b82/sweep.csv sweep.csv` divides its otfft-rs times by those of B82. Data in `docs/benchmark-data/2026-12-20-ryzen3900x-b84/`. Also `perf record` of the probe, `Dif8` at 2^15.
+*   **Result** (1), µs per call, median of three rounds, bb49054 -> change (ratio):
+
+    | class | work space | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 |
+    |--|--|--|--|--|--|--|--|--|--|
+    | `Dif4` | on the grid | 2.1 -> 2.0 (0.93) | 4.8 -> 4.8 (1.00) | 9.1 -> 9.1 (1.00) | 23.5 -> 22.1 (0.94) | 48.0 -> 43.3 (0.90) | 104.9 -> 108.3 (1.03) | 212.0 -> 212.0 (1.00) | 524.1 -> 518.4 (0.99) |
+    | `Dif4` | +512 B | 2.1 -> 1.9 (0.92) | 4.8 -> 4.8 (1.00) | 9.0 -> 9.0 (1.00) | 23.7 -> 21.8 (0.92) | 48.1 -> 42.9 (0.89) | 105.8 -> 103.9 (0.98) | 206.4 -> 206.7 (1.00) | 527.8 -> 487.4 (0.92) |
+    | `Dif8` | on the grid | 2.2 -> 2.2 (1.00) | 4.8 -> 4.8 (0.99) | 12.6 -> 12.6 (1.00) | 35.6 -> 33.3 (0.94) | 73.7 -> 66.6 (0.90) | 173.0 -> 141.9 (0.82) | 398.8 -> 400.5 (1.00) | 853.5 -> 849.3 (1.00) |
+    | `Dif8` | +512 B | 2.2 -> 2.2 (1.01) | 4.5 -> 4.5 (1.00) | 9.2 -> 9.1 (0.99) | 25.4 -> 23.5 (0.93) | 52.6 -> 47.5 (0.90) | 112.4 -> 99.6 (0.89) | 245.7 -> 238.8 (0.97) | 530.3 -> 548.8 (1.03) |
+    | `Dif16` | on the grid | 2.6 -> 2.4 (0.92) | 7.1 -> 5.1 (0.73) | 49.0 -> 48.9 (1.00) | 48.5 -> 50.5 (1.04) | 99.0 -> 98.7 (1.00) | 224.0 -> 224.9 (1.00) | 951.6 -> 946.1 (0.99) | 1151.5 -> 1187.9 (1.03) |
+    | `Dif16` | +512 B | 2.7 -> 2.4 (0.91) | 5.7 -> 5.2 (0.90) | 24.3 -> 24.4 (1.00) | 48.3 -> 48.2 (1.00) | 99.3 -> 98.1 (0.99) | 200.1 -> 200.1 (1.00) | 532.0 -> 532.6 (1.00) | 1134.0 -> 1159.5 (1.02) |
+
+    The lengths with an odd number of stages: `Dif4` 2^10, 2^13, 2^14, 2^17; `Dif8` 2^13 to 2^15; `Dif16` 2^10, 2^11. `perf record` of `Dif8` at 2^15: no `memmove` (9% before, B83), the last stage 10%.
+*   **Result** (2), otfft-rs time / B82's, the default plans on one thread (two runs, so about 0.05 of noise either way):
+
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.02 | 1.03 | 1.01 | 0.93 | 1.07 | 0.92 | 0.88 | 1.00 | 1.01 | 0.90 | 0.84 | 0.96 | 0.96 | 1.04 | 0.91 | 0.96 | 0.93 | 0.92 | 0.97 |
+    | complex inv | 1.01 | 1.04 | 1.01 | 0.94 | 1.05 | 0.91 | 0.89 | 0.99 | 1.00 | 0.87 | 0.81 | 0.98 | 1.02 | 0.96 | 0.88 | 0.94 | 0.92 | 0.95 | 0.96 |
+    | real fwd | 1.00 | 1.00 | 0.76 | 0.84 | 0.84 | 0.97 | 0.93 | 0.94 | 1.02 | 1.01 | 0.95 | 0.94 | 0.96 | 0.94 | 0.99 | 0.95 | 0.92 | 0.95 | 0.95 |
+    | real inv | 1.02 | 1.02 | 1.01 | 0.99 | 1.04 | 1.07 | 0.99 | 0.97 | 1.01 | 1.10 | 1.01 | 0.98 | 1.03 | 1.01 | 1.06 | 1.00 | 0.97 | 0.96 | 0.93 |
+
+    And against the C++ OTFFT's AVX2 backend, one thread, median of the three rounds (`*`: rounds differ by more than 0.1):
+
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 0.80* | 0.97 | 1.26 | 1.48 | 1.35 | 1.20 | 1.25 | 1.34* | 0.97 | 1.16* | 1.06* | 1.25* | 1.11 | 1.11* | 0.62 | 0.91 | 1.03* | 0.96* | 1.18 |
+    | complex inv | 0.77 | 0.94 | 1.21 | 1.24 | 1.32 | 1.14 | 1.21* | 1.29 | 0.97 | 1.15* | 1.06 | 1.23 | 1.12 | 0.96* | 0.64 | 0.94 | 1.00 | 0.94 | 1.16 |
+    | real fwd | 1.37 | 1.37 | 1.38 | 1.57 | 1.63 | 1.36 | 1.33 | 1.26 | 1.41 | 0.95 | 1.18 | 1.04 | 1.17 | 1.07 | 0.95 | 0.72 | 1.27 | 1.18 | 1.05* |
+    | real inv | 1.43 | 1.09 | 0.99 | 1.23 | 1.31 | 1.21 | 1.18 | 1.18 | 1.29 | 1.01 | 1.14 | 1.06 | 1.17 | 1.09 | 1.04 | 0.83 | 0.93 | 0.93* | 0.90 |
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.65* | 1.42 | 1.06* | 1.14 | 0.95* | 1.03* | 1.03* |
+    | complex inv | 1.52* | 1.42 | 1.02* | 1.08 | 0.77* | 1.01 | 1.00 |
+    | real fwd | 1.18 | 1.04 | 0.85 | 1.08* | 1.10* | 1.24* | 1.03 |
+    | real inv | 1.18 | 1.08 | 0.99 | 0.64* | 0.94* | 0.95* | 0.91 |
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.66* | 1.32* | 1.00* | 1.33 | 1.47* | 1.09 | 1.12* |
+    | complex inv | 1.79* | 1.36 | 1.08 | 1.33* | 1.14* | 0.93* | 1.19 |
+    | real fwd | 1.18 | 1.07 | 0.81 | 1.16* | 1.23* | 1.34* | 1.07 |
+    | real inv | 1.18 | 1.08 | 1.07* | 0.70* | 1.40* | 1.06* | 1.00 |
+*   **Reading:** where the stage count is odd the class takes 0.89x to 0.94x (`Dif4`; 0.99x at 2^17 with the work space on the grid), 0.82x to 0.94x (`Dif8`), 0.73x to 0.92x (`Dif16`) of its time; elsewhere 0.97x to 1.04x, the noise of the probe. The default complex plan takes 0.88x to 0.89x at 2^10, 0.87x to 0.90x at 2^13, 0.81x to 0.84x at 2^14 and 0.91x to 0.92x at 2^9 (`Dif8`, three stages) of its B82 time; against the C++ library 1.06x at 2^14 (was 1.24x), 1.15x to 1.16x at 2^13 (was 1.30x to 1.33x), 1.21x to 1.25x at 2^10 (was 1.39x to 1.40x). `Dif8` is now faster than `Dif4` at 2^15 (99.6 against 103.9 µs, work space +512 B) and still slower at 2^13 and 2^14. The real FFT's changes (0.76x to 0.84x forward at 2^6 to 2^8, 1.07x to 1.10x inverse at 2^9 and 2^13) are at lengths whose half plans have an even stage count or none, so they are not this change; they are left to a measurement in one process.
+*   **Not claimed:** other machines; threads (their tiles have their own stage counts; not compared here).

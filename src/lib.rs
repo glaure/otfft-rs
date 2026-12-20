@@ -792,6 +792,11 @@ impl ComplexFft {
         let mut s = self.n / top;
         let mut in_x = true; // where the current data is
         while n > 1 {
+            // the last stage, with the data in `x`, runs in place there where it can, not into `y` and a
+            // copy back (D136)
+            if in_x && ext.is_none() && self.last_in_place(x, n, s, radix, inverse, factor) {
+                return;
+            }
             let (src, dst): (&[Complex], &mut [Complex]) =
                 match (in_x, ext.take()) {
                     (true, Some(e)) => (e, &mut *y),
@@ -1340,6 +1345,57 @@ impl ComplexFft {
         #[cfg(target_arch = "aarch64")]
         neon_stage!(self, true, radix4_last::<SCALE>(src, dst, s, inverse, k));
         self.radix4_last::<SCALE>(src, dst, s, inverse, k);
+    }
+
+    /// The last stage of `stockham_pow2` (current length `n` with `n / radix-of-the-stage = 1`, stride `s`)
+    /// in place in `x`, where it has such a form (D136): the radix-2 stage, and with AVX2 the radix-4
+    /// and radix-8 last stages for `s >= 2`. Returns `false`, having done nothing, for any other stage
+    /// (a stage that is not the last, the radix-16 last stage, whose odd half reads its inputs again
+    /// after the even half has stored, and the radix-4 and radix-8 last stages of the other sets).
+    fn last_in_place(&self, x: &mut [Complex], n: usize, s: usize, radix: usize, inverse: bool, factor: Option<f64>) -> bool {
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (radix, inverse); // used by the AVX2 forms only
+        match n {
+            2 => {
+                scaled!(factor, self.radix2_in_place(x, s));
+                true
+            }
+            #[cfg(target_arch = "x86_64")]
+            // `n = 4` is always the radix-4 last stage; `n = 8` is the radix-8 one with radix 8 or 16
+            4 | 8 if s >= 2 && (n == 4 || radix >= 8) => {
+                macro_rules! go {
+                    ($m:ident) => {
+                        // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if `with_kernel_isa` found
+                        // the CPU features of that instruction set.
+                        unsafe {
+                            match (n, factor) {
+                                (4, None) => avx2::$m::radix4_last_in_place::<false>(x, s, inverse, 1.0),
+                                (4, Some(k)) => avx2::$m::radix4_last_in_place::<true>(x, s, inverse, k),
+                                (_, None) => avx2::$m::radix8_last_in_place::<false>(x, s, inverse, 1.0),
+                                (_, Some(k)) => avx2::$m::radix8_last_in_place::<true>(x, s, inverse, k),
+                            }
+                        }
+                    };
+                }
+                match self.isa {
+                    Isa::Avx2 => go!(plain),
+                    Isa::Avx2Fma => go!(fused),
+                    Isa::Scalar | Isa::Sse2 | Isa::Neon => return false,
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `radix2` in place in `x` (D136): the same arithmetic, `x[q]` and `x[q + s]` read before written.
+    fn radix2_in_place<const SCALE: bool>(&self, x: &mut [Complex], s: usize, k: f64) {
+        let (lo, hi) = x[..2 * s].split_at_mut(s);
+        for (a, b) in lo.iter_mut().zip(hi) {
+            let (u, v) = (*a, *b);
+            *a = scale_if::<SCALE>(u + v, k);
+            *b = scale_if::<SCALE>(u - v, k);
+        }
     }
 
     /// A radix-2 stage with `n = 2`, where the only twiddle factor is 1: the last stage of a
