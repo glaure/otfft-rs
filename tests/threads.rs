@@ -265,11 +265,12 @@ fn run_at(plan: &ComplexFft, x: &[Complex], dir: Direction, xo: usize, yo: usize
     data[dx..dx + n].to_vec()
 }
 
-/// D112: the strips start where the rows of the data and of the work space fall on a 64-byte line (from
-/// 2^21, with non-temporal stores) or 16 bytes past one (below), so the column each strip starts at depends
-/// on where the buffers lie. Every alignment of both buffers gives the DFT: every bin against the direct sum
-/// at 2^10 and 2^12, every bin against the plain plan (itself checked against the direct sum, CFFT-2) and
-/// sampled bins against the direct sum from 2^20, on one thread and on several.
+/// D112, D148: the strips start where the rows of the data and of the work space fall on a 64-byte line (from
+/// 2^21, with non-temporal stores, and on several threads with at most 2^18 values each) or 16 bytes past one
+/// (otherwise), so the column each strip starts at depends on where the buffers lie. Every alignment of both
+/// buffers gives the DFT: every bin against the direct sum at 2^10 and 2^12, every bin against the plain plan
+/// (itself checked against the direct sum, CFFT-2) and sampled bins against the direct sum from 2^20, on one
+/// thread and on several (2^20 on 2 threads: 2^19 values each, past a line; on 4: on a line, strips of 8).
 #[test]
 fn every_alignment_of_the_buffers_gives_the_dft() {
     let offsets = [(0, 0), (1, 3), (2, 1), (3, 2)];
@@ -287,7 +288,7 @@ fn every_alignment_of_the_buffers_gives_the_dft() {
             }
         }
     }
-    for (log2n, threads) in [(20, 1), (21, 1), (21, 3)] {
+    for (log2n, threads) in [(20, 1), (20, 2), (20, 4), (21, 1), (21, 3)] {
         let n = 1usize << log2n;
         let x = signal(n);
         let plain = ComplexFft::new(n).unwrap().with_threads(0);

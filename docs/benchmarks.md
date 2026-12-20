@@ -2942,3 +2942,147 @@ B96: a table of the factors of the stride-8 radix-8 stage, tried and dropped (D1
 *   **Result** (ns, three rounds): 2^7 182.2 to 183.1 on `main` against 202.3 to 203.2 (1.11x); 2^8 357.3 to 360.8 against 360.4 to 361.7 (1.00x); 2^9 720.1 to 724.4 against 724.7 to 736.8 (1.01x); 2^10 1,863 to 2,012 against 1,841 to 1,871 (0.98x, noise). At 2^8, per call: 5,404 instructions and 1,557 cycles on `main`, 5,094 and 1,591 with the table; the stage itself about 2,220 against 1,980 instructions.
 *   **Reading:** the table removes about 240 instructions per call at 2^8 and no cycles. Both libraries run about 3.3 to 3.5 instructions per cycle at 2^8 (C++ 4,265 instructions in 1,297 cycles), so the setup of B95 is not what limits the stage there: the remaining 1.2x at 2^7 to 2^9 is the floating-point work, which the C++ OTFFT does with fewer operations (fused multiply-add, and a radix-8 butterfly factored otherwise). Both change the bits against the scalar stages (D24).
 *   **Not claimed:** other machines; a cause measured with port counters.
+
+
+B97: the two-phase plan on threads, kept threads that spin and strips on a 64-byte line (D148)
+----------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 2ee2c55 against the change (D148). C++ OTFFT `v11.6.0-rc4`, backend `avx2`.
+*   **Commands:** the harnesses `docs/benchmark-data/2026-12-20-ryzen3900x-b97/thread_probe.rs` and `thread_one.rs`, built as examples of `otfft-bench-core` for the run and not kept there. `thread_probe LIB ROUNDS OUT.csv` times, per length and thread count, `ComplexFft::new(n).with_threads(t)`, the two-phase plan forced with `with_threads_from(t, 0)` and the C++ `complex_plan_threads(n, t)`, each the median of five runs of 0.05 s, `process` with `Vec` buffers (a `scratch_len()` work space), forward, `Scale::None`, unpinned; the order of the three rotates every round; the environment variables `LOGS` and `THREADS` choose the cells. `thread_one LIB rust|forced|cpp LOG2N THREADS SECONDS` runs one cell for `perf`; `ALIGN=a` puts both buffers `a` bytes past a 64-byte line and `TILE` chooses the class. The goal sweep is `goal_sweep.rs` of B82. Summaries: `python3 -I summarize.py threads.csv`, `ab.csv` and `sweep`.
+*   **Before (`main`, three rounds, `threads.csv`):** the C++ plan runs its own two-phase transform here (from 2^18 on any number of threads, at 2^16 and 2^17 from 8), with the same tile shapes; ours took 1.15x to 1.72x of its time on several threads.
+
+    | N | threads | with_threads, us | forced, us | C++, us | with_threads / C++ | forced / C++ |
+    |--|--:|--:|--:|--:|--:|--:|
+    | 2^16 | 1 | 208.8 | 478.8 | 200.9 | 1.04 | 2.38 |
+    | 2^16 | 2 | 221.3 | 338.5 | 193.9 | 1.14 | 1.75 |
+    | 2^16 | 3 | 206.7 | 277.8 | 188.9 | 1.09 | 1.47 |
+    | 2^16 | 4 | 202.7 | 228.2 | 193.7 | 1.05 | 1.18 |
+    | 2^16 | 6 | 186.0 | 184.3 | 193.6 | 0.96 | 0.95 |
+    | 2^16 | 8 | 188.1 | 173.9 | 127.3 | 1.48 | 1.37 |
+    | 2^16 | 12 | 163.4 | 166.3 | 124.1 | 1.32 | 1.34 |
+    | 2^16 | 24 | 229.6 | 229.8 | 133.7 | 1.72 | 1.72 |
+    | 2^17 | 1 | 466.1 | 1009.8 | 514.6 | 0.91 | 1.96 |
+    | 2^17 | 2 | 441.6 | 948.1 | 404.4 | 1.09 | 2.34 |
+    | 2^17 | 3 | 441.1 | 725.1 | 413.9 | 1.07 | 1.75 |
+    | 2^17 | 4 | 432.2 | 603.9 | 426.0 | 1.01 | 1.42 |
+    | 2^17 | 6 | 520.9 | 496.9 | 422.3 | 1.23 | 1.18 |
+    | 2^17 | 8 | 449.4 | 438.2 | 340.7 | 1.32 | 1.29 |
+    | 2^17 | 12 | 431.9 | 431.7 | 349.8 | 1.23 | 1.23 |
+    | 2^17 | 24 | 471.7 | 470.5 | 8096.8 | 0.06 | 0.06 |
+    | 2^18 | 1 | 1032.8 | 2154.2 | 1607.0 | 0.64 | 1.34 |
+    | 2^18 | 2 | 1013.7 | 1374.9 | 1035.5 | 0.98 | 1.33 |
+    | 2^18 | 3 | 1030.5 | 1042.1 | 786.1 | 1.31 | 1.33 |
+    | 2^18 | 4 | 896.4 | 892.3 | 605.2 | 1.48 | 1.47 |
+    | 2^18 | 6 | 629.8 | 634.6 | 468.9 | 1.34 | 1.35 |
+    | 2^18 | 8 | 568.5 | 573.4 | 408.9 | 1.39 | 1.40 |
+    | 2^18 | 12 | 528.9 | 526.4 | 424.2 | 1.25 | 1.24 |
+    | 2^18 | 24 | 618.1 | 618.6 | 535.9 | 1.15 | 1.15 |
+
+*   **Profile** (`perf record`, 2^18 on 2 threads, `thread_one`): 42% of our cycles in `memmove`, the copies of 4 values (64 bytes) of the gather and scatter, a call each because `c` is known only at run time; as arrays (`copy_piece`) 0.93x of the time (1,304 to 1,207 us), the cycles of the strided rows' cache misses now in the closure. Moving the data then costs 815 thread-us against 836 in the C++ `Pass::run`; the tile transforms about 409 against 286. Tiles of `Dif8` (the C++ class) or `Dif16` instead of `Dif4` were not faster (2^16 to 2^18 on 2 and 8 threads, two rounds: `Dif8` 0.92x to 1.35x of `Dif4`'s time, `Dif16` 1.01x to 1.27x).
+*   **Waiting** (`perf stat`, 2^16 on 8 threads, 2 s): 185,897 context switches on `main` (about 15 per call: 7 threads asleep on the condition variable between calls and again at the `std::sync::Barrier` between the phases), 13.1 s of CPU time; the C++ library 62 switches and 16.0 s. With the waits spinning for up to 50 us first: 222 switches and 16.0 s; 139 to 149 us per call against 161 before.
+*   **Placement** (`thread_one`, `forced`, one run of 0.5 s each): buffers on a 64-byte line against `Vec` buffers (16 bytes past one) on 8 and 12 threads: 2^16 127.5 and 112.8 us against 147.7 and 140.3, 2^18 448.9 and 405.6 against 540.0 and 488.3; 16 bytes past a line as slow as the `Vec` buffers. With the strips started on a line (D148) every placement runs at the fast time (2^16 on 8 threads 123.0 to 129.6 us, 2^18 on 12 threads 407.1 to 416.6 us, one outlier 493.5). At 2^20 on 2 and 3 threads rows on a line were slower (two rounds, 0.7 s each: 7,068 to 7,247 us against 5,517 to 5,614 16 bytes past a line, and 4,380 to 4,396 against 3,925 to 3,966); on 4 threads faster (2,996 to 3,026 against 3,152 to 3,163); 2^19 on 2 to 4 threads within 0.05 either way. Hence the share rule (`LINE_MAX_SHARE`, 2^18 values per thread).
+*   **Result** (complex forward, four rounds alternating builds of `main` and the change, `ab.csv`; 2^16 and 2^17 on 2 to 4 threads run the plain plan, as before, so their 0.97 to 1.04 is the probe's noise):
+
+    | N | threads | main, us | change, us | C++, us | change / main | main / C++ | change / C++ |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | 2^16 | 2 | 213 | 207 | 183 | 0.97 | 1.17 | 1.13 |
+    | 2^16 | 3 | 197 | 199 | 189 | 1.01 | 1.05 | 1.05 |
+    | 2^16 | 4 | 200 | 209 | 187 | 1.04 | 1.07 | 1.12 |
+    | 2^16 | 6 | 164 | 138 | 183 | 0.84 | 0.89 | 0.75 |
+    | 2^16 | 8 | 169 | 121 | 131 | 0.72 | 1.29 | 0.93 |
+    | 2^16 | 12 | 169 | 112 | 124 | 0.66 | 1.36 | 0.90 |
+    | 2^16 | 24 | 227 | 126 | 142 | 0.55 | 1.60 | 0.89 |
+    | 2^17 | 2 | 451 | 468 | 413 | 1.04 | 1.09 | 1.13 |
+    | 2^17 | 3 | 459 | 446 | 414 | 0.97 | 1.11 | 1.08 |
+    | 2^17 | 4 | 437 | 436 | 421 | 1.00 | 1.04 | 1.04 |
+    | 2^17 | 6 | 474 | 429 | 429 | 0.90 | 1.10 | 1.00 |
+    | 2^17 | 8 | 478 | 391 | 326 | 0.82 | 1.46 | 1.20 |
+    | 2^17 | 12 | 437 | 385 | 323 | 0.88 | 1.35 | 1.19 |
+    | 2^17 | 24 | 450 | 368 | 859 | 0.82 | 0.52 | 0.43 |
+    | 2^18 | 2 | 1030 | 963 | 1134 | 0.94 | 0.91 | 0.85 |
+    | 2^18 | 3 | 995 | 868 | 776 | 0.87 | 1.28 | 1.12 |
+    | 2^18 | 4 | 823 | 711 | 612 | 0.86 | 1.35 | 1.16 |
+    | 2^18 | 6 | 635 | 524 | 479 | 0.82 | 1.33 | 1.09 |
+    | 2^18 | 8 | 561 | 453 | 511 | 0.81 | 1.10 | 0.89 |
+    | 2^18 | 12 | 514 | 399 | 408 | 0.78 | 1.26 | 0.98 |
+    | 2^18 | 24 | 612 | 409 | 1110 | 0.67 | 0.55 | 0.37 |
+    | 2^19 | 2 | 2557 | 2596 | 2554 | 1.02 | 1.00 | 1.02 |
+    | 2^19 | 3 | 2122 | 2155 | 1892 | 1.02 | 1.12 | 1.14 |
+    | 2^19 | 4 | 1893 | 1877 | 1544 | 0.99 | 1.23 | 1.22 |
+    | 2^19 | 6 | 1653 | 1618 | 1243 | 0.98 | 1.33 | 1.30 |
+    | 2^19 | 8 | 1502 | 1474 | 1270 | 0.98 | 1.18 | 1.16 |
+    | 2^19 | 12 | 1451 | 1426 | 1340 | 0.98 | 1.08 | 1.06 |
+    | 2^19 | 24 | 1594 | 1585 | 1384 | 0.99 | 1.15 | 1.15 |
+    | 2^20 | 2 | 5297 | 5226 | 5791 | 0.99 | 0.91 | 0.90 |
+    | 2^20 | 3 | 3948 | 3612 | 3647 | 0.91 | 1.08 | 0.99 |
+    | 2^20 | 4 | 2676 | 2749 | 3017 | 1.03 | 0.89 | 0.91 |
+    | 2^20 | 6 | 2218 | 2277 | 2190 | 1.03 | 1.01 | 1.04 |
+    | 2^20 | 8 | 1673 | 1730 | 1800 | 1.03 | 0.93 | 0.96 |
+    | 2^20 | 12 | 1545 | 1526 | 1954 | 0.99 | 0.79 | 0.78 |
+    | 2^20 | 24 | 1753 | 1739 | 3050 | 0.99 | 0.57 | 0.57 |
+    | 2^21 | 2 | 13112 | 12608 | 13023 | 0.96 | 1.01 | 0.97 |
+    | 2^21 | 3 | 9381 | 9082 | 8948 | 0.97 | 1.05 | 1.01 |
+    | 2^21 | 4 | 8318 | 7836 | 8085 | 0.94 | 1.03 | 0.97 |
+    | 2^21 | 6 | 6999 | 6595 | 6167 | 0.94 | 1.13 | 1.07 |
+    | 2^21 | 8 | 6485 | 6049 | 6318 | 0.93 | 1.03 | 0.96 |
+    | 2^21 | 12 | 5887 | 5561 | 5903 | 0.94 | 1.00 | 0.94 |
+    | 2^21 | 24 | 5931 | 5730 | 5878 | 0.97 | 1.01 | 0.97 |
+    | 2^22 | 2 | 37317 | 32918 | 26329 | 0.88 | 1.42 | 1.25 |
+    | 2^22 | 3 | 25646 | 22976 | 18759 | 0.90 | 1.37 | 1.22 |
+    | 2^22 | 4 | 20303 | 18207 | 15950 | 0.90 | 1.27 | 1.14 |
+    | 2^22 | 6 | 15684 | 14311 | 12438 | 0.91 | 1.26 | 1.15 |
+    | 2^22 | 8 | 13600 | 12544 | 11738 | 0.92 | 1.16 | 1.07 |
+    | 2^22 | 12 | 11830 | 11180 | 11977 | 0.95 | 0.99 | 0.93 |
+    | 2^22 | 24 | 11965 | 11360 | 11338 | 0.95 | 1.06 | 1.00 |
+
+*   **Goal sweep** (two rounds of each build, alternated; change / `main`, in brackets change / C++; the real FFT runs threads from 2^18):
+
+    complex fwd: change / main (change / C++)
+
+    | N | 4 threads | 12 threads | 24 threads |
+    |--|--:|--:|--:|
+    | 2^16 | 1.00 (1.09) | 0.85 (0.99) | 0.52 (0.89) |
+    | 2^17 | 1.03 (1.14) | 0.77 (1.06) | 0.78 (1.03) |
+    | 2^18 | 0.92 (1.04) | 0.72 (0.97) | 0.58 (0.93) |
+    | 2^19 | 0.98 (1.09) | 0.97 (1.11) | 0.95 (0.36) |
+    | 2^20 | 1.03 (1.09) | 1.01 (1.00) | 0.84 (0.94) |
+    | 2^21 | 0.95 (1.01) | 0.92 (0.92) | 0.97 (1.06) |
+    | 2^22 | 0.89 (1.14) | 0.93 (0.91) | 0.95 (1.05) |
+
+    complex inv: change / main (change / C++)
+
+    | N | 4 threads | 12 threads | 24 threads |
+    |--|--:|--:|--:|
+    | 2^16 | 1.00 (1.11) | 0.73 (0.97) | 0.60 (0.94) |
+    | 2^17 | 1.06 (1.14) | 0.86 (1.07) | 0.81 (1.00) |
+    | 2^18 | 0.89 (1.11) | 0.76 (0.95) | 0.63 (0.95) |
+    | 2^19 | 0.98 (1.20) | 0.99 (1.04) | 0.97 (1.16) |
+    | 2^20 | 0.98 (0.98) | 0.85 (0.81) | 0.80 (0.96) |
+    | 2^21 | 0.95 (1.04) | 1.04 (1.09) | 0.95 (1.00) |
+    | 2^22 | 0.88 (1.16) | 0.94 (0.98) | 0.95 (1.05) |
+
+    real fwd: change / main (change / C++)
+
+    | N | 4 threads | 12 threads | 24 threads |
+    |--|--:|--:|--:|
+    | 2^16 | 0.96 (1.04) | 1.04 (1.11) | 1.00 (1.05) |
+    | 2^17 | 1.00 (1.00) | 0.99 (0.96) | 0.99 (1.00) |
+    | 2^18 | 0.97 (0.97) | 0.86 (0.79) | 0.97 (0.87) |
+    | 2^19 | 0.93 (1.06) | 0.90 (0.94) | 0.86 (1.05) |
+    | 2^20 | 1.00 (1.01) | 0.97 (0.99) | 0.90 (1.20) |
+    | 2^21 | 1.01 (1.00) | 0.89 (0.87) | 0.76 (1.05) |
+    | 2^22 | 0.97 (1.02) | 0.97 (0.95) | 1.03 (1.01) |
+
+    real inv: change / main (change / C++)
+
+    | N | 4 threads | 12 threads | 24 threads |
+    |--|--:|--:|--:|
+    | 2^16 | 1.05 (1.16) | 1.00 (1.13) | 1.05 (1.17) |
+    | 2^17 | 0.94 (1.03) | 1.01 (1.01) | 0.98 (1.06) |
+    | 2^18 | 1.01 (1.05) | 0.76 (0.74) | 0.83 (0.88) |
+    | 2^19 | 0.85 (0.78) | 0.87 (0.56) | 0.69 (0.55) |
+    | 2^20 | 0.96 (0.90) | 0.93 (0.97) | 0.96 (1.18) |
+    | 2^21 | 0.92 (0.80) | 1.00 (0.84) | 0.95 (1.00) |
+    | 2^22 | 0.98 (0.98) | 1.02 (0.90) | 0.95 (0.92) |
+
+*   **Reading:** the two-phase plan on several threads takes 0.55x to 0.90x of its time at 2^16 to 2^18 (from 6 threads at 2^16 and 2^17, from 3 at 2^18), 0.98x to 1.03x at 2^19 and 2^20 (0.91x at 2^20 on 3 threads), and 0.88x to 0.97x at 2^21 and 2^22. Against the C++ library at 2^16 to 2^18 from 8 threads: 0.89x to 1.20x, before 1.10x to 1.60x (without 2^17 and 2^18 on 24 threads, where the C++ times are outliers: 859 and 1,110 us in this run, 8,097 and 536 us in the first, with single rounds of up to 8,838 us). The goal sweep shows no loss beyond its noise; the threaded real FFT gains at several lengths (0.69x to 0.90x), with two rounds a cell. At 2^16 on 4 threads the forced two-phase plan takes 0.91x of the plain plan's time (`min_threads` is 6 there); not changed here.
+*   **Not claimed:** other machines; the cost of the spin in CPU time when a plan is called rarely (each kept thread spins up to 50 us after a call before it sleeps); the inverse except in the goal sweep.

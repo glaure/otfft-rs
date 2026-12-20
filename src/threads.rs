@@ -157,7 +157,7 @@ impl TwoPhase {
         let (xp, yp) = (Shared(x.as_mut_ptr()), Shared(y.as_mut_ptr()));
         // phase 1 only reads the input; with no `src` it is `x`, which phase 2 writes after the barrier
         let input = Shared(src.map_or(xp.0, |s| s.as_ptr().cast_mut()));
-        let barrier = std::sync::Barrier::new(workers);
+        let barrier = SpinBarrier::new(workers);
         // From 2^21 the strided rows bypass the cache (D112, after D58 and D59 of the C++ library): they are
         // not read again in this phase. That pays only for rows that start on a 64-byte line, so the strips
         // start at the column `o` (`o1` in `y`, `o2` in `x`) that puts every row of the buffer on a line. Below
@@ -166,7 +166,15 @@ impl TwoPhase {
         #[cfg(target_arch = "x86_64")]
         let avx = matches!(self.plan_r.isa, Isa::Avx2 | Isa::Avx2Fma);
         let stream = cfg!(target_arch = "x86_64") && n >= STREAM_MIN && c.is_multiple_of(4);
-        let (o1, o2) = if stream || self.threads == 1 { (grid(y.as_ptr(), c, stream), grid(x.as_ptr(), c, stream)) } else { (0, 0) };
+        // Several threads below 2^21 put the rows on a line too (D148): a piece of 4 values then is one line, not
+        // two; phase 1 reads the input and writes `y` at the same columns, and `ComplexFft::work` gives `y` the
+        // position of `x` in its line. A thread with more than `LINE_MAX_SHARE` values keeps the place of one
+        // thread (2^20 on 2 and 3 threads: 1.1x to 1.3x of the time on a line).
+        let (o1, o2) = if stream || self.threads == 1 || n / self.threads > LINE_MAX_SHARE {
+            (grid(y.as_ptr(), c, stream), grid(x.as_ptr(), c, stream))
+        } else {
+            (grid(input.0, c, true), grid(x.as_ptr(), c, true))
+        };
 
         // Thread `w` does the columns `w * cols1 ..` of phase 1 and `w * cols2 ..` of phase 2, with the
         // barrier between: one call of the pool for both phases (D107, D108).
@@ -188,7 +196,7 @@ impl TwoPhase {
                     // SAFETY: `a + p <= r` and `c - p <= a`, so both pieces lie in row `mi`, inside `n`; the
                     // input is not written in phase 1.
                     if p == c {
-                        tile_row.copy_from_slice(unsafe { input.slice(r * mi + a, c) });
+                        copy_piece(tile_row, unsafe { input.slice(r * mi + a, c) });
                     } else {
                         tile_row[..p].copy_from_slice(unsafe { input.slice(r * mi + a, p) });
                         tile_row[p..].copy_from_slice(unsafe { input.slice(r * mi, c - p) });
@@ -257,6 +265,29 @@ impl TwoPhase {
             fence(stream);
         };
         self.pool.run(&work);
+    }
+}
+
+/// A barrier for one use by `n` threads that spins, then yields, instead of sleeping (D148): the threads of a
+/// two-phase call are all busy with the call, and the slowest one arrives within the time of a phase.
+struct SpinBarrier {
+    arrived: std::sync::atomic::AtomicUsize,
+    n: usize,
+}
+
+impl SpinBarrier {
+    fn new(n: usize) -> Self {
+        SpinBarrier { arrived: std::sync::atomic::AtomicUsize::new(0), n }
+    }
+
+    /// Returns once all `n` threads have called it; what each wrote before it is seen by all after it.
+    fn wait(&self) {
+        use std::sync::atomic::Ordering;
+        self.arrived.fetch_add(1, Ordering::AcqRel);
+        let all = || self.arrived.load(Ordering::Acquire) >= self.n;
+        while !crate::pool::spin_until(all) {
+            std::thread::yield_now();
+        }
     }
 }
 
@@ -330,6 +361,10 @@ unsafe fn twiddle_column_avx<const INV: bool>(row: &[Complex], k: usize, hi: &[C
 /// The shortest length whose strided rows bypass the cache, on any number of threads (D112).
 const STREAM_MIN: usize = 1 << 21;
 
+/// The most values per thread for which several threads put the rows of their strips on a 64-byte line
+/// below `STREAM_MIN` (D148); with more, the rows go 16 bytes past a line, as on one thread.
+const LINE_MAX_SHARE: usize = 1 << 18;
+
 /// The first column of the strips (`0 .. 4`) for a buffer at `p` with strips of `c` values: rows that start
 /// on a 64-byte line with `stream`, else 16 bytes past one (D112). A row of the buffer starts at a multiple
 /// of `c` values (64 bytes for `c = 4`) plus the strip's first column, so only `p` and `o` decide its line.
@@ -354,7 +389,19 @@ fn store_row(dst: &mut [Complex], src: &[Complex], stream: bool) {
         return stream_row(dst, src);
     }
     let _ = stream;
-    dst.copy_from_slice(src);
+    copy_piece(dst, src);
+}
+
+/// `dst.copy_from_slice(src)`, with a piece of 4 values (the strip width `c` from 2^16 to 2^18 and from 2^21,
+/// 64 bytes) copied as an array: the compiler moves it in registers, where a slice of a length known only at
+/// run time is a call of `memmove` per piece (42% of the cycles at 2^18 on 2 threads, D148).
+#[inline(always)]
+fn copy_piece(dst: &mut [Complex], src: &[Complex]) {
+    if let (Ok(d), Ok(s)) = (<&mut [Complex; 4]>::try_from(&mut *dst), <&[Complex; 4]>::try_from(src)) {
+        *d = *s;
+    } else {
+        dst.copy_from_slice(src);
+    }
 }
 
 /// The streamed copy of `store_row`.
@@ -492,6 +539,26 @@ mod tests {
     /// D112: the first column puts every row on a 64-byte line with streamed stores and 16 bytes past one
     /// without, for each 16-byte position of the buffer; 0 for strips of fewer than 4 values or a buffer
     /// that is not 16-byte aligned.
+    #[test]
+    fn a_thread_that_reaches_the_barrier_late_is_waited_for() {
+        use super::SpinBarrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // D148: the others spin past `SPIN` and then yield until the last one arrives
+        let barrier = SpinBarrier::new(4);
+        let before = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for i in 0..4u64 {
+                let (barrier, before) = (&barrier, &before);
+                s.spawn(move || {
+                    std::thread::sleep(crate::pool::SPIN * (3 * i as u32));
+                    before.fetch_add(1, Ordering::Relaxed);
+                    barrier.wait();
+                    assert_eq!(before.load(Ordering::Relaxed), 4);
+                });
+            }
+        });
+    }
+
     #[test]
     fn the_strips_start_where_the_rows_fall_on_the_line() {
         use super::grid;
