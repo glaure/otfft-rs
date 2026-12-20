@@ -43,6 +43,9 @@ pub(crate) struct TwoPhase {
     cols1: usize,
     cols2: usize,
     workers: usize,
+    /// Whether the strided pieces of 8 and 16 values are copied in a tight loop where the rows start on a line: at
+    /// most one thread per core of the CPUs the process may use (D150); unknown cores count as one.
+    wide_tight: bool,
     /// The threads besides the caller's, kept between calls (D108).
     pool: Pool,
 }
@@ -54,8 +57,9 @@ fn shape(log2n: u32, threads: usize) -> (u32, usize) {
         16 => (8, 4),
         17 | 18 => (9, 4),
         19 if threads == 1 => (9, 8),
-        // strips of 16 instead of the C++ library's (10, 4): 0.72x to 0.93x of the time on 2 to 12 threads (D115)
-        19 => (9, 16),
+        // the C++ library's shape again (D150): with the strided copies as tight loops it is faster than the strips
+        // of 16 of D115 on 2 to 24 threads
+        19 => (10, 4),
         20 => (10, 8),
         21 if threads == 1 => (10, 16),
         22 if threads == 1 => (11, 16),
@@ -126,6 +130,7 @@ impl TwoPhase {
             cols1,
             cols2,
             workers,
+            wide_tight: threads <= crate::affinity::cores(usize::MAX).map_or(1, |c| c.len()),
             pool: Pool::new(workers - 1),
         }
     }
@@ -170,11 +175,18 @@ impl TwoPhase {
         // two; phase 1 reads the input and writes `y` at the same columns, and `ComplexFft::work` gives `y` the
         // position of `x` in its line. A thread with more than `LINE_MAX_SHARE` values keeps the place of one
         // thread (2^20 on 2 and 3 threads: 1.1x to 1.3x of the time on a line).
-        let (o1, o2) = if stream || self.threads == 1 || n / self.threads > LINE_MAX_SHARE {
-            (grid(y.as_ptr(), c, stream), grid(x.as_ptr(), c, stream))
-        } else {
+        let on_line = stream || (self.threads > 1 && n / self.threads <= LINE_MAX_SHARE);
+        let (o1, o2) = if on_line && !stream {
             (grid(input.0, c, true), grid(x.as_ptr(), c, true))
+        } else {
+            (grid(y.as_ptr(), c, stream), grid(x.as_ptr(), c, stream))
         };
+        // The strided pieces of a strip that does not wrap are copied in a tight loop (`copy_rows`, D150) where the
+        // rows start on a line; 16 bytes past one (one thread below 2^21, more than `LINE_MAX_SHARE` values a
+        // thread) the copies of 8 and 16 values were slower that way (2^19 on one thread 1.4x, 2^20 on 1 and 2
+        // threads 1.2x to 1.3x), so those keep the copies of slices, and so do pieces of 8 and 16 with more
+        // threads than cores (`wide_tight`; 2^20 on 16 to 24 threads of 12 cores 1.05x to 1.10x).
+        let tight = on_line && (c == 4 || self.wide_tight);
 
         // Thread `w` does the columns `w * cols1 ..` of phase 1 and `w * cols2 ..` of phase 2, with the
         // barrier between: one call of the pool for both phases (D107, D108).
@@ -192,22 +204,32 @@ impl TwoPhase {
                 let a = o1 + r0;
                 // the strip's columns `a .. a + p` and, for the last strip, `0 .. c - p`
                 let p = c.min(r - a);
-                for (mi, tile_row) in t1m.chunks_exact_mut(c).enumerate() {
-                    // SAFETY: `a + p <= r` and `c - p <= a`, so both pieces lie in row `mi`, inside `n`; the
-                    // input is not written in phase 1.
-                    if p == c {
-                        copy_piece(tile_row, unsafe { input.slice(r * mi + a, c) });
-                    } else {
-                        tile_row[..p].copy_from_slice(unsafe { input.slice(r * mi + a, p) });
-                        tile_row[p..].copy_from_slice(unsafe { input.slice(r * mi, c - p) });
+                // SAFETY: with `p == c`, `a + c <= r`: piece `mi` of the input, `r mi + a .. + c`, lies in row `mi`,
+                // inside `n`; piece `mi` of the tile, `mi c .. + c`, inside its `m c` values; the input is not
+                // written in phase 1 and the tile is this thread's.
+                let copied = p == c && tight && unsafe { copy_rows(t1m.as_mut_ptr(), c, input.0.add(a), r, m, c) };
+                if !copied {
+                    for (mi, tile_row) in t1m.chunks_exact_mut(c).enumerate() {
+                        // SAFETY: `a + p <= r` and `c - p <= a`, so both pieces lie in row `mi`, inside `n`; the
+                        // input is not written in phase 1.
+                        if p == c {
+                            copy_piece(tile_row, unsafe { input.slice(r * mi + a, c) });
+                        } else {
+                            tile_row[..p].copy_from_slice(unsafe { input.slice(r * mi + a, p) });
+                            tile_row[p..].copy_from_slice(unsafe { input.slice(r * mi, c - p) });
+                        }
                     }
                 }
                 self.plan_m.stockham_pow2(t1m, t2m, inverse, None, m, None);
-                for (k, tile_row) in t1m.chunks_exact(c).enumerate() {
-                    // SAFETY: as for the gather, in row `k` of `y`; these columns are this thread's in phase 1.
-                    store_row(unsafe { yp.slice_mut(k * r + a, p) }, &tile_row[..p], stream);
-                    if p < c {
-                        store_row(unsafe { yp.slice_mut(k * r, c - p) }, &tile_row[p..], stream);
+                // SAFETY: as for the gather, piece `k` in row `k` of `y`, columns this thread's alone in phase 1
+                let copied = p == c && tight && !stream && unsafe { copy_rows(yp.0.add(a), r, t1m.as_ptr(), c, m, c) };
+                if !copied {
+                    for (k, tile_row) in t1m.chunks_exact(c).enumerate() {
+                        // SAFETY: as for the gather, in row `k` of `y`; these columns are this thread's in phase 1.
+                        store_row(unsafe { yp.slice_mut(k * r + a, p) }, &tile_row[..p], stream);
+                        if p < c {
+                            store_row(unsafe { yp.slice_mut(k * r, c - p) }, &tile_row[p..], stream);
+                        }
                     }
                 }
             }
@@ -249,12 +271,17 @@ impl TwoPhase {
                     }
                 }
                 self.plan_r.stockham_pow2(t1r, t2r, inverse, None, r, None);
-                for (q, tile_row) in t1r.chunks_exact(c).enumerate() {
-                    // SAFETY: `a + p <= m` and `c - p <= a`: both pieces lie in row `q` of `x`, inside `n`;
-                    // these columns are this thread's in phase 2.
-                    store_row(unsafe { xp.slice_mut(q * m + a, p) }, &tile_row[..p], stream);
-                    if p < c {
-                        store_row(unsafe { xp.slice_mut(q * m, c - p) }, &tile_row[p..], stream);
+                // SAFETY: with `p == c`, `a + c <= m`: piece `q` of `x`, `q m + a .. + c`, lies in row `q`, inside `n`,
+                // columns this thread's alone in phase 2; piece `q` of the tile inside its `r c` values
+                let copied = p == c && tight && !stream && unsafe { copy_rows(xp.0.add(a), m, t1r.as_ptr(), c, r, c) };
+                if !copied {
+                    for (q, tile_row) in t1r.chunks_exact(c).enumerate() {
+                        // SAFETY: `a + p <= m` and `c - p <= a`: both pieces lie in row `q` of `x`, inside `n`;
+                        // these columns are this thread's in phase 2.
+                        store_row(unsafe { xp.slice_mut(q * m + a, p) }, &tile_row[..p], stream);
+                        if p < c {
+                            store_row(unsafe { xp.slice_mut(q * m, c - p) }, &tile_row[p..], stream);
+                        }
                     }
                 }
             }
@@ -266,6 +293,34 @@ impl TwoPhase {
         };
         self.pool.run(&work);
     }
+}
+
+/// Copies `rows` pieces of `c` values, piece `i` from `src + i ss` to `dst + i ds`, for `c` of 4, 8 or 16, in a loop of
+/// a few instructions per piece (D150); returns false, and copies nothing, for other widths.
+///
+/// # Safety
+///
+/// For every `i < rows` both pieces lie inside their buffers, the source pieces are not written during the call, and
+/// no source piece overlaps a destination piece.
+#[inline(always)]
+unsafe fn copy_rows(dst: *mut Complex, ds: usize, src: *const Complex, ss: usize, rows: usize, c: usize) -> bool {
+    #[inline(always)]
+    unsafe fn rows_of<const K: usize>(dst: *mut Complex, ds: usize, src: *const Complex, ss: usize, rows: usize) {
+        for i in 0..rows {
+            // SAFETY: the caller's: both pieces of `K = c` values lie inside their buffers and do not overlap
+            unsafe { std::ptr::copy_nonoverlapping(src.add(i * ss), dst.add(i * ds), K) };
+        }
+    }
+    // SAFETY: the caller's, for the width `c` that each arm names
+    unsafe {
+        match c {
+            4 => rows_of::<4>(dst, ds, src, ss, rows),
+            8 => rows_of::<8>(dst, ds, src, ss, rows),
+            16 => rows_of::<16>(dst, ds, src, ss, rows),
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// A barrier for one use by `n` threads that spins, then yields, instead of sleeping (D148): the threads of a
@@ -444,12 +499,13 @@ fn fence(stream: bool) {
 mod tests {
     use crate::{ComplexFft, Kernel};
 
-    /// D115: 2^19 on two or more threads runs in strips of 16 (`M = 2^9`); one thread keeps strips of 8.
+    /// D150 (after D115): 2^19 on two or more threads runs in strips of 4 with `M = 2^10`, the C++ library's shape;
+    /// one thread keeps strips of 8 with `M = 2^9`.
     #[test]
-    fn two_to_the_19_on_threads_runs_in_strips_of_16() {
+    fn two_to_the_19_on_threads_runs_in_strips_of_4() {
         assert_eq!(super::shape(19, 1), (9, 8));
         for t in [2, 4, 12, 24] {
-            assert_eq!(super::shape(19, t), (9, 16), "{t} threads");
+            assert_eq!(super::shape(19, t), (10, 4), "{t} threads");
         }
     }
 
@@ -557,6 +613,30 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn the_tight_copies_of_8_values_keep_the_bits_of_the_slice_copies() {
+        use super::TwoPhase;
+        use crate::{Complex, ComplexFft};
+        // D150: 2^20 on 4 threads runs strips of 8 with rows on a line; `wide_tight` picks the tight copies
+        let n = 1 << 20;
+        let plan = ComplexFft::new(n).expect("plan");
+        let mut t = TwoPhase::new(&plan, 4);
+        assert_eq!(t.c, 8);
+        let src: Vec<Complex> = (0..n).map(|i| Complex::new((i % 7) as f64 - 3.0, (i % 11) as f64 * 0.5)).collect();
+        let out = |t: &TwoPhase, inverse| {
+            let mut x = vec![Complex::new(0.0, 0.0); n];
+            let mut y = vec![Complex::new(0.0, 0.0); plan.scratch_len()];
+            t.run(&plan.twiddle, Some(&src), &mut x, &mut y, inverse, None);
+            x.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect::<Vec<_>>()
+        };
+        for inverse in [false, true] {
+            t.wide_tight = true;
+            let tight = out(&t, inverse);
+            t.wide_tight = false;
+            assert!(tight == out(&t, inverse), "inverse {inverse}");
+        }
     }
 
     #[test]
