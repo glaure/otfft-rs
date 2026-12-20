@@ -2761,3 +2761,45 @@ B90: the goal sweep again after D139 to D141
 
 *   **Reading** (one thread, against B87): the complex transform at 2^11, 2^13, 2^15 and 2^17 is 1.25x, 1.20x, 1.26x and 0.89x (B87 1.32x, 1.26x, 1.29x, 1.00x; D140); the real forward 1.16x to 1.22x from 2^6 to 2^12 (B87 1.25x to 1.54x; D140, D141). Still above 1.15x on one thread: the real transforms at 2^4 and 2^5 (forward 1.42x to 1.44x, inverse 1.25x to 1.34x), the complex one at 2^7 to 2^11 and 2^13 to 2^16 (1.13x to 1.30x), the real inverse at 2^9, 2^10, 2^12 and 2^16 (1.16x to 1.24x). On 4 to 24 threads the complex transform is mostly 1.05x to 1.45x, with outliers that differ between rounds (`*`).
 *   **Not claimed:** other machines.
+
+
+B91: the short real transforms: a packed split up to 32, the inverse without pieces on one thread (D142)
+-------------------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 9bb30ac against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b91/real_probe.rs` (an example of `otfft-bench-core`, not kept there): `RealFft::new(n)` `process_fwd`, or `process_inv` with `PROBE_INV=1` (input destroyed and not refilled, as in the sweep of B82), `Scale::None`, 0.25 s per length on CPU 2; the C++ OTFFT's `fwd0` / `inv` (AVX2 backend, rc4) by the same probe. Built from `main` and from the change; the three run in turn, five rounds; `python -I summarize.py ab.txt` (medians). Before: `perf record` and `perf stat` of the probe at 2^4 and 2^5 for both libraries.
+*   **Found** (before the change): forward, 2^4: 665 instructions per call against the C++ library's 406 (with its FFI call); `split_fwd_bins` took 43% of the cycles at 2^4 and 50% at 2^5. It ran one `f64` at a time (`mulsd`, not packed), with the tests `k == 0` and `f != 1.0` inside the loop and a bounds check on `u`; the C++ `splitScalar` has one complex value per SSE2 register. Inverse, 2^4: `process_inv` itself took 49% of the cycles, about a third of that behind three integer divisions (`div`) from `split_pieces` and the `chunks` of the pieces, which ran on one thread too.
+*   **Result:**
+    
+    forward
+    
+    | N | main, ns | change, ns | C++, ns | change / main | main / C++ | change / C++ |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^3 | 25.8 | 21.3 | 21.7 | 0.83 | 1.19 | 0.98 |
+    | 2^4 | 37.4 | 31.7 | 26.7 | 0.85 | 1.40 | 1.19 |
+    | 2^5 | 48.5 | 49.4 | 34.5 | 1.02 | 1.41 | 1.43 |
+    | 2^6 | 81.5 | 80.6 | 65.4 | 0.99 | 1.25 | 1.23 |
+    | 2^7 | 118.1 | 117.0 | 101.8 | 0.99 | 1.16 | 1.15 |
+    | 2^8 | 260.7 | 266.7 | 206.5 | 1.02 | 1.26 | 1.29 |
+    | 2^9 | 574.1 | 569.8 | 469.9 | 0.99 | 1.22 | 1.21 |
+    | 2^10 | 1122.4 | 1100.1 | 961.3 | 0.98 | 1.17 | 1.14 |
+    | 2^12 | 5997.7 | 6019.3 | 4678.5 | 1.00 | 1.28 | 1.29 |
+    | 2^14 | 26545.4 | 26879.3 | 25768.9 | 1.01 | 1.03 | 1.04 |
+    
+    inverse
+    
+    | N | main, ns | change, ns | C++, ns | change / main | main / C++ | change / C++ |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^3 | 30.3 | 19.0 | 22.2 | 0.63 | 1.36 | 0.86 |
+    | 2^4 | 38.6 | 28.3 | 28.0 | 0.73 | 1.38 | 1.01 |
+    | 2^5 | 45.1 | 34.0 | 42.1 | 0.75 | 1.07 | 0.81 |
+    | 2^6 | 75.1 | 71.2 | 75.4 | 0.95 | 1.00 | 0.94 |
+    | 2^7 | 125.3 | 118.7 | 122.4 | 0.95 | 1.02 | 0.97 |
+    | 2^8 | 263.5 | 254.2 | 253.2 | 0.96 | 1.04 | 1.00 |
+    | 2^9 | 620.3 | 615.2 | 535.2 | 0.99 | 1.16 | 1.15 |
+    | 2^10 | 1202.0 | 1178.3 | 1088.9 | 0.98 | 1.10 | 1.08 |
+    | 2^12 | 6683.9 | 6662.3 | 5244.7 | 1.00 | 1.27 | 1.27 |
+    | 2^14 | 29524.4 | 29763.7 | 28459.7 | 1.01 | 1.04 | 1.05 |
+
+*   **Reading:** the forward transform takes 0.83x of its time at 2^3 and 0.85x at 2^4 (1.19x of the C++ time at 2^4, was 1.40x); the inverse 0.63x to 0.75x at 2^3 to 2^5 and 0.95x to 0.96x at 2^6 to 2^8, so at 2^3 to 2^8 it is at or below the C++ time (0.81x to 1.01x). From 2^9 both stay within 0.98x to 1.02x.
+*   **Code placement:** the forward transform at 2^5 (and 2^6) depends on where the linker puts the code. One build of this change (the packed split without the inverse change) ran 2^5 in 37.6 to 44.3 ns, the final one in 49 ns, with the same instructions per call (673 to 675), and `main` is in the slow state too (48.5 ns). With the address randomisation off (`setarch -R`) and the stack moved in steps of 512 bytes the final build stays at 49 ns; rebuilt with `-C llvm-args=-align-all-functions=6` it runs 2^5 in 38.7 to 39.5 ns but 2^6 in 92 to 100 ns (80 ns without). So the 2^5 and 2^6 cells of B82 to B90 carry up to about 25% of layout, in either direction; Rust has no stable way to align one function (`#[align]` is not available on rustc 1.100). The 2^5 forward cell is not read here.
+*   **Not claimed:** other machines; the scaled forms (the same loops, one product more); the forward transform at 2^5 and 2^6 (code placement, above). The AVX2 pairs for 16 and 32 were tried and are slower (2^4 45.6 ns against 36.1 ns on `main`), as the C++ library found below 64; a one-piece forward split on one thread from 2^6 was tried and dropped: 0.96x to 0.98x at 2^7 to 2^10 but slower at 2^5 and 2^6 in that build.
