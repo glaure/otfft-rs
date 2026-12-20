@@ -848,11 +848,24 @@ macro_rules! stages {
             _mm256_xor_pd(z, _mm256_set_pd(-0.0, 0.0, -0.0, 0.0))
         }
 
-        /// The two halves of `z` exchanged: `[a, b]` to `[b, a]`.
+        /// The two halves of `z` exchanged: `[a, b]` to `[b, a]`, with `vperm2f128` (D141). Written as
+        /// inline assembly because LLVM turns `_mm256_permute2f128_pd::<0x01>(z, z)` into `vpermpd`, which
+        /// on Zen 2 takes two micro-ops and twice the latency; the C++ OTFFT's build has `vperm2f128`.
         #[inline]
         #[target_feature(enable = $features)]
         fn swap_halves(z: __m256d) -> __m256d {
-            _mm256_permute2f128_pd::<0x01>(z, z)
+            let r: __m256d;
+            // SAFETY: `vperm2f128` is an AVX instruction, which the target features of this function
+            // include; it reads and writes the two named registers only (no memory, stack or flags).
+            unsafe {
+                std::arch::asm!(
+                    "vperm2f128 {r}, {z}, {z}, 1",
+                    r = lateout(ymm_reg) r,
+                    z = in(ymm_reg) z,
+                    options(pure, nomem, nostack, preserves_flags),
+                );
+            }
+            r
         }
 
         /// The pairs of bins `k` and `k + 1` of the split of `RealFft::process_fwd`, for `k = ks.start,
