@@ -3251,3 +3251,36 @@ B100: tight strided copies in the two-phase transform, and strips of 4 at 2^19 o
     The cells where the change cannot act are within the noise of the run: the plain plans (2^16 on 1 to 3 threads, 2^17 on 1, 2^18 on 1 and 2, 2^19 on 1; 0.97x to 1.07x) and 2^20 on 16 and 24 threads (1.00x, 1.04x). Elsewhere 0.84x to 0.95x at 2^19, 0.86x to 0.94x at 2^18 from 3 threads, 0.88x to 0.96x at 2^22 from 2 threads.
 *   **Against the C++ library** (same table): 2^19 on 4 and 6 threads 1.11x and 1.08x (1.21x and 1.29x before); 2^19 on 2, 8, 12 threads 0.93x to 0.95x, on 3 and 16 threads 1.07x and 1.03x. Still above 1.1x: 2^22 on 2, 3 and 16 threads (1.10x to 1.13x), 2^16 on 1 to 3 threads (the plain plan, 1.11x to 1.15x), 2^20 on 1 and 16 threads (1.17x, 1.11x).
 *   **Not claimed:** other machines; the inverse; that fewer instructions a piece is the whole cause at other lengths (only 2^19 on 4 threads was bisected).
+
+
+B101: tight streamed stores in the two-phase transform from 2^21 (D151)
+-----------------------------------------------------------------------
+*   **Machine and compiler:** as B82 (Ryzen 9 3900X, rustc 1.100.0, the C++ OTFFT v11.6.0-rc4 with its AVX2 backend); `main` at 3f815e0. Data, probes and `summarize.py` are in `docs/benchmark-data/2026-12-20-ryzen3900x-b101/`.
+*   **Question:** after D150, 2^22 on 2 and 3 threads stayed at 1.10x to 1.13x of the C++ time (B100). From 2^21 the stores of both phases are streamed (D112), through `stream_row`, a call that is not inlined, with its own head and slices, for each 64-byte piece: the cost per piece D150 removed from the other copies.
+*   **Change:** the streamed stores of whole strips go through `copy_rows_to`, a loop of `_mm_stream_pd` of fixed width (4, 8 or 16 values) with no call per piece, under the same conditions as D150's tight copies and where the destination is 16-byte aligned.
+*   **Result:** four rounds alternating `main` and the change, `thread_probe.rs` with `with_threads(t)`, otfft-rs time in us (median), forward, `Scale::None`, unpinned:
+
+    | N | threads | main, us | change, us | C++, us | change / main | main / C++ | change / C++ |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | 2^21 | 1 | 19278 | 18817 | 20784 | 0.98 | 0.93 | 0.91 |
+    | 2^21 | 2 | 12933 | 11477 | 12480 | 0.89 | 1.04 | 0.92 |
+    | 2^21 | 3 | 8825 | 8280 | 8753 | 0.94 | 1.01 | 0.95 |
+    | 2^21 | 4 | 7392 | 7108 | 7902 | 0.96 | 0.94 | 0.90 |
+    | 2^21 | 6 | 6168 | 6061 | 6095 | 0.98 | 1.01 | 0.99 |
+    | 2^21 | 8 | 5673 | 5638 | 6355 | 0.99 | 0.89 | 0.89 |
+    | 2^21 | 12 | 5360 | 5305 | 5950 | 0.99 | 0.90 | 0.89 |
+    | 2^21 | 16 | 6001 | 5753 | 5572 | 0.96 | 1.08 | 1.03 |
+    | 2^21 | 24 | 5618 | 5396 | 5341 | 0.96 | 1.05 | 1.01 |
+    | 2^22 | 1 | 41187 | 40672 | 42371 | 0.99 | 0.97 | 0.96 |
+    | 2^22 | 2 | 28920 | 26677 | 27027 | 0.92 | 1.07 | 0.99 |
+    | 2^22 | 3 | 20188 | 18618 | 18524 | 0.92 | 1.09 | 1.01 |
+    | 2^22 | 4 | 15988 | 15248 | 16083 | 0.95 | 0.99 | 0.95 |
+    | 2^22 | 6 | 12861 | 12542 | 12808 | 0.98 | 1.00 | 0.98 |
+    | 2^22 | 8 | 11616 | 11381 | 13061 | 0.98 | 0.89 | 0.87 |
+    | 2^22 | 12 | 10719 | 10650 | 12019 | 0.99 | 0.89 | 0.89 |
+    | 2^22 | 16 | 12628 | 11849 | 11395 | 0.94 | 1.11 | 1.04 |
+    | 2^22 | 24 | 10885 | 10682 | 11235 | 0.98 | 0.97 | 0.95 |
+
+    2^22 on 2 and 3 threads 0.92x of `main`'s time, against the C++ library 0.99x and 1.01x (1.07x and 1.09x before); every cell at 2^21 and 2^22 0.87x to 1.04x of the C++ time. A first check of three rounds with `thread_one.rs` (`quick.csv`) gave 0.92x to 0.99x on 1 to 24 threads, 1.01x at 2^22 on 12 threads.
+*   **What is left at 2^22** (2 threads, `perf record`, cycles a call): the copies and twiddles of our pass about 159 M against about 161 M for the C++ pass; the tile transforms about 75 M against 63 M, the gap of the stages themselves (B96). `Dif8` and `Dif16` tiles took 1.07x to 1.30x of `Dif4`'s time at 2^22 on 2 to 4 threads (three rounds of `thread_one.rs` with `TILE`), so the class stays.
+*   **Not claimed:** the real FFT (its half plan from 2^22 runs this path; not measured); the inverse; other machines.
