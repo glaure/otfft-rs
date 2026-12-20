@@ -1680,3 +1680,10 @@ D146: the twiddle setup of the middle radix-8 stage without bounds checks and br
 *   **Decision:** `avx2::radix8_mid` reads the eight twiddle factors of each `p` through a raw pointer (no bounds checks; the indices are below the asserted length of the table) and conjugates them for the inverse by a sign vector made once per call, not by a branch per factor. Same values, so the same bits (with the sign of the forward and the inverse swapped three tests of `tests/dft.rs` fail).
 *   **Why:** at stride 8 (2^8, 2^9) the inner loop of the stage runs only twice per `p`, so the setup of the factors was about half of the stage's instructions (B95). With the change `Dif8` at 2^9, a default plan, takes 0.97x of its time (B95).
 *   **Limit:** at 2^8 no gain: the setup still broadcasts every factor into two vectors and keeps them on the stack. A table of the factors per stage, as the C++ OTFFT's, is the next step and is not done. Measured on one machine (Ryzen 9 3900X).
+
+
+D147: no table of the factors of the stride-8 radix-8 stage
+-----------------------------------------------------------
+*   **Decision:** the middle radix-8 stage keeps reading its factors from the plan's table (D146); no table per stage is built, as D146 had named as the next step.
+*   **Why:** a prototype with a table of ready vectors for the stride-8 stage (B96) removed about 240 of 5,400 instructions per call at 2^8 and no cycles, and took 1.11x of the time at 2^7. Both libraries run about 3.3 to 3.5 instructions per cycle there, so the setup is not the limit; the remaining gap at 2^7 to 2^9 is the floating-point work, which the C++ library does with fused multiply-add and another factoring of the radix-8 butterfly. Either would change the bits against the scalar stages, which the default instruction sets keep (D24).
+*   **Limit:** measured on one machine (Ryzen 9 3900X), without port counters.
