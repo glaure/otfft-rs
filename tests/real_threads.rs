@@ -106,8 +106,9 @@ fn every_class_on_threads_gives_the_plain_result() {
 }
 
 /// D118: `with_threads` runs on two or more threads from `RealFft::THREADS_MIN_LEN` (2^18) with
-/// `RealFft::min_threads`, that of the half plan; 0 threads, fewer threads and shorter lengths keep the
-/// plain plan, 2^17 included, although its half plan alone would take threads.
+/// `RealFft::min_threads`, that of the half plan, except 6 at 2^18 where the half plan takes 5 (D149);
+/// 0 threads, fewer threads and shorter lengths keep the plain plan, 2^17 included, although its half plan
+/// alone would take threads.
 #[test]
 fn with_threads_follows_the_half_plan() {
     let min = RealFft::THREADS_MIN_LEN;
@@ -119,6 +120,8 @@ fn with_threads_follows_the_half_plan() {
     assert!(ComplexFft::new(1 << 16).unwrap().with_threads(24).is_two_phase());
     assert!(!RealFft::new(1 << 17).unwrap().with_threads(24).is_two_phase());
     assert!(!RealFft::new(min).unwrap().with_threads(4).is_two_phase());
+    assert!(ComplexFft::new(1 << 17).unwrap().with_threads(5).is_two_phase());
+    assert!(!RealFft::new(min).unwrap().with_threads(5).is_two_phase());
     assert!(!RealFft::new(1 << 19).unwrap().with_threads(2).is_two_phase());
     assert_eq!(RealFft::new(1 << 19).unwrap().with_threads(3).threads(), 3);
     let plan = RealFft::new(min).unwrap().with_threads(6);

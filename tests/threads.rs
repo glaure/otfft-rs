@@ -92,11 +92,12 @@ fn large_threaded_transform_matches_the_direct_sum_and_round_trips() {
 #[test]
 fn with_threads_chooses_where_two_phase_pays() {
     let plan = |n: usize, t: usize| ComplexFft::new(n).unwrap().with_threads(t);
-    // two or more threads (D117): 6 at 2^16 and 2^17, 3 at 2^18, 2 from 2^19, none below 2^16
+    // two or more threads (D117, D149): 4 at 2^16, 5 at 2^17, 3 at 2^18, 2 from 2^19, none below 2^16
     assert!(!plan(1 << 15, 24).is_two_phase());
-    assert!(!plan(1 << 16, 5).is_two_phase());
-    assert_eq!(plan(1 << 16, 6).threads(), 6);
+    assert!(!plan(1 << 16, 3).is_two_phase());
+    assert_eq!(plan(1 << 16, 4).threads(), 4);
     assert!(!plan(1 << 17, 4).is_two_phase());
+    assert_eq!(plan(1 << 17, 5).threads(), 5);
     assert_eq!(plan(1 << 17, 12).threads(), 12);
     assert!(!plan(1 << 18, 2).is_two_phase());
     assert_eq!(plan(1 << 18, 3).threads(), 3);
@@ -116,8 +117,8 @@ fn with_threads_chooses_where_two_phase_pays() {
     assert_eq!(plan(1 << 20, 0).threads(), 1);
     assert_eq!(ComplexFft::THREADS_MIN_LEN, 1 << 16);
     assert_eq!(ComplexFft::min_threads(1 << 15), None);
-    assert_eq!(ComplexFft::min_threads(1 << 16), Some(6));
-    assert_eq!(ComplexFft::min_threads(1 << 17), Some(6));
+    assert_eq!(ComplexFft::min_threads(1 << 16), Some(4));
+    assert_eq!(ComplexFft::min_threads(1 << 17), Some(5));
     assert_eq!(ComplexFft::min_threads(1 << 18), Some(3));
     assert_eq!(ComplexFft::min_threads(1 << 19), Some(2));
     assert_eq!(ComplexFft::SERIAL_TWO_PHASE_LEN, (1 << 19)..=(1 << 22));

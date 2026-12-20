@@ -580,15 +580,17 @@ impl ComplexFft {
     pub const THREADS_MIN_LEN: usize = 1 << 16;
 
     /// The fewest threads (two or more) with which `with_threads` runs a power-of-two length `n` as a
-    /// two-phase transform, where that measured faster than the plain plan (D117, B71): 6 at 2^16 and 2^17,
-    /// 3 at 2^18, 2 from 2^19; `None` below `THREADS_MIN_LEN`, where threads never paid.
+    /// two-phase transform, where that measured faster than the plain plan (D117, B71; D149, B98): 4 at 2^16,
+    /// 5 at 2^17, 3 at 2^18, 2 from 2^19; `None` below `THREADS_MIN_LEN`, where threads never paid.
     pub const fn min_threads(n: usize) -> Option<usize> {
         if n >= 1 << 19 {
             Some(2)
         } else if n >= 1 << 18 {
             Some(3)
+        } else if n >= 1 << 17 {
+            Some(5)
         } else if n >= Self::THREADS_MIN_LEN {
-            Some(6)
+            Some(4)
         } else {
             None
         }
