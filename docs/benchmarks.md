@@ -2634,3 +2634,42 @@ B87: the real forward transform: the split with a constant scale, the input read
     | real inv | 1.19 | 1.08* | 1.02* | 0.78* | 1.24* | 1.02* | 0.93 |
 *   **Reading:** the real forward transform takes 0.82x to 0.95x of its time from 2^6 to 2^13 (2^7 0.82x, 2^8 0.85x, where both changes apply); 2^4 and 2^5 (1.02x), whose split is scalar, do not change. Against the C++ library 1.19x to 1.31x from 2^7 to 2^12 (B86: 1.25x to 1.50x). In (2) the cells whose plans run the register transform of 32 or a straight-line one (complex 2^5, real 2^4 to 2^6), which this change does not touch, are off from B86 by up to 0.5 (complex 2^5 1.71x, real inverse 2^4 1.77x): the per-process effect of B86's *Odd*, so they are not read here.
 *   **Not claimed:** other machines; the inverse (not changed); plans from `with_kernel_isa` (their half plans copy the input, as before).
+
+
+B88: the AVX2 radix-2 last stage (D140)
+---------------------------------------
+*   **Machine and compiler:** as B82; `main` at 9b6aee2 against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b88/dif8_probe.rs` with the kernel `new` (`ComplexFft::new(n)`, forward, `Scale::None`, data at a page start) and `real_probe.rs` (`RealFft::new(n)` `process_fwd`, `Scale::None`), examples of `otfft-bench-core` not kept there, each 0.4 s per length on CPU 2, built from `main` and from the change and run alternately, five rounds; `python -I summarize.py ab.txt` (medians). Before: `perf record` of `real_probe` at 2^8, 2^10 and 2^12 for both libraries.
+*   **Found** (before the change): at 2^12 the real forward transform spent 12.6% of its cycles in `ComplexFft::radix2`, the last stage of its 2048-point `Dif4` half plan (six stages, so out of place into the data). Its hot loop was the scalar remainder of the compiled loop, one complex value per step with three bounds checks; there was no AVX2 form. The same stage ends every default `Dif4` plan of odd `log2(N)` (2^11 to 2^17), in place when the stage count is odd (D136).
+*   **Result:**
+    
+    complex
+    
+    | N | main, us | change, us | change / main |
+    |--:|--:|--:|--:|
+    | 2^10 | 1.78 | 1.79 | 1.01 |
+    | 2^11 | 4.53 | 4.20 | 0.93 |
+    | 2^12 | 8.38 | 8.36 | 1.00 |
+    | 2^13 | 20.46 | 18.43 | 0.90 |
+    | 2^14 | 41.71 | 42.24 | 1.01 |
+    | 2^15 | 109.75 | 103.56 | 0.94 |
+    | 2^16 | 219.72 | 219.40 | 1.00 |
+    | 2^17 | 521.57 | 473.81 | 0.91 |
+    
+    real
+    
+    | N | main, us | change, us | change / main |
+    |--:|--:|--:|--:|
+    | 2^10 | 1.15 | 1.17 | 1.02 |
+    | 2^11 | 2.66 | 2.65 | 1.00 |
+    | 2^12 | 6.33 | 6.13 | 0.97 |
+    | 2^13 | 12.00 | 11.97 | 1.00 |
+    | 2^14 | 27.79 | 27.34 | 0.98 |
+    | 2^15 | 58.28 | 58.64 | 1.01 |
+    | 2^16 | 135.44 | 132.69 | 0.98 |
+    | 2^17 | 280.44 | 282.03 | 1.01 |
+    | 2^18 | 659.80 | 611.31 | 0.93 |
+
+*   **Reading:** the complex transform takes 0.90x to 0.94x of its time at 2^11, 2^13, 2^15 and 2^17, the lengths whose default plan ends with the radix-2 stage; the even powers do not run it and stay within noise (1.00x to 1.01x). The real forward transform runs it in its half plan at 2^12, 2^14, 2^16 and 2^18: 0.93x to 0.98x there, the others 1.00x to 1.02x. The fastest single runs agree except at real 2^18 (0.96x) and complex 2^17 (0.85x), so those two cells are noisier than the rest.
+*   **Also seen, not changed here:** in the same profiles our AVX2 split of the real forward transform took about 1.1x to 1.2x the time of the C++ `splitForward`, which has the same loop. LLVM compiles our half swap (`_mm256_permute2f128_pd` of one register with itself) to `vpermpd`, where the C++ build has `vperm2f128`. Forcing `vperm2f128` with inline assembly gave the real forward transform 0.95x to 0.97x of its time at 2^8 to 2^12 (three rounds, not saved), but that is a separate change.
+*   **Not claimed:** other machines; the inverse; the scaled forms (they run the same loop with one product more); the comparison with the C++ library (not run again).
