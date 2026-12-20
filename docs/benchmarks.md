@@ -2803,3 +2803,29 @@ B91: the short real transforms: a packed split up to 32, the inverse without pie
 *   **Reading:** the forward transform takes 0.83x of its time at 2^3 and 0.85x at 2^4 (1.19x of the C++ time at 2^4, was 1.40x); the inverse 0.63x to 0.75x at 2^3 to 2^5 and 0.95x to 0.96x at 2^6 to 2^8, so at 2^3 to 2^8 it is at or below the C++ time (0.81x to 1.01x). From 2^9 both stay within 0.98x to 1.02x.
 *   **Code placement:** the forward transform at 2^5 (and 2^6) depends on where the linker puts the code. One build of this change (the packed split without the inverse change) ran 2^5 in 37.6 to 44.3 ns, the final one in 49 ns, with the same instructions per call (673 to 675), and `main` is in the slow state too (48.5 ns). With the address randomisation off (`setarch -R`) and the stack moved in steps of 512 bytes the final build stays at 49 ns; rebuilt with `-C llvm-args=-align-all-functions=6` it runs 2^5 in 38.7 to 39.5 ns but 2^6 in 92 to 100 ns (80 ns without). So the 2^5 and 2^6 cells of B82 to B90 carry up to about 25% of layout, in either direction; Rust has no stable way to align one function (`#[align]` is not available on rustc 1.100). The 2^5 forward cell is not read here.
 *   **Not claimed:** other machines; the scaled forms (the same loops, one product more); the forward transform at 2^5 and 2^6 (code placement, above). The AVX2 pairs for 16 and 32 were tried and are slower (2^4 45.6 ns against 36.1 ns on `main`), as the C++ library found below 64; a one-piece forward split on one thread from 2^6 was tried and dropped: 0.96x to 0.98x at 2^7 to 2^10 but slower at 2^5 and 2^6 in that build.
+
+
+B92: the middle radix-4 stage in the C++ store order (D143)
+-----------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 396b182 against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b92/dif8_probe.rs` with the kernel `new` (`ComplexFft::new(n)`, forward, `Scale::None`, data at a page start) built from `main` and from the change, and `cpp_probe.rs` (the C++ OTFFT's `fwd0`, AVX2 backend, rc4), examples of `otfft-bench-core` not kept there, 0.3 s per length on CPU 2; the three run in turn, five rounds; `python -I summarize.py ab.txt` (medians). Before: `perf record` of both probes at 2^8, 2^10 and 2^14, and every class at 2^8 to 2^16 with the probe's kernel argument.
+*   **Found** (before the change): at 2^10 both libraries run `Dif4`; our three middle stages took about 355 ns each, the C++ `fwdcore<256, 4>`, `<64, 16>` and `<16, 64>` 409, 273 and 268 ns. The C++ stage handles four butterflies `q` to `q + 3` per step for `s >= 4` and stores each output stream's two vectors one after the other, as its radix-8 stage (D137); ours handled two per step.
+*   **Result:**
+    | N | main, ns | change, ns | C++, ns | change / main | main / C++ | change / C++ |
+    |--:|--:|--:|--:|--:|--:|--:|
+    | 2^6 | 59.0 | 59.1 | 58.7 | 1.00 | 1.01 | 1.01 |
+    | 2^7 | 146.6 | 147.5 | 124.7 | 1.01 | 1.18 | 1.18 |
+    | 2^8 | 381.2 | 369.0 | 299.3 | 0.97 | 1.27 | 1.23 |
+    | 2^9 | 740.5 | 742.3 | 637.5 | 1.00 | 1.16 | 1.16 |
+    | 2^10 | 1778.0 | 1705.4 | 1589.3 | 0.96 | 1.12 | 1.07 |
+    | 2^11 | 4171.3 | 4012.3 | 3371.0 | 0.96 | 1.24 | 1.19 |
+    | 2^12 | 8323.9 | 7996.5 | 8658.8 | 0.96 | 0.96 | 0.92 |
+    | 2^13 | 18607.5 | 17680.8 | 18220.8 | 0.95 | 1.02 | 0.97 |
+    | 2^14 | 40582.7 | 38745.7 | 39568.2 | 0.95 | 1.03 | 0.98 |
+    | 2^15 | 104227.1 | 101572.9 | 83732.9 | 0.97 | 1.24 | 1.21 |
+    | 2^16 | 217521.9 | 209439.3 | 196328.6 | 0.96 | 1.11 | 1.07 |
+    | 2^17 | 470919.5 | 454517.5 | 501915.7 | 0.97 | 0.94 | 0.91 |
+
+*   **Reading:** the default complex plans take 0.95x to 0.97x of their time at 2^8 and 2^10 to 2^17, all `Dif4`; 2^6, 2^7 and 2^9 (`Dif8`, `Dif16`) do not run the stage and stay at 1.00x to 1.01x. In this probe the change is at or below the C++ time at 2^6 and 2^12 to 2^14 and 2^17 (0.91x to 1.01x), and 1.07x to 1.23x at 2^7 to 2^11, 2^15 and 2^16.
+*   **Classes** (with the change, two passes, ns): our `Dif8` is faster than `Dif4` only at 2^9 (742 against 807) and 2^15 (98,000 to 101,000 against 99,800 to 104,900); `Dif16` is the slowest from 2^9 (D120's stack arrays). The C++ library runs `Dif8` at 2^8 and 2^14 and `Dif4` at 2^10.
+*   **Not claimed:** other machines; the inverse (the same loop with the other sign of `i`); the comparison over the sweep of B82, whose ratios at 2^13 and 2^14 (1.20x, 1.21x in B90) differ from this probe's (the two harnesses differ in buffers and timing; the difference is not investigated here).

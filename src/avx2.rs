@@ -176,6 +176,29 @@ macro_rules! stages {
                 let (w1r, w1i) = (_mm256_set1_pd(w1.re), _mm256_set1_pd(w1.im));
                 let (w2r, w2i) = (_mm256_set1_pd(w2.re), _mm256_set1_pd(w2.im));
                 let (w3r, w3i) = (_mm256_set1_pd(w3.re), _mm256_set1_pd(w3.im));
+                if s.is_multiple_of(4) {
+                    // four butterflies `q` to `q + 3` per step, each output stream's two vectors stored one
+                    // after the other, as the C++ OTFFT's stage and `radix8_mid` (D137, D143)
+                    for q in (0..s).step_by(4) {
+                        // Indices are below `s * n = total`: `q + 3 < s`, `p + 3 * m < n`.
+                        // SAFETY: in bounds by the assertion on the lengths, see above.
+                        unsafe {
+                            let at = |j: usize, h: usize| load(sp.add(q + h + s * (p + j * m)));
+                            let [a0, a1, a2, a3] = dft4(at(0, 0), at(1, 0), at(2, 0), at(3, 0), inverse);
+                            let [b0, b1, b2, b3] = dft4(at(0, 2), at(1, 2), at(2, 2), at(3, 2), inverse);
+                            let o = q + s * (4 * p);
+                            store(dp.add(o), a0);
+                            store(dp.add(o + 2), b0);
+                            store(dp.add(o + s), mul(a1, w1r, w1i));
+                            store(dp.add(o + s + 2), mul(b1, w1r, w1i));
+                            store(dp.add(o + 2 * s), mul(a2, w2r, w2i));
+                            store(dp.add(o + 2 * s + 2), mul(b2, w2r, w2i));
+                            store(dp.add(o + 3 * s), mul(a3, w3r, w3i));
+                            store(dp.add(o + 3 * s + 2), mul(b3, w3r, w3i));
+                        }
+                    }
+                    continue;
+                }
                 for q in (0..s).step_by(2) {
                     // Indices are below `s * n = total`: `q + 1 < s`, `p + 3 * m < n`.
                     // SAFETY: in bounds by the assertion on the lengths, see above.
