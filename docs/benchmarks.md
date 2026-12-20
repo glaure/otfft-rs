@@ -2897,3 +2897,38 @@ B94: the probe with a scratch_len() work space; Dif8 for ComplexFft::new at 2^15
 
 *   **Reading:** (1) with a `scratch_len()` work space the ratios to the C++ library are those of B92 within 0.03 at every length: the gaps of B92 are not an artefact of its placement. (2) `ComplexFft::new` at 2^15 takes 0.92x of its time (1.09x of the C++ time, was 1.19x); 2^14 and 2^16 and the real transform of 2^16, whose half plan keeps `Dif4`, stay within noise (1.00x to 1.02x).
 *   **Not claimed:** other machines (on the i7-1165G7 the classes ranked differently before, D129); the complex inverse; plans from `with_tuning` without an entry for 2^15 (they keep `Dif4`).
+
+
+B95: the twiddle setup of the middle radix-8 stage without bounds checks and branch (D146)
+------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at d1598d4 against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b95/dif8_probe.rs` (the probe of B94, not kept in `examples/`) with the kernels `Dif8` and `new` and the work space `pad`, forward, `Scale::None`, 0.25 s per length on CPU 2, built from `main` and from the change and run alternately, five rounds; `python -I summarize.py ab.txt` (medians). Before: `perf stat` and `perf record -e instructions` of the probe and of `cpp_probe.rs` (B92) at 2^8, and our `Avx2Fma` stages (`PROBE_FMA=1`) at 2^7 to 2^11.
+*   **Found** (before the change, 2^8, `Dif8`, per call): otfft-rs 1,548 cycles and 5,465 instructions, the C++ OTFFT 1,297 and 4,265, with about the same loads (1,156 against 1,067) and stores (626 against 613). By function, instructions: our first stage about 2,260 (C++ 1,930), the middle stage about 2,330 (C++ 1,660), the last about 720 (C++ 600). The middle stage at 2^8 has `s = 8`, so its inner loop (207 instructions for four butterflies) runs twice per `p`, and the setup of the eight twiddle factors of each `p` took about 205 instructions (reads with bounds checks, a branch for the inverse, 16 broadcasts, stored to the stack for the inner loop); the C++ stage reads its factors as seven ready vectors from a table per stage. Our `Avx2Fma` stages take 0.90x to 0.97x of the `Avx2` time there, still 1.15x to 1.2x of the C++ time, so FMA is not the main difference.
+*   **Result:**
+    
+    `Dif8`
+    
+    | N | main, ns | change, ns | change / main |
+    |--:|--:|--:|--:|
+    | 2^8 | 356.2 | 357.3 | 1.00 |
+    | 2^9 | 746.2 | 722.7 | 0.97 |
+    | 2^10 | 1873.4 | 1868.1 | 1.00 |
+    | 2^12 | 8663.7 | 8730.1 | 1.01 |
+    | 2^14 | 43771.5 | 41183.1 | 0.94 |
+    | 2^15 | 88653.9 | 87389.3 | 0.99 |
+    | 2^16 | 218129.1 | 214717.0 | 0.98 |
+    
+    the default plan (`new`)
+    
+    | N | main, ns | change, ns | change / main |
+    |--:|--:|--:|--:|
+    | 2^8 | 375.7 | 360.0 | 0.96 |
+    | 2^9 | 745.1 | 721.8 | 0.97 |
+    | 2^10 | 1721.2 | 1724.5 | 1.00 |
+    | 2^12 | 7977.1 | 7955.4 | 1.00 |
+    | 2^14 | 38461.6 | 37746.9 | 0.98 |
+    | 2^15 | 91314.2 | 90603.3 | 0.99 |
+    | 2^16 | 195179.9 | 194521.1 | 1.00 |
+
+*   **Reading:** `Dif8` and the default plan at 2^9 (a `Dif8` plan) take 0.97x of their time; the other lengths stay within noise (0.94x to 1.01x; the default plans at 2^8, 2^10 and from 2^12 do not run the stage, `Dif4`, so their 0.96x to 1.00x is noise). At 2^8 the stage is not faster: its setup still makes 16 broadcasts and keeps them on the stack.
+*   **Not claimed:** other machines; the inverse (the same loop, its sign from the vector).

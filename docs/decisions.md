@@ -1673,3 +1673,10 @@ D145: ComplexFft::new takes Dif8 at 2^15, the plans inside other plans keep Dif4
 *   **Why:** with a work space off the data's 4 KB grid (a `scratch_len()` buffer, D124) `Dif8` at 2^15 (five stages) is faster than `Dif4` (eight), as the C++ OTFFT, which runs `Dif8` there: `new` takes 0.92x of its time, 1.09x of the C++ time (B94, was 1.19x). The real FFT's half plan has its work space on the grid (the upper half of the output, D125), where `Dif8` was 1.15x slower at 2^16 (B94); the other inner plans were not measured with `Dif8`, so they keep the class they had.
 *   **Rejected:** `Dif8` at 2^15 in `default_for_isa` (the first version): the real transform of 2^16 took 1.15x to 1.16x of its time.
 *   **Limit:** measured on one machine (Ryzen 9 3900X); the complex inverse is not measured.
+
+
+D146: the twiddle setup of the middle radix-8 stage without bounds checks and branch
+------------------------------------------------------------------------------------
+*   **Decision:** `avx2::radix8_mid` reads the eight twiddle factors of each `p` through a raw pointer (no bounds checks; the indices are below the asserted length of the table) and conjugates them for the inverse by a sign vector made once per call, not by a branch per factor. Same values, so the same bits (with the sign of the forward and the inverse swapped three tests of `tests/dft.rs` fail).
+*   **Why:** at stride 8 (2^8, 2^9) the inner loop of the stage runs only twice per `p`, so the setup of the factors was about half of the stage's instructions (B95). With the change `Dif8` at 2^9, a default plan, takes 0.97x of its time (B95).
+*   **Limit:** at 2^8 no gain: the setup still broadcasts every factor into two vectors and keeps them on the stack. A table of the factors per stage, as the C++ OTFFT's, is the next step and is not done. Measured on one machine (Ryzen 9 3900X).
