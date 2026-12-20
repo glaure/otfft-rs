@@ -3135,3 +3135,26 @@ B98: the fewest threads at 2^16 and 2^17 after D148 (D149)
 
 *   **Reading:** with the pool and placement of D148 the two-phase plan is faster than the plain plan at 2^16 from 4 threads (0.94x on 4, 0.69x on 5, every round) and at 2^17 from 5 (0.95x, 4 of 5 rounds); with fewer it stays slower (1.04x at 2^16 on 3, 1.14x at 2^17 on 4). At 2^15 it pays only on 12 threads (0.94x) and loses on 24 (1.06x), so `THREADS_MIN_LEN` stays 2^16. The real FFT of 2^18 on 5 threads with a two-phase half plan takes 0.98x of the time forward and 1.11x inverse (no round faster), so it keeps 6. After the change `with_threads` takes 0.84x of the C++ time at 2^16 on 5 threads and 0.97x on 4.
 *   **Not claimed:** other machines; 2^17 on 5 threads is a small gain (0.95x).
+
+B99: the two-phase transform at 2^19 on 4 threads, phase by phase against the C++ OTFFT (no change)
+---------------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at eb95738, with temporary instrumentation that is not kept (see the header of `docs/benchmark-data/2026-12-20-ryzen3900x-b99/thread_one.rs`). The C++ side is `docs/benchmark-data/2026-12-20-ryzen3900x-b99/phase.cpp`: `Pass<19, 10, 4, false>::run` of `otfft_twophase.h` (DEWETRON `origin/master` at 990a1c8) copied with a switch that skips one phase and a timer on thread 0, built with the AVX2 backend's flags of B85 and `-Isrc -Iinc`; run as `OMP_NUM_THREADS=4 phase 19 PHASE SECONDS`.
+*   **Question:** why 2^19 on 4 to 6 threads stays at 1.16x to 1.30x of the C++ time after D148 (B97).
+*   **Shapes** (`OTFFT_SHAPE`, three rounds of 0.5 s on 4, 6 and 8 threads): every shape from `(2^9, 4)` to `(2^10, 16)` took 1.2x to 1.4x of the C++ time; the default `(2^9, 16)` is among the fastest (1,978 to 2,032 us on 4 threads, C++ 1,586 to 1,642). The C++ shape `(2^10, 4)` took 2,182 to 2,338 us. Tiles of `Dif8` and `Dif16` were 1.03x to 1.25x of `Dif4`'s time.
+*   **Phases** (`(2^10, 4)` in both, 4 threads, buffers on a 64-byte line, two runs of 1 s): phase 1 alone 499 to 518 us against 620 to 637 for the C++ pass, phase 2 alone 565 to 608 against 566 to 578. In a full run the C++ phases take about 800 and 750 us (thread 0's split, 1,549 to 1,578 us a call); ours about 820 to 960 and 730 to 990 (per-thread times; 2,049 to 2,218 us a call). The threads start within 13 us of the call and leave the barrier within about 40 us of the last arrival.
+*   **Cache fills per call** (`ls_refills_from_sys`, 1.5 s each):
+
+    | run | time, us | from L3 | from DRAM |
+    |--|--:|--:|--:|
+    | C++, full | 1,578 | 328k | 42k |
+    | otfft-rs `(2^10, 4)`, full | 2,105 | 200k | 130k |
+    | C++, phase 1 alone | 627 | 229k | 7k |
+    | otfft-rs, phase 1 alone | 496 | 224k | 1k |
+    | C++, phase 2 alone | 569 | 137k | 0k |
+    | otfft-rs, phase 2 alone | 573 | 135k | 1k |
+
+    Sampling the DRAM fills (`perf record -e ls_refills_from_sys.ls_mabresp_lcl_dram`) puts 91% of ours in the gather and scatter copies of the closure, on the 64-byte pieces of the strided rows (the stores and their loads), and 8.5% in phase 2's reads of `y`.
+*   **Ruled out, each measured:** the thread placement (both restricted to one CPU in each of four L3 groups: C++ 1,545 to 1,563 us, ours 1,922 to 1,936; the C++ pass with OpenMP places one per L3 group 1,562 to 1,576, unpinned 1,535 to 1,555); our caller thread moving (the same); the work space off the 4 KB grid (a scratch buffer of exactly `n` values: the same time); page faults (105 per call at 2^19 against 6.8 for the C++ library, from the tiles allocated per call; tiles kept per thread: 9 per call, the same time and DRAM fills); the copies as calls of `memmove` (pieces of 8 and 16 copied as arrays: 2^19 the same, 2^20 slower); TLB misses (the C++ library has more, 513 million against 205 million in 2 s). Built for the machine (`-C target-cpu=native`), `(2^10, 4)` took about 1,960 us instead of 2,200, the default shape the same, and the DRAM fills did not fall.
+*   **Also seen:** on one die (CPUs 0, 1, 3, 4) ours took 1,748 us with 85k DRAM fills, the C++ pass 1,566 us with 67k; the C++ pass does not depend on how the threads are spread, ours does. The C++ pass with tiles allocated per call, as ours did, took 5,833 us on four L3 groups and 1,925 on one die (cause not looked into).
+*   **Reading:** each phase alone is as fast as the C++ one or faster; run one after the other, ours read about three times as many lines from DRAM, at the stores of the strided copies, where the C++ pass finds them in an L3. Why is not found; the order and the split of the work over the threads are the same in both.
+*   **Not claimed:** a cause; other lengths; other machines. Single runs unless a range is given.
