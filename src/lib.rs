@@ -730,10 +730,13 @@ impl ComplexFft {
             Scale::Unitary => Some(1.0 / (self.n as f64).sqrt()),
         };
         let inverse = dir == Direction::Inverse;
+        // the one-function transforms read `src` in their first stage (D139); `small_simd` is x86-64 only
+        #[cfg(target_arch = "x86_64")]
         if self.small_simd && self.n >= 64 {
-            // the one-function transforms read `src` in their first stage (D139)
             self.small_simd(Some(src), x, inverse, factor);
-        } else if self.bluestein.is_some() || self.straight || self.small_simd || self.n < 4 {
+            return Ok(());
+        }
+        if self.bluestein.is_some() || self.straight || self.small_simd || self.n < 4 {
             x.copy_from_slice(src);
             self.stockham(x, y, dir, factor);
         } else if let Some(t) = &self.threaded {
