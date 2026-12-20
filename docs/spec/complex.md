@@ -170,7 +170,7 @@ Rules
     `kernel()` returns it (`None` for a mixed-radix plan). `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
     up to 2^19, `Dif8` otherwise (D40); with AVX2, 2^6 and 2^9 take `Dif8` (D119) and 2^7 `Dif16` (D120:
     `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). A `Dif8` plan with AVX2 from 16,
-    and a `Dif16` plan from 32, to 2^16 keeps a table for its first stage (`the_first_stage_table_is_filled_where_its_stage_runs`
+    and a `Dif16` plan from 32, to 2^16 keeps a table for its first stage, its rows padded by 8 values (D135: `the_first_stage_table_is_filled_where_its_stage_runs`
     in `src/lib.rs`); above that it builds those factors from the plan's table
     (`dif8_and_dif16_above_the_first_stage_table_match_the_direct_sum`). Every
     class (`Kernel::ALL`: `Dif4`, `Dif8`, `Dif16`, `Dit4`, `Dit8`, `Dit16`) gives the result of CFFT-2 and CFFT-3 in every bin, for lengths 1 to
@@ -179,6 +179,11 @@ Rules
     `large_lengths_of_every_log2_remainder_match_the_direct_sum`,
     `new_uses_the_default_kernel_and_with_kernel_refuses_bad_lengths`,
     `the_default_class_depends_on_the_instruction_set_and_the_length`)
+*   **CFFT-21** `[done]` A `Dif` class whose stages would leave the result in the work space (an odd
+    number of stages) runs its last stage in place in the data instead, with no copy back, where that
+    stage has an in-place form: the radix-2 last stage with every instruction set, the radix-4 and radix-8
+    last stages with AVX2 (D136). The result keeps the bits of the scalar stages, with a work space of
+    `len()` or of `scratch_len()` values (`the_last_stage_in_place_keeps_the_scalar_bits` in `tests/dft.rs`).
 *   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28), `Isa::Neon` (D34, AArch64 only),
     `Isa::Avx2` or `Isa::Avx2Fma` (AVX2 and FMA, D24). `with_kernel_isa(n, kernel, isa)` picks it and returns
     `Error::IsaUnavailable(isa)` if the CPU lacks it; `new` and `with_kernel` use `Isa::detect()`

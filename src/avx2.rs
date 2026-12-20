@@ -295,11 +295,35 @@ macro_rules! stages {
             inverse: bool,
             k: f64,
         ) {
-            let kv = _mm256_set1_pd(k);
             assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 4 * s && dst.len() >= 4 * s);
-            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            // SAFETY: both slices hold `4 * s` values (asserted) and are distinct (one is `&mut`).
+            unsafe { radix4_last_raw::<SCALE>(src.as_ptr(), dst.as_mut_ptr(), s, inverse, k) }
+        }
+
+        /// `radix4_last` in place in `x` (D136): each group of four reads all its inputs before it writes
+        /// its outputs to the same four places.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix4_last_in_place<const SCALE: bool>(x: &mut [Complex], s: usize, inverse: bool, k: f64) {
+            assert!(s >= 2 && s.is_multiple_of(2) && x.len() >= 4 * s);
+            let p = x.as_mut_ptr();
+            // SAFETY: `x` holds `4 * s` values (asserted); `p` is the one pointer to it used for both.
+            unsafe { radix4_last_raw::<SCALE>(p, p, s, inverse, k) }
+        }
+
+        /// The loop of `radix4_last`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `s` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `4 * s` values; the two are equal or the ranges do not overlap (each
+        /// group of four loads all its inputs before it stores to the same indices).
+        #[target_feature(enable = $features)]
+        unsafe fn radix4_last_raw<const SCALE: bool>(sp: *const Complex, dp: *mut Complex, s: usize, inverse: bool, k: f64) {
+            let kv = _mm256_set1_pd(k);
             for q in (0..s).step_by(2) {
-                // SAFETY: `q + 1 < s`, so every index is below `4 * s`, the asserted length.
+                // SAFETY: `q + 1 < s`, so every index is below `4 * s`, the length the caller guarantees.
                 unsafe {
                     let o = dft4(
                         load(sp.add(q)),
@@ -371,15 +395,17 @@ macro_rules! stages {
             assert!(n >= 16 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
             let span = n / 8; // even
             let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-            if table.len() == 7 * span {
+            // the rows of `table` are `row` values apart, `span` and a pad (D135)
+            let row = table.len() / 7;
+            if !table.is_empty() && table.len() == 7 * row && row >= span {
                 let tp = table.as_ptr();
                 let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
                 for t in (0..span).step_by(2) {
                     // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `8 * span = n`.
                     let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
                     let tw = |rr: usize, v: __m256d| {
-                        // SAFETY: `(rr - 1) * span + t + 1 < 7 * span`, the checked length of `table`.
-                        let w = unsafe { load(tp.add((rr - 1) * span + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
+                        // SAFETY: `(rr - 1) * row + t + 1 < 6 * row + span <= 7 * row`, the checked length of `table`.
+                        let w = unsafe { load(tp.add((rr - 1) * row + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
                         // as `twiddle_pair`: the real parts and the imaginary parts doubled, the inverse conjugated
                         let (wr, wi) = (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg));
                         mul(v, wr, wi)
@@ -428,7 +454,9 @@ macro_rules! stages {
             let n = twiddle.len();
             assert!(n >= 32 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
             let span = n / 16; // even
-            let with_table = table.len() == 15 * span;
+            // the rows of `table` are `row` values apart, `span` and a pad (D135)
+            let row = table.len() / 15;
+            let with_table = !table.is_empty() && table.len() == 15 * row && row >= span;
             let (sp, dp, tp) = (src.as_ptr(), dst.as_mut_ptr(), table.as_ptr());
             let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
             let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
@@ -440,8 +468,8 @@ macro_rules! stages {
                 let x = |j: usize| unsafe { load(sp.add(j * span + t)) };
                 let tw = |rr: usize, v: __m256d| {
                     let (wr, wi) = if with_table {
-                        // SAFETY: `(rr - 1) * span + t + 1 < 15 * span`, the checked length of `table`.
-                        let w = unsafe { load(tp.add((rr - 1) * span + t)) };
+                        // SAFETY: `(rr - 1) * row + t + 1 < 14 * row + span <= 15 * row`, the checked length of `table`.
+                        let w = unsafe { load(tp.add((rr - 1) * row + t)) };
                         (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg))
                     } else {
                         twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse)
@@ -512,11 +540,35 @@ macro_rules! stages {
             inverse: bool,
             k: f64,
         ) {
-            let kv = _mm256_set1_pd(k);
             assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 8 * s && dst.len() >= 8 * s);
-            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            // SAFETY: both slices hold `8 * s` values (asserted) and are distinct (one is `&mut`).
+            unsafe { radix8_last_raw::<SCALE>(src.as_ptr(), dst.as_mut_ptr(), s, inverse, k) }
+        }
+
+        /// `radix8_last` in place in `x` (D136): each group of eight reads all its inputs before it writes
+        /// its outputs to the same eight places.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix8_last_in_place<const SCALE: bool>(x: &mut [Complex], s: usize, inverse: bool, k: f64) {
+            assert!(s >= 2 && s.is_multiple_of(2) && x.len() >= 8 * s);
+            let p = x.as_mut_ptr();
+            // SAFETY: `x` holds `8 * s` values (asserted); `p` is the one pointer to it used for both.
+            unsafe { radix8_last_raw::<SCALE>(p, p, s, inverse, k) }
+        }
+
+        /// The loop of `radix8_last`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `s` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `8 * s` values; the two are equal or the ranges do not overlap (each
+        /// group of eight loads all its inputs, `dft8` takes them as one array, before it stores).
+        #[target_feature(enable = $features)]
+        unsafe fn radix8_last_raw<const SCALE: bool>(sp: *const Complex, dp: *mut Complex, s: usize, inverse: bool, k: f64) {
+            let kv = _mm256_set1_pd(k);
             for q in (0..s).step_by(2) {
-                // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `8 * s`, the asserted length.
+                // SAFETY: `q + 1 < s`, so every index `q + j s + 1` is below `8 * s`, the guaranteed length.
                 unsafe {
                     let o = dft8(std::array::from_fn(|j| load(sp.add(q + j * s))), inverse);
                     for (r, v) in o.into_iter().enumerate() {

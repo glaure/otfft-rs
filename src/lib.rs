@@ -381,7 +381,8 @@ pub struct ComplexFft {
     /// then get the class `new` picks for the tile length (D111); a plan with a chosen class keeps it there.
     default_kernel: bool,
     /// The twiddle factors of the first stage in AVX2, of radix `R` = 8 (`Dif8`, D119) or 16 (`Dif16`,
-    /// D120): `exp(-2 pi i r t / n)` at `(r - 1) * n / R + t` for `r` in `1..R` and `t` in `0..n / R`, so
+    /// D120): `exp(-2 pi i r t / n)` at `(r - 1) * (n / R + FIRST_PAD) + t` for `r` in `1..R` and `t` in
+    /// `0..n / R` (D135), so
     /// that one 256-bit load gives those of `t` and `t + 1`. Filled for such a plan with AVX2 from `2 R`
     /// to `FIRST_TABLE_MAX`; empty otherwise.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // filled and read with AVX2 only
@@ -467,6 +468,11 @@ impl ComplexFft {
     /// above it the table would cost more memory than the scalar loads it saves are worth.
     const FIRST_TABLE_MAX: usize = 1 << 16;
 
+    /// The values after each row of `first` that no stage reads (D135): rows `n / R + FIRST_PAD` values
+    /// apart, not `n / R`, so that from `n / R = 256` (4 KB) the rows do not all fall into the same set of
+    /// the L1 cache, where they would evict each other and the data's lines.
+    const FIRST_PAD: usize = 8;
+
     /// The radix of the first stage that has a table (`first`) in a plan of class `kernel` with `isa` and
     /// length `n`, if any (D119, D120).
     fn first_table_radix(n: usize, kernel: Kernel, isa: Isa) -> Option<usize> {
@@ -495,7 +501,14 @@ impl ComplexFft {
         let first = match Self::first_table_radix(n, kernel, isa) {
             Some(radix) => {
                 let span = n / radix;
-                (1..radix).flat_map(|r| (0..span).map(move |t| (r, t))).map(|(r, t)| twiddle[r * t]).collect()
+                let row = span + Self::FIRST_PAD;
+                let mut first = vec![Complex::default(); (radix - 1) * row];
+                for r in 1..radix {
+                    for t in 0..span {
+                        first[(r - 1) * row + t] = twiddle[r * t];
+                    }
+                }
+                first
             }
             None => Vec::new(),
         };
@@ -779,6 +792,11 @@ impl ComplexFft {
         let mut s = self.n / top;
         let mut in_x = true; // where the current data is
         while n > 1 {
+            // the last stage, with the data in `x`, runs in place there where it can, not into `y` and a
+            // copy back (D136)
+            if in_x && ext.is_none() && self.last_in_place(x, n, s, radix, inverse, factor) {
+                return;
+            }
             let (src, dst): (&[Complex], &mut [Complex]) =
                 match (in_x, ext.take()) {
                     (true, Some(e)) => (e, &mut *y),
@@ -1329,6 +1347,57 @@ impl ComplexFft {
         self.radix4_last::<SCALE>(src, dst, s, inverse, k);
     }
 
+    /// The last stage of `stockham_pow2` (current length `n` with `n / radix-of-the-stage = 1`, stride `s`)
+    /// in place in `x`, where it has such a form (D136): the radix-2 stage, and with AVX2 the radix-4
+    /// and radix-8 last stages for `s >= 2`. Returns `false`, having done nothing, for any other stage
+    /// (a stage that is not the last, the radix-16 last stage, whose odd half reads its inputs again
+    /// after the even half has stored, and the radix-4 and radix-8 last stages of the other sets).
+    fn last_in_place(&self, x: &mut [Complex], n: usize, s: usize, radix: usize, inverse: bool, factor: Option<f64>) -> bool {
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (radix, inverse); // used by the AVX2 forms only
+        match n {
+            2 => {
+                scaled!(factor, self.radix2_in_place(x, s));
+                true
+            }
+            #[cfg(target_arch = "x86_64")]
+            // `n = 4` is always the radix-4 last stage; `n = 8` is the radix-8 one with radix 8 or 16
+            4 | 8 if s >= 2 && (n == 4 || radix >= 8) => {
+                macro_rules! go {
+                    ($m:ident) => {
+                        // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if `with_kernel_isa` found
+                        // the CPU features of that instruction set.
+                        unsafe {
+                            match (n, factor) {
+                                (4, None) => avx2::$m::radix4_last_in_place::<false>(x, s, inverse, 1.0),
+                                (4, Some(k)) => avx2::$m::radix4_last_in_place::<true>(x, s, inverse, k),
+                                (_, None) => avx2::$m::radix8_last_in_place::<false>(x, s, inverse, 1.0),
+                                (_, Some(k)) => avx2::$m::radix8_last_in_place::<true>(x, s, inverse, k),
+                            }
+                        }
+                    };
+                }
+                match self.isa {
+                    Isa::Avx2 => go!(plain),
+                    Isa::Avx2Fma => go!(fused),
+                    Isa::Scalar | Isa::Sse2 | Isa::Neon => return false,
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `radix2` in place in `x` (D136): the same arithmetic, `x[q]` and `x[q + s]` read before written.
+    fn radix2_in_place<const SCALE: bool>(&self, x: &mut [Complex], s: usize, k: f64) {
+        let (lo, hi) = x[..2 * s].split_at_mut(s);
+        for (a, b) in lo.iter_mut().zip(hi) {
+            let (u, v) = (*a, *b);
+            *a = scale_if::<SCALE>(u + v, k);
+            *b = scale_if::<SCALE>(u - v, k);
+        }
+    }
+
     /// A radix-2 stage with `n = 2`, where the only twiddle factor is 1: the last stage of a
     /// `Dif` class or the first one of a `Dit` class, when `log2(N)` leaves a remainder of 1.
     fn radix2<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, k: f64) {
@@ -1459,9 +1528,9 @@ mod tests {
         }
     }
 
-    /// D119, D120: the table of the first stage is filled for a `Dif8` plan with AVX2 from 16 and a `Dif16`
-    /// plan from 32, to `FIRST_TABLE_MAX`; it holds `exp(-2 pi i r t / n)` at `(r - 1) n / R + t` (`R` the
-    /// radix) and is empty otherwise.
+    /// D119, D120, D135: the table of the first stage is filled for a `Dif8` plan with AVX2 from 16 and a
+    /// `Dif16` plan from 32, to `FIRST_TABLE_MAX`; it holds `exp(-2 pi i r t / n)` at
+    /// `(r - 1) (n / R + FIRST_PAD) + t` (`R` the radix) and is empty otherwise.
     #[test]
     fn the_first_stage_table_is_filled_where_its_stage_runs() {
         for isa in [Isa::Avx2, Isa::Avx2Fma, Isa::Sse2, Isa::Scalar].into_iter().filter(|i| i.is_available()) {
@@ -1475,11 +1544,14 @@ mod tests {
                         Kernel::Dif16 if avx2 && n >= 32 => 16,
                         _ => 0,
                     };
-                    let want = n.checked_div(radix).map_or(0, |span| (radix - 1) * span);
+                    let row = n.checked_div(radix).map_or(0, |span| span + ComplexFft::FIRST_PAD);
+                    let want = radix.saturating_sub(1) * row;
                     assert_eq!(plan.first.len(), want, "{kernel:?} {isa:?} 2^{log2}");
                     for (i, w) in plan.first.iter().enumerate() {
-                        let (r, t) = (i / (n / radix) + 1, i % (n / radix));
-                        assert_eq!(*w, plan.twiddle[r * t]);
+                        let (r, t) = (i / row + 1, i % row);
+                        if t < n / radix {
+                            assert_eq!(*w, plan.twiddle[r * t]);
+                        }
                     }
                 }
             }

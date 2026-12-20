@@ -484,3 +484,41 @@ fn a_padded_scratch_gives_the_same_bits_wherever_it_lies() {
         }
     }
 }
+
+/// D136: the last stage of a `Dif` class runs in place in the data where the stage count is odd (the
+/// radix-2 stage, and with AVX2 the radix-4 and radix-8 last stages); at 2^12 to 2^15, scaled and not,
+/// with a work space of `len()` and of `scratch_len()` values, the result keeps the scalar bits (whose
+/// radix-4 and radix-8 last stages still write into the work space and copy back) and matches the direct
+/// sum at sampled bins.
+#[test]
+fn the_last_stage_in_place_keeps_the_scalar_bits() {
+    for kernel in [Kernel::Dif4, Kernel::Dif8, Kernel::Dif16] {
+        for &isa in Isa::ALL.iter().filter(|i| i.is_available() && **i != Isa::Avx2Fma) {
+            for log_n in 12..=15 {
+                let n = 1usize << log_n;
+                let input = signal(n);
+                for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+                    for scale in [Scale::None, Scale::Length] {
+                        let run = |isa, work: usize| {
+                            let fft = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();
+                            let mut x = input.clone();
+                            let mut scratch = vec![Complex::default(); if work == 0 { fft.len() } else { fft.scratch_len() }];
+                            fft.process(&mut x, &mut scratch, dir, scale).unwrap();
+                            x
+                        };
+                        let scalar = run(Isa::Scalar, 0);
+                        for work in [0, 1] {
+                            assert_eq!(run(isa, work), scalar, "{kernel:?} {isa:?} n={n} {dir:?} {scale:?} work {work}");
+                        }
+                        let k = if scale == Scale::Length { 1.0 / n as f64 } else { 1.0 };
+                        for bin in [0, 1, 7, n / 3, n / 2, n - 1] {
+                            let want = direct_bin(&input, bin, sign);
+                            let want = Complex::new(want.re * k, want.im * k);
+                            assert!((scalar[bin] - want).abs() < 1e-9 * n as f64 * k, "{kernel:?} n={n} bin {bin} {dir:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
