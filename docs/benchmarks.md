@@ -2591,3 +2591,46 @@ B86: `new(64)` and `new(128)` with their two stages in one function (D138)
 *   **Reading:** `new(64)` takes 0.80x and `new(128)` 0.72x of its time; against the C++ library 0.96x to 0.99x at 2^6 (was 1.21x to 1.26x in B84) and 1.01x to 1.19x at 2^7 (was 1.24x to 1.48x). The real inverse at 2^7 and 2^8, whose half plans are 64 and 128, takes 0.79x to 0.82x of its B84 time, the forward 0.90x to 0.93x. Other lengths within the noise.
 *   **Odd:** `new(32)` (the register transform of D58, not changed here) takes about 31 or about 40 ns depending on the process, in both builds (eight runs each: 31.1 to 40.7 ns), with the same instructions per call; so the 2^5 column of (2) (1.23x and 1.26x, one process) and the median of (1) at 2^5 (1.27x) say which processes were slow, not that the change is. Likely where the stack and the data fall; not looked into.
 *   **Not claimed:** other machines; plans from `with_kernel`, `with_isa` or a tuning table (they run the stages, as for 16 and 32); SSE2, NEON and scalar plans.
+
+B87: the real forward transform: the split with a constant scale, the input read directly by 64 and 128 (D139)
+-------------------------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 2023a94 against the change.
+*   **Command:** (1) `docs/benchmark-data/2026-12-20-ryzen3900x-b87/real_probe.rs` (an example of `otfft-bench-core`, not kept there): `RealFft::new(n)` `process_fwd` with `Scale::None` in a loop for 0.3 s on CPU 2 (or the C++ OTFFT's `fwd0`, AVX2 backend), built from `main` and from the change, run alternately (the order swapped every round), three rounds; `python -I summarize.py ab.txt`. (2) The sweep of B82 (`goal_sweep.rs`) on the change, three rounds of 56 s. Also `perf stat` and `perf record` of the probe for both libraries at 2^5 to 2^10.
+*   **Found** (before the change, 2^8): otfft-rs about 3,830 instructions and 1,316 cycles per call, the C++ library about 2,780 and 878. Ours: the split 37% of the cycles, the 128-point transform 48%, a `memmove` 8% (the input copied into place: a plan on the `small_simd` path took no outside source, D56); the C++ library: `splitForward` 36%, its `Dif16` 60% (`fwd0From` reads the input in the first stage). Our AVX2 split ran about 40 instructions per pair of bins against the same formula as `splitPair`: the scale was tested at run time (both products by it computed, then a branch), and the loop condition cost about 9 instructions.
+*   **Result** (1):
+
+    | N | main, ns | change, ns | change / main |
+    |--:|--:|--:|--:|
+    | 2^4 | 35.4 | 36.1 | 1.02 |
+    | 2^5 | 46.1 | 47.2 | 1.02 |
+    | 2^6 | 94.4 | 86.4 | 0.92 |
+    | 2^7 | 147.7 | 121.1 | 0.82 |
+    | 2^8 | 298.2 | 254.5 | 0.85 |
+    | 2^9 | 654.7 | 587.4 | 0.90 |
+    | 2^10 | 1228.1 | 1167.8 | 0.95 |
+    | 2^11 | 2823.4 | 2639.3 | 0.93 |
+    | 2^12 | 6628.9 | 6311.8 | 0.95 |
+    | 2^13 | 12653.4 | 12030.0 | 0.95 |
+
+*   **Result** (2), against the C++ OTFFT's AVX2 backend, one thread, median of the three rounds (`*`: rounds differ by more than 0.1):
+
+    | transform | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 0.82 | 1.71* | 1.03 | 1.20 | 1.31 | 1.16 | 1.25 | 1.32 | 0.96 | 1.26* | 1.04* | 1.29* | 1.13 | 1.00* | 0.64 | 0.91 | 1.06* | 0.96* | 1.20 |
+    | complex inv | 0.77 | 1.57* | 1.00 | 1.00 | 1.21 | 1.12 | 1.21 | 1.29 | 0.97 | 1.16 | 1.06* | 1.24 | 1.15 | 0.98* | 0.64 | 0.96 | 1.02 | 0.94 | 1.16 |
+    | real fwd | 1.39 | 1.40 | 1.54* | 1.25 | 1.30 | 1.22 | 1.20 | 1.19 | 1.31 | 0.94 | 1.09 | 1.03 | 1.14 | 1.02 | 1.01 | 0.72 | 1.31* | 1.14* | 1.04 |
+    | real inv | 1.77 | 1.08 | 1.34 | 1.06 | 1.06 | 1.20 | 1.13 | 1.10 | 1.28 | 1.00 | 1.07 | 1.07 | 1.20 | 1.08* | 0.97 | 0.83 | 0.93 | 0.94 | 0.90 |
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.43* | 1.35* | 1.07 | 1.11 | 0.86* | 1.01* | 1.03* |
+    | complex inv | 1.49* | 1.36 | 1.01 | 1.06* | 0.88* | 1.22* | 1.03* |
+    | real fwd | 1.08 | 1.01* | 0.83* | 1.09 | 1.06 | 1.06* | 0.99 |
+    | real inv | 1.24 | 1.09 | 1.02* | 0.65 | 1.04* | 0.91 | 0.93 |
+    | transform | 2^16 | 2^17 | 2^18 | 2^19 | 2^20 | 2^21 | 2^22 |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | complex fwd | 1.80* | 1.32 | 1.03* | 1.18* | 0.92* | 1.21* | 1.13 |
+    | complex inv | 1.64* | 1.06* | 0.98 | 1.28 | 0.90* | 1.24* | 1.14 |
+    | real fwd | 1.13 | 1.02 | 0.95* | 1.21 | 1.23* | 1.13* | 1.08* |
+    | real inv | 1.19 | 1.08* | 1.02* | 0.78* | 1.24* | 1.02* | 0.93 |
+*   **Reading:** the real forward transform takes 0.82x to 0.95x of its time from 2^6 to 2^13 (2^7 0.82x, 2^8 0.85x, where both changes apply); 2^4 and 2^5 (1.02x), whose split is scalar, do not change. Against the C++ library 1.19x to 1.31x from 2^7 to 2^12 (B86: 1.25x to 1.50x). In (2) the cells whose plans run the register transform of 32 or a straight-line one (complex 2^5, real 2^4 to 2^6), which this change does not touch, are off from B86 by up to 0.5 (complex 2^5 1.71x, real inverse 2^4 1.77x): the per-process effect of B86's *Odd*, so they are not read here.
+*   **Not claimed:** other machines; the inverse (not changed); plans from `with_kernel_isa` (their half plans copy the input, as before).

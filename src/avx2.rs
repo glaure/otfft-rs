@@ -450,10 +450,14 @@ macro_rules! stages {
         /// the stack, then the last stage back into `x`, every length a constant. The arithmetic of the two
         /// stages, so the result keeps the bits of the `Dif8` plan.
         ///
+        /// The input comes from `src` if given (D139: the real FFT's half plan reads its input with no copy
+        /// first), else from `x`.
+        ///
         /// # Safety
-        /// The CPU must support the target features.
+        /// The CPU must support the target features; `src`, if given, is valid for reads of 64 values and does
+        /// not overlap `x`.
         #[target_feature(enable = $features)]
-        pub(crate) unsafe fn dif8_64<const SCALE: bool>(x: &mut [Complex], table: &[Complex], inverse: bool, k: f64) {
+        pub(crate) unsafe fn dif8_64<const SCALE: bool>(src: Option<*const Complex>, x: &mut [Complex], table: &[Complex], inverse: bool, k: f64) {
             const SPAN: usize = 8; // 64 / 8
             const ROW: usize = 16; // `SPAN` and the pad of D135
             assert!(x.len() == 8 * SPAN && table.len() == 7 * ROW);
@@ -461,11 +465,13 @@ macro_rules! stages {
             // last stage reads any
             let mut y = std::mem::MaybeUninit::<[Complex; 8 * SPAN]>::uninit();
             let (xp, yp) = (x.as_mut_ptr(), y.as_mut_ptr() as *mut Complex);
-            // SAFETY: `x` and `y` hold 64 values each and are distinct; `table` holds `7 * ROW` values (asserted);
-            // `radix8_first_table_raw` writes every value of `y` (`8 * t + 2 i` and `8 (t + 1) + 2 i` and the next,
-            // for every even `t < SPAN` and `i < 4`) before `radix8_last_raw` reads it.
+            let src = src.unwrap_or(xp);
+            // SAFETY: `x` and `y` hold 64 values each and are distinct; `src` is `x` or holds 64 values apart
+            // from `x` (the caller), and is not `y`; `table` holds `7 * ROW` values (asserted); `radix8_first_table_raw` writes every value
+            // of `y` (`8 * t + 2 i` and `8 (t + 1) + 2 i` and the next, for every even `t < SPAN` and `i < 4`)
+            // before `radix8_last_raw` reads it, and the first stage writes only `y`, so `src` may be `x`.
             unsafe {
-                radix8_first_table_raw(xp, yp, table.as_ptr(), SPAN, ROW, inverse);
+                radix8_first_table_raw(src, yp, table.as_ptr(), SPAN, ROW, inverse);
                 radix8_last_raw::<SCALE>(yp, xp, SPAN, inverse, k);
             }
         }
@@ -610,21 +616,27 @@ macro_rules! stages {
         /// the stack, then the last radix-8 stage back into `x`, every length a constant. The arithmetic of the
         /// two stages, so the result keeps the bits of the `Dif16` plan.
         ///
+        /// The input comes from `src` if given, else from `x`, as in `dif8_64`.
+        ///
         /// # Safety
-        /// The CPU must support the target features.
+        /// The CPU must support the target features; `src`, if given, is valid for reads of 128 values and
+        /// does not overlap `x`.
         #[target_feature(enable = $features)]
-        pub(crate) unsafe fn dif16_128<const SCALE: bool>(x: &mut [Complex], table: &[Complex], inverse: bool, k: f64) {
+        pub(crate) unsafe fn dif16_128<const SCALE: bool>(src: Option<*const Complex>, x: &mut [Complex], table: &[Complex], inverse: bool, k: f64) {
             const SPAN: usize = 8; // 128 / 16
             const ROW: usize = 16; // `SPAN` and the pad of D135
             assert!(x.len() == 16 * SPAN && table.len() == 15 * ROW);
             // not zeroed: the first stage writes all 128 values before the last stage reads any
             let mut y = std::mem::MaybeUninit::<[Complex; 16 * SPAN]>::uninit();
             let (xp, yp) = (x.as_mut_ptr(), y.as_mut_ptr() as *mut Complex);
-            // SAFETY: `x` and `y` hold 128 values each and are distinct; `table` holds `15 * ROW` values (asserted);
+            let src = src.unwrap_or(xp);
+            // SAFETY: `x` and `y` hold 128 values each and are distinct; `src` is `x` or holds 128 values apart
+            // from `x` (the caller), and is not `y`; `table` holds `15 * ROW` values (asserted);
             // `radix16_first_raw` writes every value of `y` (`16 t + rr` and `16 (t + 1) + rr` for every even
-            // `t < SPAN` and `rr < 16`) before `radix8_last_raw` reads it.
+            // `t < SPAN` and `rr < 16`) before `radix8_last_raw` reads it, and the first stage writes only `y`,
+            // so `src` may be `x`.
             unsafe {
-                radix16_first_raw(xp, yp, Fixed::<SPAN>, &[], Some((table.as_ptr(), ROW)), inverse);
+                radix16_first_raw(src, yp, Fixed::<SPAN>, &[], Some((table.as_ptr(), ROW)), inverse);
                 radix8_last_raw::<SCALE>(yp, xp, 2 * SPAN, inverse, k);
             }
         }
@@ -806,19 +818,27 @@ macro_rules! stages {
         /// `(1 + i w^k) / 2` (D122). Returns the next `k`, where the scalar code goes on. Same operations
         /// and order as the scalar split. It reads and writes only the indices `k`, `m - k`, `m + k` and
         /// `n - k` of the bins it does, so calls for disjoint ranges below `m / 2 + 1` touch disjoint
-        /// values (D106).
+        /// values (D106). `SCALED`: the bins are multiplied by `f` (the caller passes `f != 1.0`, D139).
         ///
         /// # Safety
         /// The CPU must support the target features; `yp` points to `n` values that nothing else reads
         /// or writes at the indices of the bins of `ks` during the call.
         #[target_feature(enable = $features)]
-        pub(crate) unsafe fn real_split_fwd_pairs(yp: *mut Complex, n: usize, u: &[Complex], f: f64, ks: std::ops::Range<usize>) -> usize {
+        pub(crate) unsafe fn real_split_fwd_pairs<const SCALED: bool>(
+            yp: *mut Complex,
+            n: usize,
+            u: &[Complex],
+            f: f64,
+            ks: std::ops::Range<usize>,
+        ) -> usize {
             assert!(n >= 2 && n.is_multiple_of(2) && u.len() == n / 4 + 1 && ks.start % 2 == 1);
             let m = n / 2;
-            let (fv, scaled) = (_mm256_set1_pd(f), f != 1.0);
+            let fv = _mm256_set1_pd(f);
             let up = u.as_ptr();
             let mut k = ks.start;
-            while 2 * k + 3 <= m && k + 1 < ks.end {
+            // the loop bound once (D139): `2k + 3 <= m` and `k + 1 < ks.end` is `k < stop`
+            let stop = if m >= 3 && ks.end >= 2 { ((m - 3) / 2).min(ks.end - 2) + 1 } else { 0 };
+            while k < stop {
                 // Indices: `k + 2 <= m - k - 1 < m`; the loads and stores at `k`, `m - k - 1`,
                 // `m + k` (up to `m + k + 1 < n`) and `n - k - 1` (from `n - k - 1 > m`) are below
                 // `n`; the loads of `u` at `k` and `k + 1 <= m / 2` are below `m / 2 + 1`.
@@ -830,7 +850,7 @@ macro_rules! stages {
                     let w = load(up.add(k)); // [u[k], u[k+1]]
                     let c = mul(_mm256_sub_pd(a, b), _mm256_movedup_pd(w), _mm256_permute_pd::<0b1111>(w));
                     let (mut lo, mut hi) = (_mm256_sub_pd(a, c), conj(_mm256_add_pd(b, c)));
-                    if scaled {
+                    if SCALED {
                         (lo, hi) = (_mm256_mul_pd(lo, fv), _mm256_mul_pd(hi, fv));
                     }
                     store(yp.add(k), lo);

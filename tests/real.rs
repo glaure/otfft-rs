@@ -199,3 +199,36 @@ fn every_isa_gives_the_scalar_bits_and_the_direct_sum() {
         }
     }
 }
+
+/// D139: `RealFft::new` reads its input in the first stage of the half plan with no copy first, also where
+/// the half plan is a one-function transform (64 and 128 with AVX2, D138), and its split takes the scale as a
+/// constant: from 2^7 to 2^12, in all three scales, the forward transform has the bits of the plan of the same
+/// class and instruction set from `with_kernel_isa` (stages one by one) and matches the direct sum. (Below 2^7
+/// the half plan is a straight-line or register transform, D49, D58, whose rounding differs from the stages.)
+#[test]
+fn new_reads_its_input_directly_and_keeps_the_bits_of_its_class() {
+    use otfft_rs::{ComplexFft, Isa};
+    let isa = Isa::detect();
+    for log_n in 7..=12 {
+        let n = 1usize << log_n;
+        let input = signal(n);
+        let kernel = ComplexFft::new(n / 2).unwrap().kernel().unwrap();
+        let (plan, same) = (RealFft::new(n).unwrap(), RealFft::with_kernel_isa(n, kernel, isa).unwrap());
+        for scale in [Scale::None, Scale::Length, Scale::Unitary] {
+            let (mut got, mut want) = (vec![Complex::default(); n], vec![Complex::default(); n]);
+            plan.process_fwd(&input, &mut got, scale).unwrap();
+            same.process_fwd(&input, &mut want, scale).unwrap();
+            assert_eq!(got, want, "n={n} {scale:?}");
+            let k = match scale {
+                Scale::None => 1.0,
+                Scale::Length => 1.0 / n as f64,
+                Scale::Unitary => 1.0 / (n as f64).sqrt(),
+            };
+            let x = as_complex(&input);
+            for (bin, v) in got.iter().enumerate() {
+                let w = direct_bin(&x, bin, -1.0);
+                assert!((*v - Complex::new(w.re * k, w.im * k)).abs() < 1e-9 * n as f64 * k, "n={n} bin {bin} {scale:?}");
+            }
+        }
+    }
+}
