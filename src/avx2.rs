@@ -67,6 +67,30 @@ macro_rules! cmul_fused {
     };
 }
 
+/// A length that is a constant of the caller (`Fixed`) or known only at run time (`usize`), so that one
+/// loop is compiled both for a plan of any length and with its lengths as constants (D138).
+pub(crate) trait Len: Copy {
+    fn get(self) -> usize;
+}
+
+impl Len for usize {
+    #[inline(always)]
+    fn get(self) -> usize {
+        self
+    }
+}
+
+/// The length `N` as a constant (`Len`).
+#[derive(Clone, Copy)]
+pub(crate) struct Fixed<const N: usize>;
+
+impl<const N: usize> Len for Fixed<N> {
+    #[inline(always)]
+    fn get(self) -> usize {
+        N
+    }
+}
+
 /// Defines the module `$name` with all the stages, compiled with the target features
 /// `$features` and the complex multiplication `$cmul`.
 macro_rules! stages {
@@ -389,6 +413,63 @@ macro_rules! stages {
             }
         }
 
+        /// The loop of `radix8_first` with its table (D119, D135), for `radix8_first` and `dif8_64` (D138).
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `span` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `8 * span` values, in ranges that do not overlap; `tp` is valid for reads
+        /// of `7 * row` values, `row >= span`.
+        #[inline]
+        #[target_feature(enable = $features)]
+        unsafe fn radix8_first_table_raw(sp: *const Complex, dp: *mut Complex, tp: *const Complex, span: usize, row: usize, inverse: bool) {
+            let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
+            for t in (0..span).step_by(2) {
+                // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `8 * span`, the length the
+                // caller guarantees.
+                let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
+                let tw = |rr: usize, v: __m256d| {
+                    // SAFETY: `(rr - 1) * row + t + 1 < 6 * row + span <= 7 * row`, the guaranteed length of the table.
+                    let w = unsafe { load(tp.add((rr - 1) * row + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
+                    // as `twiddle_pair`: the real parts and the imaginary parts doubled, the inverse conjugated
+                    let (wr, wi) = (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg));
+                    mul(v, wr, wi)
+                };
+                let o: [__m256d; 8] = std::array::from_fn(|rr| if rr == 0 { o[0] } else { tw(rr, o[rr]) });
+                for i in 0..4 {
+                    // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span`.
+                    unsafe {
+                        store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(o[2 * i], o[2 * i + 1]));
+                        store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(o[2 * i], o[2 * i + 1]));
+                    }
+                }
+            }
+        }
+
+        /// The `Dif8` transform of 64 values in place in `x` in one function (D138): the first radix-8 stage
+        /// with its table (`table`, the plan's `first`: rows of 8 values and a pad of 8) into a work array on
+        /// the stack, then the last stage back into `x`, every length a constant. The arithmetic of the two
+        /// stages, so the result keeps the bits of the `Dif8` plan.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn dif8_64<const SCALE: bool>(x: &mut [Complex], table: &[Complex], inverse: bool, k: f64) {
+            const SPAN: usize = 8; // 64 / 8
+            const ROW: usize = 16; // `SPAN` and the pad of D135
+            assert!(x.len() == 8 * SPAN && table.len() == 7 * ROW);
+            // not zeroed (a memset was 16% of the instructions): the first stage writes all 64 values before the
+            // last stage reads any
+            let mut y = std::mem::MaybeUninit::<[Complex; 8 * SPAN]>::uninit();
+            let (xp, yp) = (x.as_mut_ptr(), y.as_mut_ptr() as *mut Complex);
+            // SAFETY: `x` and `y` hold 64 values each and are distinct; `table` holds `7 * ROW` values (asserted);
+            // `radix8_first_table_raw` writes every value of `y` (`8 * t + 2 i` and `8 (t + 1) + 2 i` and the next,
+            // for every even `t < SPAN` and `i < 4`) before `radix8_last_raw` reads it.
+            unsafe {
+                radix8_first_table_raw(xp, yp, table.as_ptr(), SPAN, ROW, inverse);
+                radix8_last_raw::<SCALE>(yp, xp, SPAN, inverse, k);
+            }
+        }
+
         /// The first stage of `radix8_stage` (`s = 1`, `n` the length of the plan, at least 16): the
         /// butterflies `t` and `t + 1` (`t` even) in one vector, each lane with its own twiddle factors,
         /// as a plain loop over the pairs (no tiles, no arrays of vectors). Same arithmetic as the stage.
@@ -406,27 +487,9 @@ macro_rules! stages {
             // the rows of `table` are `row` values apart, `span` and a pad (D135)
             let row = table.len() / 7;
             if !table.is_empty() && table.len() == 7 * row && row >= span {
-                let tp = table.as_ptr();
-                let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
-                for t in (0..span).step_by(2) {
-                    // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `8 * span = n`.
-                    let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
-                    let tw = |rr: usize, v: __m256d| {
-                        // SAFETY: `(rr - 1) * row + t + 1 < 6 * row + span <= 7 * row`, the checked length of `table`.
-                        let w = unsafe { load(tp.add((rr - 1) * row + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
-                        // as `twiddle_pair`: the real parts and the imaginary parts doubled, the inverse conjugated
-                        let (wr, wi) = (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg));
-                        mul(v, wr, wi)
-                    };
-                    let o: [__m256d; 8] = std::array::from_fn(|rr| if rr == 0 { o[0] } else { tw(rr, o[rr]) });
-                    for i in 0..4 {
-                        // SAFETY: `8 * (t + 1) + 2 * i + 1 < 8 * span = n`.
-                        unsafe {
-                            store(dp.add(8 * t + 2 * i), _mm256_permute2f128_pd::<0x20>(o[2 * i], o[2 * i + 1]));
-                            store(dp.add(8 * (t + 1) + 2 * i), _mm256_permute2f128_pd::<0x31>(o[2 * i], o[2 * i + 1]));
-                        }
-                    }
-                }
+                // SAFETY: `src` and `dst` hold `n = 8 * span` values (asserted) and are distinct; `table` holds
+                // `7 * row` values with `row >= span` (checked).
+                unsafe { radix8_first_table_raw(sp, dp, table.as_ptr(), span, row, inverse) };
                 return;
             }
             for t in (0..span).step_by(2) {
@@ -457,26 +520,48 @@ macro_rules! stages {
         /// The CPU must support the target features.
         #[target_feature(enable = $features)]
         pub(crate) unsafe fn radix16_first(src: &[Complex], dst: &mut [Complex], twiddle: &[Complex], table: &[Complex], inverse: bool) {
-            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
-            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
             let n = twiddle.len();
             assert!(n >= 32 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
             let span = n / 16; // even
             // the rows of `table` are `row` values apart, `span` and a pad (D135)
             let row = table.len() / 15;
             let with_table = !table.is_empty() && table.len() == 15 * row && row >= span;
-            let (sp, dp, tp) = (src.as_ptr(), dst.as_mut_ptr(), table.as_ptr());
+            // SAFETY: `src` and `dst` hold `n = 16 * span` values (asserted) and are distinct; with the table,
+            // it holds `15 * row` values, `row >= span` (checked); `twiddle` holds `n` values.
+            unsafe { radix16_first_raw(src.as_ptr(), dst.as_mut_ptr(), span, twiddle, with_table.then_some((table.as_ptr(), row)), inverse) }
+        }
+
+        /// The loop of `radix16_first`, for it and `dif16_128` (D138): with `table` the factors from the plan's
+        /// `first` (its pointer and row length), without it from `twiddle`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `span` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `16 * span` values, in ranges that do not overlap; with `table`, its pointer
+        /// is valid for reads of `15 * row` values, `row >= span`; without it, `twiddle` holds `16 * span` values.
+        #[inline]
+        #[target_feature(enable = $features)]
+        unsafe fn radix16_first_raw<L: Len>(
+            sp: *const Complex,
+            dp: *mut Complex,
+            span: L,
+            twiddle: &[Complex],
+            table: Option<(*const Complex, usize)>,
+            inverse: bool,
+        ) {
+            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+            let span = span.get();
             let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
             let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
             let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
             let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
             for t in (0..span).step_by(2) {
                 // the even outputs, then the odd ones, so that only eight vectors are alive at a time
-                // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `16 * span = n`.
+                // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `16 * span`, the guaranteed length.
                 let x = |j: usize| unsafe { load(sp.add(j * span + t)) };
                 let tw = |rr: usize, v: __m256d| {
-                    let (wr, wi) = if with_table {
-                        // SAFETY: `(rr - 1) * row + t + 1 < 14 * row + span <= 15 * row`, the checked length of `table`.
+                    let (wr, wi) = if let Some((tp, row)) = table {
+                        // SAFETY: `(rr - 1) * row + t + 1 < 14 * row + span <= 15 * row`, the guaranteed length of the table.
                         let w = unsafe { load(tp.add((rr - 1) * row + t)) };
                         (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg))
                     } else {
@@ -486,7 +571,7 @@ macro_rules! stages {
                 };
                 // output `rr` of `t` (low lane) and of `t + 1` (high lane)
                 let put = |rr: usize, v: __m256d| {
-                    // SAFETY: `16 * (t + 1) + rr < 16 * span = n`.
+                    // SAFETY: `16 * (t + 1) + rr < 16 * span`, the guaranteed length.
                     unsafe { store_halves(dp.add(16 * t + rr), dp.add(16 * (t + 1) + rr), v) }
                 };
                 let even = dft8(std::array::from_fn(|j| _mm256_add_pd(x(j), x(j + 8))), inverse);
@@ -517,6 +602,30 @@ macro_rules! stages {
                 for (i, v) in odd.into_iter().enumerate() {
                     put(2 * i + 1, tw(2 * i + 1, v));
                 }
+            }
+        }
+
+        /// The `Dif16` transform of 128 values in place in `x` in one function (D138): the first radix-16 stage
+        /// with its table (`table`, the plan's `first`: rows of 8 values and a pad of 8) into a work array on
+        /// the stack, then the last radix-8 stage back into `x`, every length a constant. The arithmetic of the
+        /// two stages, so the result keeps the bits of the `Dif16` plan.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn dif16_128<const SCALE: bool>(x: &mut [Complex], table: &[Complex], inverse: bool, k: f64) {
+            const SPAN: usize = 8; // 128 / 16
+            const ROW: usize = 16; // `SPAN` and the pad of D135
+            assert!(x.len() == 16 * SPAN && table.len() == 15 * ROW);
+            // not zeroed: the first stage writes all 128 values before the last stage reads any
+            let mut y = std::mem::MaybeUninit::<[Complex; 16 * SPAN]>::uninit();
+            let (xp, yp) = (x.as_mut_ptr(), y.as_mut_ptr() as *mut Complex);
+            // SAFETY: `x` and `y` hold 128 values each and are distinct; `table` holds `15 * ROW` values (asserted);
+            // `radix16_first_raw` writes every value of `y` (`16 t + rr` and `16 (t + 1) + rr` for every even
+            // `t < SPAN` and `rr < 16`) before `radix8_last_raw` reads it.
+            unsafe {
+                radix16_first_raw(xp, yp, Fixed::<SPAN>, &[], Some((table.as_ptr(), ROW)), inverse);
+                radix8_last_raw::<SCALE>(yp, xp, 2 * SPAN, inverse, k);
             }
         }
 
@@ -572,6 +681,7 @@ macro_rules! stages {
         /// The CPU must support the target features; `s` is even and at least 2; `sp` is valid for reads
         /// and `dp` for writes of `8 * s` values; the two are equal or the ranges do not overlap (each
         /// group of eight loads all its inputs, `dft8` takes them as one array, before it stores).
+        #[inline]
         #[target_feature(enable = $features)]
         unsafe fn radix8_last_raw<const SCALE: bool>(sp: *const Complex, dp: *mut Complex, s: usize, inverse: bool, k: f64) {
             let kv = _mm256_set1_pd(k);

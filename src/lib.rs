@@ -401,7 +401,11 @@ impl ComplexFft {
         }
         let isa = Isa::detect();
         let mut plan = Self::with_kernel_isa(n, Kernel::default_for_isa(n, isa), isa)?;
-        plan.small_simd = cfg!(target_arch = "x86_64") && matches!(plan.isa, Isa::Avx2 | Isa::Avx2Fma) && matches!(n, 16 | 32);
+        plan.small_simd = cfg!(target_arch = "x86_64")
+            && matches!(plan.isa, Isa::Avx2 | Isa::Avx2Fma)
+            && (matches!(n, 16 | 32)
+                || n == 64 && plan.kernel == Kernel::Dif8 && !plan.first.is_empty()
+                || n == 128 && plan.kernel == Kernel::Dif16 && !plan.first.is_empty());
         plan.straight = small::has(n) && !plan.small_simd;
         plan.default_kernel = true;
         // the lengths where the two-phase transform on one thread is faster (D50, B32)
@@ -829,7 +833,8 @@ impl ComplexFft {
         }
     }
 
-    /// The register transform of `avx2::small_dft` for the lengths 16 and 32 (D58).
+    /// The register transform of `avx2::small_dft` for the lengths 16 and 32 (D58), and the one-function
+    /// transforms `avx2::dif8_64` for 64 and `avx2::dif16_128` for 128 (D138).
     #[cfg(target_arch = "x86_64")]
     fn small_simd(&self, x: &mut [Complex], inverse: bool, factor: Option<f64>) {
         macro_rules! go {
@@ -841,7 +846,11 @@ impl ComplexFft {
                         (16, Some(k)) => avx2::$m::small_dft::<16, 4, 2, true>(x, &self.twiddle, inverse, k),
                         (32, None) => avx2::$m::small_dft::<32, 8, 4, false>(x, &self.twiddle, inverse, 1.0),
                         (32, Some(k)) => avx2::$m::small_dft::<32, 8, 4, true>(x, &self.twiddle, inverse, k),
-                        _ => unreachable!("small_simd is set for 16 and 32 only"),
+                        (64, None) => avx2::$m::dif8_64::<false>(x, &self.first, inverse, 1.0),
+                        (64, Some(k)) => avx2::$m::dif8_64::<true>(x, &self.first, inverse, k),
+                        (128, None) => avx2::$m::dif16_128::<false>(x, &self.first, inverse, 1.0),
+                        (128, Some(k)) => avx2::$m::dif16_128::<true>(x, &self.first, inverse, k),
+                        _ => unreachable!("small_simd is set for 16, 32, 64 and 128 only"),
                     }
                 }
             };
