@@ -490,6 +490,41 @@ fn a_padded_scratch_gives_the_same_bits_wherever_it_lies() {
 /// with a work space of `len()` and of `scratch_len()` values, the result keeps the scalar bits (whose
 /// radix-4 and radix-8 last stages still write into the work space and copy back) and matches the direct
 /// sum at sampled bins.
+/// D140: with AVX2 the radix-2 last stage of a `Dif4` plan of odd `log2(N)` runs in vectors, into the
+/// work space (an even stage count) or in place (an odd one), and keeps the bits of the scalar stage.
+#[test]
+fn the_avx2_radix2_last_stage_keeps_the_scalar_bits() {
+    for &isa in Isa::ALL.iter().filter(|i| i.is_available() && **i != Isa::Avx2Fma) {
+        for log_n in (3..=17).step_by(2) {
+            let n = 1usize << log_n;
+            let input = signal(n);
+            for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+                for scale in [Scale::None, Scale::Length, Scale::Unitary] {
+                    let run = |isa| {
+                        let fft = ComplexFft::with_kernel_isa(n, Kernel::Dif4, isa).unwrap();
+                        let mut x = input.clone();
+                        let mut scratch = vec![Complex::default(); fft.scratch_len()];
+                        fft.process(&mut x, &mut scratch, dir, scale).unwrap();
+                        x
+                    };
+                    let scalar = run(Isa::Scalar);
+                    assert_eq!(run(isa), scalar, "{isa:?} n={n} {dir:?} {scale:?}");
+                    let k = match scale {
+                        Scale::None => 1.0,
+                        Scale::Length => 1.0 / n as f64,
+                        Scale::Unitary => 1.0 / (n as f64).sqrt(),
+                    };
+                    for bin in [0, 1, n / 3, n / 2, n - 1] {
+                        let want = direct_bin(&input, bin, sign);
+                        let want = Complex::new(want.re * k, want.im * k);
+                        assert!((scalar[bin] - want).abs() < 1e-9 * n as f64 * k, "n={n} bin {bin} {dir:?} {scale:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_last_stage_in_place_keeps_the_scalar_bits() {
     for kernel in [Kernel::Dif4, Kernel::Dif8, Kernel::Dif16] {

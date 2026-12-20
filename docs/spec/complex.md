@@ -187,6 +187,8 @@ Rules
     stage has an in-place form: the radix-2 last stage with every instruction set, the radix-4 and radix-8
     last stages with AVX2 (D136). The result keeps the bits of the scalar stages, with a work space of
     `len()` or of `scratch_len()` values (`the_last_stage_in_place_keeps_the_scalar_bits` in `tests/dft.rs`).
+    With AVX2 and an even stride the radix-2 last stage, in place or not, runs in vectors and keeps the
+    scalar bits too (D140, `the_avx2_radix2_last_stage_keeps_the_scalar_bits`).
 *   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28), `Isa::Neon` (D34, AArch64 only),
     `Isa::Avx2` or `Isa::Avx2Fma` (AVX2 and FMA, D24). `with_kernel_isa(n, kernel, isa)` picks it and returns
     `Error::IsaUnavailable(isa)` if the CPU lacks it; `new` and `with_kernel` use `Isa::detect()`

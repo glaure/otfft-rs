@@ -1406,6 +1406,8 @@ impl ComplexFft {
 
     /// `radix2` in place in `x` (D136): the same arithmetic, `x[q]` and `x[q + s]` read before written.
     fn radix2_in_place<const SCALE: bool>(&self, x: &mut [Complex], s: usize, k: f64) {
+        #[cfg(target_arch = "x86_64")]
+        avx2_stage!(self, s >= 2 && s.is_multiple_of(2), radix2_last_in_place::<SCALE>(x, s, k)); // D140
         let (lo, hi) = x[..2 * s].split_at_mut(s);
         for (a, b) in lo.iter_mut().zip(hi) {
             let (u, v) = (*a, *b);
@@ -1417,6 +1419,8 @@ impl ComplexFft {
     /// A radix-2 stage with `n = 2`, where the only twiddle factor is 1: the last stage of a
     /// `Dif` class or the first one of a `Dit` class, when `log2(N)` leaves a remainder of 1.
     fn radix2<const SCALE: bool>(&self, src: &[Complex], dst: &mut [Complex], s: usize, k: f64) {
+        #[cfg(target_arch = "x86_64")]
+        avx2_stage!(self, s >= 2 && s.is_multiple_of(2), radix2_last::<SCALE>(src, dst, s, k)); // D140
         for q in 0..s {
             let (a, b) = (src[q], src[q + s]);
             dst[q] = scale_if::<SCALE>(a + b, k);

@@ -363,6 +363,51 @@ macro_rules! stages {
             }
         }
 
+        /// `ComplexFft::radix2`, the radix-2 last stage, in pairs `q`, `q + 1` (D140): `dst[q] = src[q] +
+        /// src[q + s]` and `dst[q + s] = src[q] - src[q + s]`, times `k` with `SCALE`, the arithmetic of the
+        /// scalar stage.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix2_last<const SCALE: bool>(src: &[Complex], dst: &mut [Complex], s: usize, k: f64) {
+            assert!(s >= 2 && s.is_multiple_of(2) && src.len() >= 2 * s && dst.len() >= 2 * s);
+            // SAFETY: both slices hold `2 * s` values (asserted) and are distinct (one is `&mut`).
+            unsafe { radix2_last_raw::<SCALE>(src.as_ptr(), dst.as_mut_ptr(), s, k) }
+        }
+
+        /// `radix2_last` in place in `x` (D136, D140): each pair reads its two inputs before it writes the
+        /// same two places.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix2_last_in_place<const SCALE: bool>(x: &mut [Complex], s: usize, k: f64) {
+            assert!(s >= 2 && s.is_multiple_of(2) && x.len() >= 2 * s);
+            let p = x.as_mut_ptr();
+            // SAFETY: `x` holds `2 * s` values (asserted); `p` is the one pointer to it used for both.
+            unsafe { radix2_last_raw::<SCALE>(p, p, s, k) }
+        }
+
+        /// The loop of `radix2_last`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features; `s` is even and at least 2; `sp` is valid for reads
+        /// and `dp` for writes of `2 * s` values; the two are equal or the ranges do not overlap (each pair
+        /// loads its inputs before it stores to the same indices).
+        #[target_feature(enable = $features)]
+        unsafe fn radix2_last_raw<const SCALE: bool>(sp: *const Complex, dp: *mut Complex, s: usize, k: f64) {
+            let kv = _mm256_set1_pd(k);
+            for q in (0..s).step_by(2) {
+                // SAFETY: `q + 1 < s`, so every index is below `2 * s`, the length the caller guarantees.
+                unsafe {
+                    let (a, b) = (load(sp.add(q)), load(sp.add(q + s)));
+                    store(dp.add(q), scale_if::<SCALE>(_mm256_add_pd(a, b), kv));
+                    store(dp.add(q + s), scale_if::<SCALE>(_mm256_sub_pd(a, b), kv));
+                }
+            }
+        }
+
         /// The middle stages of `radix8_stage`, with stride `s` at least 4 (D123), in the loop order of the
         /// C++ OTFFT's stage: for each `p` its eight twiddle factors once, then the butterflies `q` to `q + 3`
         /// per step in a plain loop, each output stream's two vectors stored one after the other (D137), with
