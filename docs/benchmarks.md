@@ -2673,3 +2673,26 @@ B88: the AVX2 radix-2 last stage (D140)
 *   **Reading:** the complex transform takes 0.90x to 0.94x of its time at 2^11, 2^13, 2^15 and 2^17, the lengths whose default plan ends with the radix-2 stage; the even powers do not run it and stay within noise (1.00x to 1.01x). The real forward transform runs it in its half plan at 2^12, 2^14, 2^16 and 2^18: 0.93x to 0.98x there, the others 1.00x to 1.02x. The fastest single runs agree except at real 2^18 (0.96x) and complex 2^17 (0.85x), so those two cells are noisier than the rest.
 *   **Also seen, not changed here:** in the same profiles our AVX2 split of the real forward transform took about 1.1x to 1.2x the time of the C++ `splitForward`, which has the same loop. LLVM compiles our half swap (`_mm256_permute2f128_pd` of one register with itself) to `vpermpd`, where the C++ build has `vperm2f128`. Forcing `vperm2f128` with inline assembly gave the real forward transform 0.95x to 0.97x of its time at 2^8 to 2^12 (three rounds, not saved), but that is a separate change.
 *   **Not claimed:** other machines; the inverse; the scaled forms (they run the same loop with one product more); the comparison with the C++ library (not run again).
+
+
+B89: the half swap of the real forward split as `vperm2f128` (D141)
+--------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 4c9c1ad against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b89/real_probe.rs` (an example of `otfft-bench-core`, not kept there): `RealFft::new(n)` `process_fwd` with `Scale::None`, 0.4 s per length on CPU 2, built from `main` and from the change and run alternately (the order swapped every round), five rounds; `python -I summarize.py ab.txt` (medians). The machine code checked with `objdump -d`.
+*   **Found:** B88's profiles: the loop of `real_split_fwd_pairs` has the shape of the C++ `splitPair`, but LLVM compiles our `_mm256_permute2f128_pd::<0x01>(z, z)` (three per pair of bins) to `vpermpd`, and the C++ build (GCC) has `vperm2f128`. On Zen 2 `vpermpd` with a 256-bit register is two micro-ops with about twice the latency.
+*   **Result:**
+    | N | main, ns | change, ns | change / main |
+    |--:|--:|--:|--:|
+    | 2^6 | 98.1 | 95.2 | 0.97 |
+    | 2^7 | 121.8 | 115.9 | 0.95 |
+    | 2^8 | 251.8 | 241.6 | 0.96 |
+    | 2^9 | 599.3 | 580.1 | 0.97 |
+    | 2^10 | 1166.7 | 1132.1 | 0.97 |
+    | 2^11 | 2652.6 | 2588.3 | 0.98 |
+    | 2^12 | 6124.8 | 5985.6 | 0.98 |
+    | 2^13 | 11961.2 | 11682.6 | 0.98 |
+    | 2^14 | 27276.0 | 27066.0 | 0.99 |
+    | 2^16 | 137207.9 | 133479.8 | 0.97 |
+
+*   **Reading:** the real forward transform takes 0.95x to 0.99x of its time from 2^6 to 2^16; the fastest single runs agree (0.95x to 0.98x). After the change the four forms of the split (`plain` and `fused`, with and without the scale) have `vperm2f128` and no `vpermpd`.
+*   **Not claimed:** Intel CPUs (not measured: there both instructions are one micro-op, so no gain is expected); the inverse, which has no swap; the comparison with the C++ library (not run again).

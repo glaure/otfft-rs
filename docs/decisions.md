@@ -1635,3 +1635,11 @@ D140: the radix-2 last stage with AVX2
 *   **Why:** the default plans at 2^11 to 2^17 of odd `log2(N)` are `Dif4` and end with this stage, which had no AVX2 form: the compiled scalar loop handled one value per step with three bounds checks and took 12.6% of the real forward transform at 2^12 (B88). With the vectors the complex transform takes 0.90x to 0.94x of its time at 2^11, 2^13, 2^15 and 2^17, and the real forward one 0.93x to 0.98x at 2^12 to 2^18 of even `log2(N)` (B88).
 *   **Unsafe:** the in-place form passes one pointer as source and destination; each pair loads both inputs before it stores to the same two indices, as `radix4_last_raw` (D136).
 *   **Limit:** SSE2 and NEON keep the scalar stage. Measured on one machine (Ryzen 9 3900X).
+
+
+D141: the half swap of the real forward split in inline assembly
+----------------------------------------------------------------
+*   **Decision:** `avx2::swap_halves`, used only by `real_split_fwd_pairs`, is one `vperm2f128` instruction written with `std::arch::asm!` (options `pure, nomem, nostack, preserves_flags`), instead of `_mm256_permute2f128_pd::<0x01>(z, z)`. The result is the same permutation, so the bits do not change (`every_isa_gives_the_scalar_bits_and_the_direct_sum` and the direct-sum tests in `tests/real.rs` run it; with the immediate changed to 0 three of them fail).
+*   **Why:** LLVM turns the intrinsic with one source into `vpermpd`, which on Zen 2 costs two micro-ops and about twice the latency of the `vperm2f128` in the C++ OTFFT's build. With the instruction forced the real forward transform takes 0.95x to 0.99x of its time from 2^6 to 2^16 on the Ryzen 9 3900X (B89). Only this intrinsic form was tried; other intrinsic forms of the same swap were not, as LLVM chooses the instruction for a shuffle from what it computes, not from the intrinsic.
+*   **Unsafe:** inline assembly. The function has the AVX2 target features, which include AVX, so the instruction exists on every CPU that runs it; it reads and writes two registers only.
+*   **Limit:** the first inline assembly in the crate, x86-64 only. Other half swaps that LLVM may compile to `vpermpd` (`mixed_stage` for lengths that are not powers of two) are not changed. Not measured on Intel, where both instructions are one micro-op.
