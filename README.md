@@ -28,7 +28,8 @@ ported from (D116).
     (the forward also at 2^7), 1.00x to 1.14x from 2^20; the real forward 1.42x to 1.44x at 2^4 and 2^5, 1.16x to 1.24x from 2^6 to 2^12; on 4 to 24
     threads the complex transform mostly 1.05x to 1.45x, the real one mostly 0.9x to 1.2x (B90). Since D148 to
     D150 the complex forward at 2^16 to 2^22 on 2 to 24 threads takes 0.61x to 1.15x of the C++ time, above 1.1x
-    only at 2^16 on 2 and 3 threads (the plain plan), 2^19 on 4, 2^20 on 16 and 2^22 on 2 and 16 threads (B100).
+    only at 2^16 on 2 and 3 threads (the plain plan), 2^19 on 4, 2^20 on 16 and 2^22 on 2 and 16 threads (B100);
+    since D151, 2^21 and 2^22 on 1 to 24 threads take 0.87x to 1.04x (B101).
     AArch64 is not compared yet.
 
 ## Status

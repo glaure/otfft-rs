@@ -75,7 +75,9 @@ Rules
     with at most one thread per core, are copied with a loop of a fixed width; 2^19 on 2 to 24 threads 0.84x to 0.94x
     of the earlier time, 2^18 from 3 threads 0.86x to 0.94x, 2^22 from 2 threads 0.88x to 0.96x (B100;
     `two_to_the_19_on_threads_runs_in_strips_of_4` and `the_tight_copies_of_8_values_keep_the_bits_of_the_slice_copies`
-    in `src/threads.rs`). Threads below 2^19 (D117): 2^16 and 2^17
+    in `src/threads.rs`) From 2^21 the streamed stores of whole strips go through the same kind of loop
+    (D151): 2^22 on 2 and 3 threads 0.92x of the earlier time (B101;
+    `the_tight_streamed_copies_keep_the_bits_of_the_streamed_rows` in `src/threads.rs`). Threads below 2^19 (D117): 2^16 and 2^17
     from 6 threads take 0.68x to 0.90x of the plain plan's time, 2^18 from 3 threads 0.42x to 0.86x, the real FFT at
     2^18 and 2^19 0.60x to 0.84x (its own minimum: 2^18, `RealFft::min_threads`, D118) (B71; `with_threads_chooses_where_two_phase_pays` and
     `the_new_threaded_lengths_below_2_19_match_the_direct_sum_and_round_trip` in `tests/threads.rs`). The pool is tested in `src/pool.rs` (every index once per call,

@@ -181,8 +181,8 @@ impl TwoPhase {
         } else {
             (grid(y.as_ptr(), c, stream), grid(x.as_ptr(), c, stream))
         };
-        // The strided pieces of a strip that does not wrap are copied in a tight loop (`copy_rows`, D150) where the
-        // rows start on a line; 16 bytes past one (one thread below 2^21, more than `LINE_MAX_SHARE` values a
+        // The strided pieces of a strip that does not wrap are copied in a tight loop (`copy_rows`, D150; the streamed
+        // stores with `copy_rows_to`, D151) where the rows start on a line; 16 bytes past one (one thread below 2^21, more than `LINE_MAX_SHARE` values a
         // thread) the copies of 8 and 16 values were slower that way (2^19 on one thread 1.4x, 2^20 on 1 and 2
         // threads 1.2x to 1.3x), so those keep the copies of slices, and so do pieces of 8 and 16 with more
         // threads than cores (`wide_tight`; 2^20 on 16 to 24 threads of 12 cores 1.05x to 1.10x).
@@ -222,7 +222,7 @@ impl TwoPhase {
                 }
                 self.plan_m.stockham_pow2(t1m, t2m, inverse, None, m, None);
                 // SAFETY: as for the gather, piece `k` in row `k` of `y`, columns this thread's alone in phase 1
-                let copied = p == c && tight && !stream && unsafe { copy_rows(yp.0.add(a), r, t1m.as_ptr(), c, m, c) };
+                let copied = p == c && tight && unsafe { copy_rows_to(yp.0.add(a), r, t1m.as_ptr(), c, m, c, stream) };
                 if !copied {
                     for (k, tile_row) in t1m.chunks_exact(c).enumerate() {
                         // SAFETY: as for the gather, in row `k` of `y`; these columns are this thread's in phase 1.
@@ -273,7 +273,7 @@ impl TwoPhase {
                 self.plan_r.stockham_pow2(t1r, t2r, inverse, None, r, None);
                 // SAFETY: with `p == c`, `a + c <= m`: piece `q` of `x`, `q m + a .. + c`, lies in row `q`, inside `n`,
                 // columns this thread's alone in phase 2; piece `q` of the tile inside its `r c` values
-                let copied = p == c && tight && !stream && unsafe { copy_rows(xp.0.add(a), m, t1r.as_ptr(), c, r, c) };
+                let copied = p == c && tight && unsafe { copy_rows_to(xp.0.add(a), m, t1r.as_ptr(), c, r, c, stream) };
                 if !copied {
                     for (q, tile_row) in t1r.chunks_exact(c).enumerate() {
                         // SAFETY: `a + p <= m` and `c - p <= a`: both pieces lie in row `q` of `x`, inside `n`;
@@ -321,6 +321,56 @@ unsafe fn copy_rows(dst: *mut Complex, ds: usize, src: *const Complex, ss: usize
         }
     }
     true
+}
+
+/// `copy_rows`, or with `stream` the same pieces stored past the caches (`_mm_stream_pd`, D112) in a loop of a few
+/// instructions per piece (D151): a call of `stream_row` per piece of 64 bytes cost about as much as the copy at
+/// 2^22 on 2 and 3 threads. Returns false, and copies nothing, where `copy_rows` does, and with `stream` where `dst`
+/// is not 16-byte aligned or the target is not x86-64.
+///
+/// # Safety
+///
+/// As `copy_rows`.
+#[inline(always)]
+unsafe fn copy_rows_to(dst: *mut Complex, ds: usize, src: *const Complex, ss: usize, rows: usize, c: usize, stream: bool) -> bool {
+    if !stream {
+        // SAFETY: the caller's
+        return unsafe { copy_rows(dst, ds, src, ss, rows, c) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[inline(always)]
+        unsafe fn rows_of<const K: usize>(dst: *mut Complex, ds: usize, src: *const Complex, ss: usize, rows: usize) {
+            use std::arch::x86_64::{_mm_loadu_pd, _mm_stream_pd};
+            for i in 0..rows {
+                let (d, s) = (dst.wrapping_add(i * ds).cast::<f64>(), src.wrapping_add(i * ss).cast::<f64>());
+                for j in 0..K {
+                    // SAFETY: SSE2 is part of the x86-64 baseline; value `j` of piece `i` lies inside both buffers
+                    // (the caller's), and its address is 16-byte aligned: `dst` is, and every step is a whole number
+                    // of 16-byte values
+                    unsafe { _mm_stream_pd(d.add(2 * j), _mm_loadu_pd(s.add(2 * j))) };
+                }
+            }
+        }
+        if !(dst as usize).is_multiple_of(16) {
+            return false;
+        }
+        // SAFETY: the caller's, for the width `c` that each arm names; `dst` is 16-byte aligned
+        unsafe {
+            match c {
+                4 => rows_of::<4>(dst, ds, src, ss, rows),
+                8 => rows_of::<8>(dst, ds, src, ss, rows),
+                16 => rows_of::<16>(dst, ds, src, ss, rows),
+                _ => return false,
+            }
+        }
+        true
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (dst, ds, src, ss, rows, c);
+        false
+    }
 }
 
 /// A barrier for one use by `n` threads that spins, then yields, instead of sleeping (D148): the threads of a
@@ -625,6 +675,30 @@ mod tests {
         let mut t = TwoPhase::new(&plan, 4);
         assert_eq!(t.c, 8);
         let src: Vec<Complex> = (0..n).map(|i| Complex::new((i % 7) as f64 - 3.0, (i % 11) as f64 * 0.5)).collect();
+        let out = |t: &TwoPhase, inverse| {
+            let mut x = vec![Complex::new(0.0, 0.0); n];
+            let mut y = vec![Complex::new(0.0, 0.0); plan.scratch_len()];
+            t.run(&plan.twiddle, Some(&src), &mut x, &mut y, inverse, None);
+            x.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect::<Vec<_>>()
+        };
+        for inverse in [false, true] {
+            t.wide_tight = true;
+            let tight = out(&t, inverse);
+            t.wide_tight = false;
+            assert!(tight == out(&t, inverse), "inverse {inverse}");
+        }
+    }
+
+    #[test]
+    fn the_tight_streamed_copies_keep_the_bits_of_the_streamed_rows() {
+        use super::TwoPhase;
+        use crate::{Complex, ComplexFft};
+        // D151: 2^21 on one thread streams its stores in strips of 16; `wide_tight` picks the tight copies
+        let n = 1 << 21;
+        let plan = ComplexFft::new(n).expect("plan");
+        let mut t = TwoPhase::new(&plan, 1);
+        assert_eq!(t.c, 16);
+        let src: Vec<Complex> = (0..n).map(|i| Complex::new((i % 13) as f64 - 6.0, (i % 5) as f64 * 0.25)).collect();
         let out = |t: &TwoPhase, inverse| {
             let mut x = vec![Complex::new(0.0, 0.0); n];
             let mut y = vec![Complex::new(0.0, 0.0); plan.scratch_len()];

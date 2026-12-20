@@ -1720,3 +1720,11 @@ D150: tight strided copies in the two-phase transform; 2^19 on threads in strips
 *   **Rejected:** tight copies everywhere: where the rows start 16 bytes past a line they lost (2^19 on one thread 1.36x, 2^20 on 1 to 3 threads 1.10x to 1.35x), and pieces of 8 on 16 to 24 threads of 12 cores lost 1.05x to 1.10x at 2^20 (B100). Why the wider pieces lose with more threads than cores was not looked into.
 *   **Safety:** `copy_rows` is `unsafe`; its callers state that every piece lies inside its buffer and the two do not overlap, as the copies of slices checked. `the_tight_copies_of_8_values_keep_the_bits_of_the_slice_copies` (`src/threads.rs`) runs it at 2^20 on 4 threads against the slice copies, both directions, bit for bit; the threaded tests of `tests/threads.rs` and `tests/real_threads.rs` run the strips of 4 against the direct sum.
 *   **Limit:** measured on one machine (Ryzen 9 3900X), forward only. The core rule rests on 2^20 on 12 to 24 threads.
+
+
+D151: tight streamed stores in the two-phase transform
+------------------------------------------------------
+*   **Decision:** from `STREAM_MIN` (2^21) the stores of whole strips in both phases of the two-phase transform go through `copy_rows_to`: a loop of `_mm_stream_pd` of fixed width (4, 8 or 16 values), under the same conditions as D150's tight copies and where the destination is 16-byte aligned. `stream_row` stays for the strip that wraps and the other cases. x86-64 only, as the streamed stores (D112).
+*   **Why:** `stream_row` is a call that is not inlined, with its own head and slices, for each 64-byte piece: the cost per piece that D150 found to slow the copies. Without it 2^22 on 2 and 3 threads takes 0.92x of the earlier time, 0.99x and 1.01x of the C++ OTFFT's (1.07x and 1.09x before), and every cell at 2^21 and 2^22 on 1 to 24 threads is 0.87x to 1.04x of the C++ time (B101).
+*   **Safety:** `copy_rows_to` is `unsafe`, with `copy_rows`'s contract; it checks the 16-byte alignment `_mm_stream_pd` needs itself, and every step is a whole number of 16-byte values. `the_tight_streamed_copies_keep_the_bits_of_the_streamed_rows` (`src/threads.rs`) runs it at 2^21 against `stream_row`, both directions, bit for bit; it fails with a broken copy.
+*   **Limit:** measured on one machine (Ryzen 9 3900X), complex forward only.
