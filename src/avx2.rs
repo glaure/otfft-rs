@@ -340,8 +340,9 @@ macro_rules! stages {
         }
 
         /// The middle stages of `radix8_stage`, with stride `s` at least 4 (D123), in the loop order of the
-        /// C++ OTFFT's stage: for each `p` its eight twiddle factors once, then the pairs `q`, `q + 1` in a
-        /// plain loop, with no tiles and no arrays of vectors. Same arithmetic as the stage.
+        /// C++ OTFFT's stage: for each `p` its eight twiddle factors once, then the butterflies `q` to `q + 3`
+        /// per step in a plain loop, each output stream's two vectors stored one after the other (D137), with
+        /// no tiles and no arrays of vectors. Same arithmetic as the stage.
         ///
         /// # Safety
         /// The CPU must support the target features.
@@ -368,14 +369,21 @@ macro_rules! stages {
                     let w = if inverse { w.conj() } else { w };
                     (_mm256_set1_pd(w.re), _mm256_set1_pd(w.im))
                 });
-                for q in (0..s).step_by(2) {
-                    let t = p * s + q; // the butterfly, `t + 1 < m * s = span`
-                    // SAFETY: `j * span + t + 1 < 8 * span = total`, the asserted length of `src`.
-                    let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
+                // four butterflies `q` to `q + 3` per step, as the C++ OTFFT's stage: each output stream gets
+                // its two vectors (a whole cache line) one after the other (D137)
+                for q in (0..s).step_by(4) {
+                    let t = p * s + q; // the butterfly, `t + 3 < m * s = span` (`s` is a multiple of 4)
+                    // SAFETY: `j * span + t + 3 < 8 * span = total`, the asserted length of `src`.
+                    let a = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
+                    let b = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t + 2)) }), inverse);
                     let out = q + s * 8 * p;
-                    for (rr, v) in o.into_iter().enumerate() {
-                        // SAFETY: `out + s * rr + 1 < s * 8 * (p + 1) <= s * n = total`.
-                        unsafe { store(dp.add(out + s * rr), scale_if::<SCALE>(mul(v, w[rr].0, w[rr].1), kv)) };
+                    for rr in 0..8 {
+                        let (wr, wi) = w[rr];
+                        // SAFETY: `out + s * rr + 3 < s * 8 * (p + 1) <= s * n = total`.
+                        unsafe {
+                            store(dp.add(out + s * rr), scale_if::<SCALE>(mul(a[rr], wr, wi), kv));
+                            store(dp.add(out + s * rr + 2), scale_if::<SCALE>(mul(b[rr], wr, wi), kv));
+                        }
                     }
                 }
             }
