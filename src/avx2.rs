@@ -371,15 +371,17 @@ macro_rules! stages {
             assert!(n >= 16 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
             let span = n / 8; // even
             let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
-            if table.len() == 7 * span {
+            // the rows of `table` are `row` values apart, `span` and a pad (D135)
+            let row = table.len() / 7;
+            if !table.is_empty() && table.len() == 7 * row && row >= span {
                 let tp = table.as_ptr();
                 let neg = _mm256_set1_pd(if inverse { -0.0 } else { 0.0 });
                 for t in (0..span).step_by(2) {
                     // SAFETY: `t + 1 < span`, so the loads `j * span + t + 1` are below `8 * span = n`.
                     let o = dft8(std::array::from_fn(|j| unsafe { load(sp.add(j * span + t)) }), inverse);
                     let tw = |rr: usize, v: __m256d| {
-                        // SAFETY: `(rr - 1) * span + t + 1 < 7 * span`, the checked length of `table`.
-                        let w = unsafe { load(tp.add((rr - 1) * span + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
+                        // SAFETY: `(rr - 1) * row + t + 1 < 6 * row + span <= 7 * row`, the checked length of `table`.
+                        let w = unsafe { load(tp.add((rr - 1) * row + t)) }; // [re(t), im(t), re(t+1), im(t+1)]
                         // as `twiddle_pair`: the real parts and the imaginary parts doubled, the inverse conjugated
                         let (wr, wi) = (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg));
                         mul(v, wr, wi)
@@ -428,7 +430,9 @@ macro_rules! stages {
             let n = twiddle.len();
             assert!(n >= 32 && n.is_power_of_two() && src.len() >= n && dst.len() >= n);
             let span = n / 16; // even
-            let with_table = table.len() == 15 * span;
+            // the rows of `table` are `row` values apart, `span` and a pad (D135)
+            let row = table.len() / 15;
+            let with_table = !table.is_empty() && table.len() == 15 * row && row >= span;
             let (sp, dp, tp) = (src.as_ptr(), dst.as_mut_ptr(), table.as_ptr());
             let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
             let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
@@ -440,8 +444,8 @@ macro_rules! stages {
                 let x = |j: usize| unsafe { load(sp.add(j * span + t)) };
                 let tw = |rr: usize, v: __m256d| {
                     let (wr, wi) = if with_table {
-                        // SAFETY: `(rr - 1) * span + t + 1 < 15 * span`, the checked length of `table`.
-                        let w = unsafe { load(tp.add((rr - 1) * span + t)) };
+                        // SAFETY: `(rr - 1) * row + t + 1 < 14 * row + span <= 15 * row`, the checked length of `table`.
+                        let w = unsafe { load(tp.add((rr - 1) * row + t)) };
                         (_mm256_permute_pd::<0b0000>(w), _mm256_xor_pd(_mm256_permute_pd::<0b1111>(w), neg))
                     } else {
                         twiddle_pair(twiddle[rr * t], twiddle[rr * (t + 1)], inverse)

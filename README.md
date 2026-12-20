@@ -22,9 +22,10 @@ ported from (D116).
 *   **When it is met:** otfft-rs takes at most the C++ library's time, within the noise of the run, for
     every transform the two share (complex and real, forward and inverse), at every power-of-two length
     from 2^4 to 2^22 and on 1 to all threads, on x86-64 with AVX2 and on AArch64.
-*   **Where it stands:** on a Ryzen 9 3900X, at 2^19 to 2^22, 0.96x to 1.54x of the C++ time for the
-    complex transform and 1.04x to 1.28x for the real one (B68; 2^19 on threads since then 0.71x to 0.94x of
-    that time, B69). Shorter lengths, the inverse and AArch64 are not compared yet.
+*   **Where it stands:** on a Ryzen 9 3900X against the C++ AVX2 backend (B82, 2^4 to 2^22, both
+    directions): on one thread the complex transform at or below the C++ time at 2^4, 2^5, 2^12, 2^18 and
+    2^19, 1.14x to 1.56x at 2^6 to 2^11 and 2^13 to 2^16, 1.01x to 1.12x from 2^20; the real forward 1.36x to
+    1.91x from 2^4 to 2^12; on 4 to 24 threads mostly 0.9x to 1.3x. AArch64 is not compared yet.
 
 ## Status
 
