@@ -836,6 +836,82 @@ macro_rules! stages {
             }
         }
 
+        /// The middle stages of `radix16_stage` (`n > 16`, `s` a power of two and at least 2), in the loop
+        /// order of the C++ OTFFT's stage (D144): for each `p` its sixteen twiddle factors once, then the
+        /// butterflies `q`, `q + 1` per step in a plain loop, the even outputs and then the odd ones as in
+        /// `radix16_last`, with no tiles and no arrays of vectors. Same arithmetic as `radix16_stage`.
+        ///
+        /// # Safety
+        /// The CPU must support the target features.
+        #[target_feature(enable = $features)]
+        pub(crate) unsafe fn radix16_mid<const SCALE: bool>(
+            src: &[Complex],
+            dst: &mut [Complex],
+            twiddle: &[Complex],
+            n: usize,
+            s: usize,
+            inverse: bool,
+            k: f64,
+        ) {
+            const C1: f64 = 0.923_879_532_511_286_7; // cos(pi/8)
+            const S1: f64 = 0.382_683_432_365_089_8; // sin(pi/8)
+            let kv = _mm256_set1_pd(k);
+            let total = twiddle.len(); // the length of the plan
+            assert!(s >= 2 && s.is_power_of_two() && n > 16 && n * s == total);
+            assert!(src.len() >= total && dst.len() >= total);
+            let (step, span, m) = (total / n, total / 16, n / 16);
+            let (sp, dp) = (src.as_ptr(), dst.as_mut_ptr());
+            let r = _mm256_set1_pd(std::f64::consts::FRAC_1_SQRT_2);
+            let sg = if inverse { 1.0 } else { -1.0 }; // sign of the exponent
+            let mc = |z: __m256d, cr: f64, ci: f64| mul(z, _mm256_set1_pd(cr), _mm256_set1_pd(sg * ci));
+            for p in 0..m {
+                // `rr * p * step < 16 * m * step = total`
+                let w: [Complex; 16] = std::array::from_fn(|rr| {
+                    let w = twiddle[rr * p * step];
+                    if inverse { w.conj() } else { w }
+                });
+                let tw = |rr: usize, v: __m256d| {
+                    let w = std::hint::black_box(&w)[rr];
+                    scale_if::<SCALE>(mul(v, _mm256_set1_pd(w.re), _mm256_set1_pd(w.im)), kv)
+                };
+                for q in (0..s).step_by(2) {
+                    let (t, out) = (p * s + q, q + s * 16 * p); // `t + 1 < m * s = span`
+                    // SAFETY: `j * span + t + 1 < 16 * span = total`, the asserted length of `src`.
+                    let x = |j: usize| unsafe { load(sp.add(j * span + t)) };
+                    // SAFETY: `out + s * rr + 1 < s * 16 * (p + 1) <= total`, the asserted length of `dst`.
+                    let put = |rr: usize, v: __m256d| unsafe { store(dp.add(out + s * rr), tw(rr, v)) };
+                    let even = dft8(std::array::from_fn(|j| _mm256_add_pd(x(j), x(j + 8))), inverse);
+                    for (i, v) in even.into_iter().enumerate() {
+                        put(2 * i, v);
+                    }
+                    // the odd half reads the input again, as in `radix16_last`
+                    let sp2 = std::hint::black_box(sp);
+                    // SAFETY: as `x` above.
+                    let x = |j: usize| unsafe { load(sp2.add(j * span + t)) };
+                    let odd = dft8(
+                        std::array::from_fn(|j| {
+                            let d = _mm256_sub_pd(x(j), x(j + 8));
+                            // times exp(-+2 pi i j / 16), as in `radix16_stage`
+                            match j {
+                                0 => d,
+                                1 => mc(d, C1, S1),
+                                2 => scale(_mm256_add_pd(d, mul_j(d, inverse)), r),
+                                3 => mc(d, S1, C1),
+                                4 => mul_j(d, inverse),
+                                5 => mc(d, -S1, C1),
+                                6 => scale(_mm256_sub_pd(mul_j(d, inverse), d), r),
+                                _ => mc(d, -C1, S1),
+                            }
+                        }),
+                        inverse,
+                    );
+                    for (i, v) in odd.into_iter().enumerate() {
+                        put(2 * i + 1, v);
+                    }
+                }
+            }
+        }
+
         /// Multiplication of both values of `z` by the real `k`, as `Complex::scale`.
         #[inline]
         #[target_feature(enable = $features)]

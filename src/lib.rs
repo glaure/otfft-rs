@@ -1311,6 +1311,9 @@ impl ComplexFft {
             sse2_stage!(self, true, radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, n == 16 && s >= 2, radix16_last::<SCALE>(src, dst, s, inverse, k));
             avx2_stage!(self, s == 1 && !SCALE && self.n >= 32 && n == self.n, radix16_first(src, dst, &self.twiddle, &self.first, inverse));
+            // the plain loop while the 16 input streams are less than 4 KB apart (`self.n / 16 < 256` values);
+            // further apart they meet in the same sets of the L1 cache, which the tiles of `radix16_stage` absorb (D144)
+            avx2_stage!(self, s >= 2 && n > 16 && self.n < 4096, radix16_mid::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, s >= 2, radix16_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         }
         #[cfg(target_arch = "aarch64")]

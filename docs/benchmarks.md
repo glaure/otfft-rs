@@ -2829,3 +2829,38 @@ B92: the middle radix-4 stage in the C++ store order (D143)
 *   **Reading:** the default complex plans take 0.95x to 0.97x of their time at 2^8 and 2^10 to 2^17, all `Dif4`; 2^6, 2^7 and 2^9 (`Dif8`, `Dif16`) do not run the stage and stay at 1.00x to 1.01x. In this probe the change is at or below the C++ time at 2^6 and 2^12 to 2^14 and 2^17 (0.91x to 1.01x), and 1.07x to 1.23x at 2^7 to 2^11, 2^15 and 2^16.
 *   **Classes** (with the change, two passes, ns): our `Dif8` is faster than `Dif4` only at 2^9 (742 against 807) and 2^15 (98,000 to 101,000 against 99,800 to 104,900); `Dif16` is the slowest from 2^9 (D120's stack arrays). The C++ library runs `Dif8` at 2^8 and 2^14 and `Dif4` at 2^10.
 *   **Not claimed:** other machines; the inverse (the same loop with the other sign of `i`); the comparison over the sweep of B82, whose ratios at 2^13 and 2^14 (1.20x, 1.21x in B90) differ from this probe's (the two harnesses differ in buffers and timing; the difference is not investigated here).
+
+
+B93: the middle radix-16 stage as a plain loop below 4096 points (D144)
+-----------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 5991075 against the change.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b93/dif8_probe.rs` (an example of `otfft-bench-core`, not kept there) with the kernel `Dif16` and `new`, forward, `Scale::None`, data at a page start, 0.3 s per length on CPU 2, built from `main` and from the change and run alternately, five rounds; `python -I summarize.py ab.txt` (medians). Before: `perf record` of the probe and of the C++ one (`cpp_probe.rs` of B92) at 2^10, 2^11, 2^12 and 2^15.
+*   **Found** (before the change): at 2^11 and 2^15 the C++ library runs `Dif16` and `Dif8` (three and five passes over the data), ours `Dif4` (six and eight). Our `Dif16` at 2^11 took 5.1 us against the C++ one's 3.4 us: the first stage about 2,270 ns (C++ `fwdcore<2048, 1>` about 1,570), the middle stage about 2,250 ns (C++ `fwdcore<128, 16>` about 1,200), the last about 560 (C++ about 530). The C++ middle stage is a plain loop over `q` for each `p`; ours goes through tiles of eight values in arrays on the stack (D120). Also: our `Dif16` at 2^12 spends 27 of its 40 us in `radix16_last` (`s = 256`: 16 input streams and 16 output streams 4 KB apart, in one set of the L1 cache, as in D135); not changed here.
+*   **Result:**
+    
+    `Dif16`
+    
+    | N | main, ns | change, ns | change / main |
+    |--:|--:|--:|--:|
+    | 2^8 | 400.5 | 388.5 | 0.97 |
+    | 2^9 | 1189.9 | 1008.4 | 0.85 |
+    | 2^10 | 2443.7 | 2074.0 | 0.85 |
+    | 2^11 | 5103.8 | 4774.1 | 0.94 |
+    | 2^12 | 40349.3 | 39864.2 | 0.99 |
+    | 2^13 | 40689.0 | 40068.6 | 0.98 |
+    | 2^14 | 80999.0 | 81352.6 | 1.00 |
+    
+    the default plan (`new`)
+    
+    | N | main, ns | change, ns | change / main |
+    |--:|--:|--:|--:|
+    | 2^8 | 369.6 | 365.7 | 0.99 |
+    | 2^9 | 746.1 | 749.0 | 1.00 |
+    | 2^10 | 1713.9 | 1710.5 | 1.00 |
+    | 2^11 | 4020.1 | 4012.9 | 1.00 |
+    | 2^12 | 8035.6 | 8010.0 | 1.00 |
+    | 2^13 | 17829.4 | 17718.8 | 0.99 |
+    | 2^14 | 39998.7 | 38576.4 | 0.96 |
+
+*   **Reading:** `Dif16` takes 0.85x of its time at 2^9 and 2^10 and 0.94x at 2^11; from 2^12 the stage keeps the tiles and the times stay within noise. The default plans do not run the stage (`Dif16` is the default only at 2^7, a one-function transform, D138) and stay within noise (0.96x to 1.00x). Without the bound the plain loop took 2.4 times the tiled one's time at 2^13 and 2^15 (one pass, not saved): there the 16 input streams are 8 KB or more apart.
+*   **Not claimed:** other machines; the inverse; a change of the default classes (our `Dif16` at 2^11 is still slower than our `Dif4`: 4,774 against 4,013 ns).
