@@ -2932,3 +2932,13 @@ B95: the twiddle setup of the middle radix-8 stage without bounds checks and bra
 
 *   **Reading:** `Dif8` and the default plan at 2^9 (a `Dif8` plan) take 0.97x of their time; the other lengths stay within noise (0.94x to 1.01x; the default plans at 2^8, 2^10 and from 2^12 do not run the stage, `Dif4`, so their 0.96x to 1.00x is noise). At 2^8 the stage is not faster: its setup still makes 16 broadcasts and keeps them on the stack.
 *   **Not claimed:** other machines; the inverse (the same loop, its sign from the vector).
+
+
+B96: a table of the factors of the stride-8 radix-8 stage, tried and dropped (D147)
+-----------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at 2ee2c55 against a prototype (not kept).
+*   **Command:** the probe of B95 (`docs/benchmark-data/2026-12-20-ryzen3900x-b95/dif8_probe.rs`) with the kernel `Dif8` and the work space `pad`, forward, `Scale::None`, 0.3 s per length on CPU 2, built from `main` and from the prototype and run alternately, three rounds (output not saved); `perf stat -e cycles,instructions` and `perf record -e instructions` of both at 2^8.
+*   **Prototype:** for `Dif8` plans with AVX2 from 128 to 1024 points, a table of the second stage's factors (stride 8) built with the plan, per `p` and `rr` the real part, the imaginary part and its negative each as four values (at most 12 KB), and a stage `radix8_mid_s8` that multiplies with these vectors from memory, with no setup per `p`. Same arithmetic: the bits and the tests of `tests/dft.rs` passed.
+*   **Result** (ns, three rounds): 2^7 182.2 to 183.1 on `main` against 202.3 to 203.2 (1.11x); 2^8 357.3 to 360.8 against 360.4 to 361.7 (1.00x); 2^9 720.1 to 724.4 against 724.7 to 736.8 (1.01x); 2^10 1,863 to 2,012 against 1,841 to 1,871 (0.98x, noise). At 2^8, per call: 5,404 instructions and 1,557 cycles on `main`, 5,094 and 1,591 with the table; the stage itself about 2,220 against 1,980 instructions.
+*   **Reading:** the table removes about 240 instructions per call at 2^8 and no cycles. Both libraries run about 3.3 to 3.5 instructions per cycle at 2^8 (C++ 4,265 instructions in 1,297 cycles), so the setup of B95 is not what limits the stage there: the remaining 1.2x at 2^7 to 2^9 is the floating-point work, which the C++ OTFFT does with fewer operations (fused multiply-add, and a radix-8 butterfly factored otherwise). Both change the bits against the scalar stages (D24).
+*   **Not claimed:** other machines; a cause measured with port counters.
