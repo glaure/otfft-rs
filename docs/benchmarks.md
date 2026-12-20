@@ -2496,3 +2496,51 @@ B84: the last stage in place in the data where the stage count is odd (D136)
     | real inv | 1.18 | 1.08 | 1.07* | 0.70* | 1.40* | 1.06* | 1.00 |
 *   **Reading:** where the stage count is odd the class takes 0.89x to 0.94x (`Dif4`; 0.99x at 2^17 with the work space on the grid), 0.82x to 0.94x (`Dif8`), 0.73x to 0.92x (`Dif16`) of its time; elsewhere 0.97x to 1.04x, the noise of the probe. The default complex plan takes 0.88x to 0.89x at 2^10, 0.87x to 0.90x at 2^13, 0.81x to 0.84x at 2^14 and 0.91x to 0.92x at 2^9 (`Dif8`, three stages) of its B82 time; against the C++ library 1.06x at 2^14 (was 1.24x), 1.15x to 1.16x at 2^13 (was 1.30x to 1.33x), 1.21x to 1.25x at 2^10 (was 1.39x to 1.40x). `Dif8` is now faster than `Dif4` at 2^15 (99.6 against 103.9 µs, work space +512 B) and still slower at 2^13 and 2^14. The real FFT's changes (0.76x to 0.84x forward at 2^6 to 2^8, 1.07x to 1.10x inverse at 2^9 and 2^13) are at lengths whose half plans have an even stage count or none, so they are not this change; they are left to a measurement in one process.
 *   **Not claimed:** other machines; threads (their tiles have their own stage counts; not compared here).
+
+B85: the middle radix-8 stage alone against the C++ OTFFT's, and in the C++ store order (D137)
+---------------------------------------------------------------------------------------------
+*   **Machine and compiler:** as B82; `main` at ae8c5f3. C++: `fwdcore<n, s>` of `otfft_avxdif8.h` (DEWETRON/otfft `origin/master` at 354af74, read with `git archive`), built with g++ 15.2.0 (Ubuntu 15.2.0-16ubuntu1) and the AVX2 backend's flags of its `CMakeLists.txt` (`-O3 -std=c++11 -frounding-math -fno-finite-math-only -fopenmp -mno-avx512f -mavx2 -mfma -DUSE_AVX2 -DOTFFT_NAMESPACE=OTFFT_AVX2`), once with `-mno-fma` instead of `-mfma`; `inc/otfft_config.h` written by hand with SSE2, AVX and AVX2.
+*   **Command:** `docs/benchmark-data/2026-12-20-ryzen3900x-b85/stage.cpp` (C++) and `docs/benchmark-data/2026-12-20-ryzen3900x-b85/mid_probe.rs` (Rust, an example of `otfft-bench-core` with a hidden hook in `src/lib.rs` for the run, neither kept) time each middle stage of a 2^15 transform alone (n = 4096, 512, 64; s = 8, 64, 512), source on a page boundary + DOFF bytes, destination GAP after its end, twiddle table of the plan (C++ `init_Wt(8, N, W)`); 0.3 s per stage on CPU 2, the binaries one after the other for each placement, three rounds. (3): the probe of B83 for the whole `Dif8` transform, `main` against the change, as B84. Data and `summarize.py` in `docs/benchmark-data/2026-12-20-ryzen3900x-b85/`.
+*   **Result:**
+
+    (1) µs, median of three rounds
+    
+    | placement | stage | C++ FMA | C++ no FMA | Rust | Rust / C++ FMA |
+    |--|--|--:|--:|--:|--:|
+    | page + 0 B, gap 0 B | n=4096 s=8 | 19.2 | 19.2 | 24.5 | 1.28 |
+    | page + 0 B, gap 0 B | n=512 s=64 | 17.1 | 17.2 | 21.4 | 1.25 |
+    | page + 0 B, gap 0 B | n=64 s=512 | 20.2 | 19.6 | 30.6 | 1.51 |
+    | page + 16 B, gap 512 B | n=4096 s=8 | 21.6 | 21.7 | 25.8 | 1.19 |
+    | page + 16 B, gap 512 B | n=512 s=64 | 18.3 | 18.1 | 20.6 | 1.13 |
+    | page + 16 B, gap 512 B | n=64 s=512 | 18.7 | 18.9 | 20.8 | 1.11 |
+    | page + 0 B, gap 512 B | n=4096 s=8 | 19.1 | 19.5 | 24.5 | 1.28 |
+    | page + 0 B, gap 512 B | n=512 s=64 | 16.1 | 16.6 | 19.4 | 1.20 |
+    | page + 0 B, gap 512 B | n=64 s=512 | 15.8 | 16.3 | 18.8 | 1.19 |
+    | page + 2048 B, gap 0 B | n=4096 s=8 | 18.8 | 19.2 | 24.0 | 1.28 |
+    | page + 2048 B, gap 0 B | n=512 s=64 | 17.1 | 17.3 | 21.8 | 1.27 |
+    | page + 2048 B, gap 0 B | n=64 s=512 | 20.2 | 19.5 | 30.4 | 1.50 |
+    
+    (2) µs, median of three rounds, ratio to C++
+    
+    | placement | stage | C++ | Rust before | Rust after |
+    |--|--|--:|--:|--:|
+    | page + 0 B, gap 0 B | n=4096 s=8 | 18.8 | 23.2 (1.23) | 22.7 (1.21) |
+    | page + 0 B, gap 0 B | n=512 s=64 | 16.4 | 20.1 (1.23) | 19.1 (1.16) |
+    | page + 0 B, gap 0 B | n=64 s=512 | 19.1 | 29.7 (1.55) | 20.8 (1.09) |
+    | page + 16 B, gap 512 B | n=4096 s=8 | 21.0 | 25.1 (1.20) | 24.5 (1.17) |
+    | page + 16 B, gap 512 B | n=512 s=64 | 17.6 | 20.1 (1.14) | 19.8 (1.12) |
+    | page + 16 B, gap 512 B | n=64 s=512 | 18.6 | 20.5 (1.10) | 19.6 (1.05) |
+    | page + 0 B, gap 512 B | n=4096 s=8 | 19.1 | 24.5 (1.28) | 22.9 (1.20) |
+    | page + 0 B, gap 512 B | n=512 s=64 | 16.2 | 19.0 (1.17) | 18.5 (1.14) |
+    | page + 0 B, gap 512 B | n=64 s=512 | 15.7 | 19.1 (1.22) | 17.4 (1.11) |
+    
+    (3) Dif8, µs, main -> change (ratio)
+    
+    | work space | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 |
+    |--|--|--|--|--|--|--|--|--|
+    | on the grid | 2.2 -> 2.2 (0.99) | 4.8 -> 4.9 (1.02) | 12.5 -> 12.5 (0.99) | 33.0 -> 30.0 (0.91) | 67.6 -> 60.9 (0.90) | 138.2 -> 125.4 (0.91) | 389.7 -> 342.6 (0.88) | 826.6 -> 728.9 (0.88) |
+    | +512 B | 2.2 -> 2.2 (0.99) | 4.5 -> 4.5 (1.01) | 9.1 -> 9.2 (1.01) | 23.6 -> 23.4 (0.99) | 47.7 -> 47.3 (0.99) | 97.7 -> 97.7 (1.00) | 238.3 -> 235.4 (0.99) | 520.7 -> 510.1 (0.98) |
+
+*   **Reading:** timed alone, our middle stage took 1.10x to 1.28x of the C++ stage's time, and 1.50x to 1.56x at stride 512 when the destination starts right after the source (as a work space of exactly `len()` values does), where the C++ stage is not slowed. The C++ library's FMA does not matter here (with and without it within 0.05). In the C++ store order (D137) the stride-512 stage takes 1.05x to 1.11x of the C++ time and the others 1.12x to 1.21x; the whole `Dif8` transform with its work space on the data's 4 KB grid 0.88x to 0.91x of its time from 2^13, and within the noise (0.98x to 1.02x) off it or below 2^13. The stride-8 stage stays at 1.17x to 1.21x of the C++ time.
+*   **Counters** (`perf stat -e cycles,instructions,ls_bad_status2.stli_other,ls_stlf`, one run of each stage binary, the three stages in both directions, 0.3 s each, so the counts cover the same time, not the same work): store-to-load interlocks (`stli_other`) with the work space right after the data 36.5 million (Rust before), 63.6 million (after), 56.2 million (C++); with a gap of 512 B 12.0, 47.7 and 59.6 million. Store-to-load forwards (`ls_stlf`) 0.35 to 0.73 billion for Rust, 1.85 to 1.94 billion for C++ (its spilled values read back from the stack). The faster stride-512 stage in the new order does not come with fewer interlocks.
+*   **Not claimed:** other machines; the default plans, which use `Dif8` only at 2^9 and 2^6 (no stage with stride 4 or more at 2^6); a cause for the gain.
