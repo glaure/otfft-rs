@@ -75,6 +75,30 @@ struct Running {
     replaced: usize,
 }
 
+/// A loop (UI-28): the same run again and again until *Stop* is pressed; the scores of the runs so far.
+struct LoopRuns {
+    jobs: Vec<Job>,
+    scores: Vec<f64>,
+}
+
+/// What the score popup says (UI-28).
+enum Popup {
+    /// The score of the run that just ended.
+    Run(kpi::Score),
+    /// The scores of the runs of a loop that was stopped.
+    Loop(Vec<f64>),
+}
+
+/// The least, the mean and the greatest of the scores of a loop.
+fn loop_stats(scores: &[f64]) -> Option<(f64, f64, f64)> {
+    if scores.is_empty() {
+        return None;
+    }
+    let min = scores.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    Some((min, scores.iter().sum::<f64>() / scores.len() as f64, max))
+}
+
 /// The short name of a preset, for the list.
 fn preset_title(p: Preset) -> &'static str {
     match p {
@@ -113,6 +137,11 @@ pub struct App {
     fftw_message: Note,
     fftw_get: GetFftw,
     running: Option<Running>,
+    /// Set while the *Loop* button's runs go on (UI-28).
+    looping: Option<LoopRuns>,
+    /// The loop has a run to start (a run ended and it was not stopped).
+    loop_next: bool,
+    popup: Option<Popup>,
     /// The scope and options of the last run, for repeating its noisy rows (UI-5).
     last_run: Option<(Scope, Options)>,
     profile: Option<Profile>,
@@ -149,6 +178,9 @@ impl App {
             fftw_message: Note::new(Tone::Info, "Not loaded."),
             fftw_get: GetFftw::default(),
             running: None,
+            looping: None,
+            loop_next: false,
+            popup: None,
             opened: None,
             screenshot: None,
             last_run: None,
@@ -169,19 +201,43 @@ impl App {
 
     /// Starts a run on its own thread. `ctx` is woken when something arrives.
     pub fn start(&mut self, ctx: &egui::Context) {
+        self.looping = None;
+        self.start_plan(ctx);
+    }
+
+    /// Starts the *Loop* (UI-28): the run of *Start*, again and again until *Stop*.
+    pub fn start_loop(&mut self, ctx: &egui::Context) {
+        self.looping = None;
+        self.popup = None;
+        if let Some(jobs) = self.start_plan(ctx) {
+            self.looping = Some(LoopRuns { jobs, scores: Vec::new() });
+        }
+    }
+
+    /// Starts the next run of the loop, with the jobs, scope and options of the first.
+    fn continue_loop(&mut self, ctx: &egui::Context) {
+        let (Some(l), Some((scope, options))) = (&self.looping, self.last_run.clone()) else { return };
+        let (jobs, n) = (l.jobs.clone(), l.scores.len());
+        self.start_scoped(ctx, jobs, scope, options, None);
+        self.message = Note::new(Tone::Info, format!("Loop: run {} (runs so far: {n})", n + 1));
+    }
+
+    /// The jobs of the run the window stands for, once started; `None` if the form is wrong.
+    fn start_plan(&mut self, ctx: &egui::Context) -> Option<Vec<Job>> {
         let (jobs, scope) = if self.preset == Preset::Custom {
             match self.custom.plan() {
                 Ok(plan) => plan,
                 Err(e) => {
                     self.message = Note::new(Tone::Error, e);
-                    return;
+                    return None;
                 }
             }
         } else {
             (self.preset.jobs(), self.preset.scope(self.machine.logical_cpus))
         };
         let options = self.options(otfft_bench_core::measure::SAMPLE_SECONDS);
-        self.start_scoped(ctx, jobs, scope, options, None);
+        self.start_scoped(ctx, jobs.clone(), scope, options, None);
+        Some(jobs)
     }
 
     #[cfg(test)]
@@ -302,7 +358,46 @@ impl App {
                 (_, _, n) if n > 0 => Note::new(Tone::Warn, format!("Done: {n} noisy measurement(s), marked in the table.")),
                 _ => Note::new(Tone::Ok, format!("Done: {} measurements, all correct.", p.measurements.len())),
             };
+            self.after_run(&p, r.repeat);
             self.profile = Some(p);
+        }
+    }
+
+    /// The score of a run that ended: a popup for a run, a note for a run of a loop, and the next run (UI-28).
+    fn after_run(&mut self, p: &Profile, repeat: bool) {
+        let score = kpi::score(p);
+        if repeat {
+            return;
+        }
+        let Some(l) = &mut self.looping else {
+            if let (false, Some(s)) = (self.cancelled, score) {
+                self.popup = Some(Popup::Run(s));
+            }
+            return;
+        };
+        if self.cancelled {
+            let scores = std::mem::take(&mut l.scores);
+            self.looping = None;
+            if !scores.is_empty() {
+                self.message = Note::new(Tone::Info, format!("Loop stopped after {} run(s).", scores.len()));
+                self.popup = Some(Popup::Loop(scores));
+            }
+            return;
+        }
+        match score {
+            Some(s) => {
+                l.scores.push(s.value);
+                self.loop_next = true;
+            }
+            // a run with no score would never get one: stop instead of looping for nothing
+            None => {
+                self.message = Note::new(Tone::Warn, "Loop stopped: the run has no system score.");
+                let scores = std::mem::take(&mut l.scores);
+                self.looping = None;
+                if !scores.is_empty() {
+                    self.popup = Some(Popup::Loop(scores));
+                }
+            }
         }
     }
 
@@ -370,6 +465,10 @@ impl App {
     /// The whole window, drawn into `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll();
+        if std::mem::take(&mut self.loop_next) {
+            let ctx = ui.ctx().clone();
+            self.continue_loop(&ctx);
+        }
         self.poll_picking(ui.ctx());
         self.shortcuts(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
@@ -399,6 +498,7 @@ impl App {
         });
         self.review_window(ui.ctx());
         self.csv_window(ui.ctx());
+        self.score_window(ui.ctx());
         if let Some(shot) = &mut self.screenshot {
             shot.frame(ui.ctx());
         }
@@ -556,14 +656,29 @@ impl App {
                 }
                 // the time left counts down between two lengths
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
-                if ui.add_enabled(!self.cancelled, egui::Button::new("Cancel")).clicked() {
+                if let Some(l) = &self.looping {
+                    let last = l.scores.last().map_or(String::new(), |v| format!(", last {}", kpi::format_value(*v)));
+                    hint(ui, &format!("Loop: run {}{last}", l.scores.len() + 1));
+                }
+                let label = if self.looping.is_some() { "Stop" } else { "Cancel" };
+                if ui.add_enabled(!self.cancelled, egui::Button::new(label)).clicked() {
                     self.cancel();
                 }
             } else {
                 let plan = (self.preset == Preset::Custom).then(|| self.custom.plan());
-                if style::primary(ui, !matches!(plan, Some(Err(_))), "Start") {
-                    self.start(&ui.ctx().clone());
-                }
+                let ok = !matches!(plan, Some(Err(_)));
+                ui.horizontal(|ui| {
+                    if style::primary(ui, ok, "Start") {
+                        self.start(&ui.ctx().clone());
+                    }
+                    if ui
+                        .add_enabled(ok, egui::Button::new("Loop"))
+                        .on_hover_text("Runs this again and again until you press Stop, then shows the scores of all runs.")
+                        .clicked()
+                    {
+                        self.start_loop(&ui.ctx().clone());
+                    }
+                });
             }
         });
     }
@@ -932,6 +1047,43 @@ impl App {
             }
         });
         ui.add_space(2.0);
+    }
+
+    /// The popup with the system score of a run, or the scores of a loop (UI-28).
+    fn score_window(&mut self, ctx: &egui::Context) {
+        let Some(popup) = &self.popup else { return };
+        let mut close = false;
+        style::dialog(if matches!(popup, Popup::Run(_)) { "System score" } else { "Loop scores" }).show(ctx, |ui| {
+            match popup {
+                Popup::Run(s) => {
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(kpi::format_value(s.value)).size(36.0).strong());
+                        ui.label("MFLOPS");
+                    });
+                    hint(ui, &s.summary());
+                }
+                Popup::Loop(scores) => {
+                    if let Some((min, mean, max)) = loop_stats(scores) {
+                        details(ui, "loop_details", &[
+                            ("Runs", scores.len().to_string()),
+                            ("Least", kpi::format_value(min)),
+                            ("Mean", kpi::format_value(mean)),
+                            ("Greatest", kpi::format_value(max)),
+                        ]);
+                        hint(ui, "System score in MFLOPS of each run; the spread is the noise of this system.");
+                    }
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        for (i, v) in scores.iter().enumerate() {
+                            ui.label(format!("Run {}: {}", i + 1, kpi::format_value(*v)));
+                        }
+                    });
+                }
+            }
+            style::footer(ui, |ui| close = style::primary(ui, true, "OK"));
+        });
+        if close {
+            self.popup = None;
+        }
     }
 
     /// Writes the results as CSV (UI-6) to `csv_path`.
@@ -2228,6 +2380,61 @@ mod tests {
             frame(&mut app, &ctx);
             assert_eq!(ctx.theme(), theme);
         }
+    }
+
+    fn finish(app: &mut App, ctx: &egui::Context) {
+        let t0 = std::time::Instant::now();
+        while app.is_running() {
+            assert!(t0.elapsed().as_secs() < 60, "the run did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        frame(app, ctx);
+    }
+
+    /// UI-28: a run that ends with a score shows it in a popup that OK closes; a cancelled run shows none.
+    #[test]
+    fn a_run_ends_with_a_popup_of_the_score() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.start_with(&ctx, complex_jobs(&[16, 64, 256]), 0.0005);
+        finish(&mut app, &ctx);
+        assert!(matches!(app.popup, Some(Popup::Run(_))));
+        frame(&mut app, &ctx);
+        app.popup = None;
+        app.start_with(&ctx, complex_jobs(&[16, 64, 256, 1024, 4096]), 0.0005);
+        app.cancel();
+        finish(&mut app, &ctx);
+        assert!(app.popup.is_none());
+    }
+
+    /// UI-28: a loop starts the next run by itself, keeps each score, and shows all of them when stopped.
+    #[test]
+    fn a_loop_runs_again_until_stopped_and_then_shows_the_scores() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        let jobs = complex_jobs(&[16, 64, 256]);
+        app.start_with(&ctx, jobs.clone(), 0.0005);
+        app.looping = Some(LoopRuns { jobs, scores: Vec::new() });
+        for n in 1..=2 {
+            finish(&mut app, &ctx);
+            assert_eq!(app.looping.as_ref().unwrap().scores.len(), n);
+            assert!(app.popup.is_none(), "no popup inside a loop");
+            frame(&mut app, &ctx); // starts the next run
+            assert!(app.is_running());
+        }
+        app.cancel();
+        finish(&mut app, &ctx);
+        assert!(app.looping.is_none());
+        let Some(Popup::Loop(scores)) = &app.popup else { panic!("the scores of the loop") };
+        assert_eq!(scores.len(), 2);
+        frame(&mut app, &ctx);
+    }
+
+    #[test]
+    fn the_stats_of_a_loop() {
+        assert_eq!(loop_stats(&[]), None);
+        assert_eq!(loop_stats(&[3.0, 1.0, 2.0]), Some((1.0, 2.0, 3.0)));
     }
 
     #[test]
