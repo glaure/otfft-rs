@@ -285,6 +285,15 @@ fn windows_power_mode(id: &str) -> Option<(&'static str, bool)> {
     }
 }
 
+/// Whether the power mode of Windows (D131) has any effect. It is an overlay on the *Balanced* plan: under any other
+/// plan (*Ultimate Performance*, *High performance*, *Power saver*, a custom plan) Settings hides it and
+/// `PowerGetEffectiveOverlayScheme` answers *Balanced* whatever was chosen, so a mode shown there would mislead
+/// (D152). `None` (the plan is not known) keeps the mode.
+#[cfg(any(windows, test))]
+fn power_mode_applies(plan_is_balanced: Option<bool>) -> bool {
+    plan_is_balanced != Some(false)
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn macos_source(text: &str) -> Option<String> {
     let has_battery = text.contains("InternalBattery");
@@ -403,7 +412,7 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use super::{Power, windows_core_kind, windows_power_mode};
+    use super::{Power, power_mode_applies, windows_core_kind, windows_power_mode};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
 
@@ -430,6 +439,10 @@ mod os {
     /// The fixed identifier of the *Power saver* plan (its name is translated, its identifier is not).
     const POWER_SAVER: Guid =
         Guid { d1: 0xa184_1308, d2: 0x3541, d3: 0x4fab, d4: [0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a] };
+
+    /// The fixed identifier of the *Balanced* plan, the only one the power mode applies to.
+    const BALANCED: Guid =
+        Guid { d1: 0x381b_4222, d2: 0xf694, d3: 0x41f0, d4: [0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e] };
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -476,6 +489,21 @@ mod os {
             buffer: *mut u8,
             size: *mut u32,
         ) -> u32;
+    }
+
+    /// Whether the active plan is *Balanced*, by its identifier; `None` if Windows does not say.
+    pub fn active_plan_is_balanced() -> Option<bool> {
+        let mut scheme: *mut Guid = null_mut();
+        // SAFETY: on success the call stores a GUID it allocated in `scheme`, which is read and then freed
+        // with `LocalFree`, as its documentation says.
+        unsafe {
+            if PowerGetActiveScheme(null_mut(), &mut scheme) != 0 || scheme.is_null() {
+                return None;
+            }
+            let balanced = *scheme == BALANCED;
+            LocalFree(scheme.cast());
+            Some(balanced)
+        }
     }
 
     pub fn read(p: &mut Power, pinned_cpu: Option<usize>) {
@@ -534,7 +562,7 @@ mod os {
             let f = if handle.is_null() { null_mut() } else { GetProcAddress(handle, c"PowerGetEffectiveOverlayScheme".as_ptr().cast()) };
             !f.is_null() && std::mem::transmute::<*mut c_void, GetOverlay>(f)(&mut overlay) == 0
         };
-        if filled {
+        if filled && power_mode_applies(active_plan_is_balanced()) {
             let id = format!(
                 "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
                 overlay.d1,
@@ -657,12 +685,22 @@ mod tests {
         assert_eq!(windows_power_mode("12345678-0000-0000-0000-000000000000"), None);
     }
 
+    #[test]
+    fn the_power_mode_is_shown_only_where_it_applies() {
+        assert!(power_mode_applies(Some(true)), "under the Balanced plan");
+        assert!(!power_mode_applies(Some(false)), "under Ultimate Performance, High performance, Power saver, a custom plan");
+        assert!(power_mode_applies(None), "an unknown plan keeps what Windows says");
+    }
+
     #[cfg(windows)]
     #[test]
-    fn windows_reports_the_power_mode() {
+    fn windows_reports_the_plan_and_the_mode_only_under_the_balanced_plan() {
         let p = read(None, None);
         let plan = p.plan.expect("Windows reports a plan");
-        assert!(plan.contains("power mode "), "{plan}");
+        assert!(plan.starts_with("power plan "), "{plan}");
+        // the mode is there under the Balanced plan and left out under any other: the test machine may have either
+        let applies = power_mode_applies(os::active_plan_is_balanced());
+        assert_eq!(plan.contains("power mode "), applies, "{plan}");
     }
 
     #[test]
