@@ -10,6 +10,7 @@ use otfft_bench_core::cpp::{Backend, Cpp};
 use otfft_bench_core::custom::Custom;
 use otfft_bench_core::fetch;
 use otfft_bench_core::fftw::{self, Fftw};
+use otfft_bench_core::kpi;
 use otfft_bench_core::machine::MachineInfo;
 use otfft_bench_core::profile::{Measurement, Profile, Settings};
 use otfft_bench_core::run::{CPP, Event, FFTW, Job, Options, Preset, Progress, Scope, noisy_jobs, replace_noisy, run_live_scoped};
@@ -1250,7 +1251,28 @@ fn conditions(ui: &mut egui::Ui, p: &Profile) {
     }
 }
 
+/// The system score (UI-26): the number, and under it what it is made of.
+fn score_line(ui: &mut egui::Ui, p: &Profile) {
+    match kpi::score(p) {
+        Some(s) => {
+            ui.horizontal(|ui| {
+                ui.label("System score");
+                ui.label(RichText::new(kpi::format_value(s.value)).heading().strong()).on_hover_text(
+                    "Geometric mean of the speed of otfft-rs in MFLOPS (5 N log2 N / time, half for the real transform), one thread, the detected instruction set, the powers of two 2^4 to 2^22, complex and real; rows with a wrong result are left out, noisy ones are counted. Higher is better.",
+                );
+                ui.label("MFLOPS");
+            });
+            hint(ui, &s.summary());
+        }
+        None => hint(
+            ui,
+            "No system score: it needs at least three powers of two from 2^4 to 2^22 for the complex or the real transform on one thread (the Standard preset gives one).",
+        ),
+    }
+}
+
 fn results(ui: &mut egui::Ui, p: &Profile, view: &mut View) {
+    score_line(ui, p);
     conditions(ui, p);
     let mut kinds: Vec<&str> = p.measurements.iter().map(|m| m.kind.as_str()).collect();
     kinds.dedup();

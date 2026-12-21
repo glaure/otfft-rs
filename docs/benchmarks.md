@@ -3284,3 +3284,13 @@ B101: tight streamed stores in the two-phase transform from 2^21 (D151)
     2^22 on 2 and 3 threads 0.92x of `main`'s time, against the C++ library 0.99x and 1.01x (1.07x and 1.09x before); every cell at 2^21 and 2^22 0.87x to 1.04x of the C++ time. A first check of three rounds with `thread_one.rs` (`quick.csv`) gave 0.92x to 0.99x on 1 to 24 threads, 1.01x at 2^22 on 12 threads.
 *   **What is left at 2^22** (2 threads, `perf record`, cycles a call): the copies and twiddles of our pass about 159 M against about 161 M for the C++ pass; the tile transforms about 75 M against 63 M, the gap of the stages themselves (B96). `Dif8` and `Dif16` tiles took 1.07x to 1.30x of `Dif4`'s time at 2^22 on 2 to 4 threads (three rounds of `thread_one.rs` with `TILE`), so the class stays.
 *   **Not claimed:** the real FFT (its half plan from 2^22 runs this path; not measured); the inverse; other machines.
+
+
+B54: the system score of the benchmark app on one machine, four runs
+--------------------------------------------------------------------
+*   **Machine:** Intel Core Ultra 7 268V (8 cores, no SMT, AVX2, no AVX-512), Windows 11 Enterprise, AC power, plan *Ultimate Performance*, with VS Code, Firefox and OneDrive running (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, otfft-rs at the state of `main` after PR #159.
+*   **Command:** `otfft-bench run --preset standard` four times in a row, one thread pinned and raised (D76); the score of D153 printed on stderr.
+*   **Result (MFLOPS, complex / real in brackets):** 17 146 (19 014 / 15 461), 14 941 (16 172 / 13 803), 15 041 (16 709 / 13 539), 16 976 (19 016 / 15 155); 2 to 6 noisy rows of 38 in each. Highest over lowest: 1.15.
+*   **Not claimed:** the score on other machines or after a change of the library; the cause of the spread (the background load and the clock were not controlled); that a score of one machine is better or worse than another's.
+
