@@ -1,7 +1,8 @@
 //! UI-29: the frequency view's spectrum, spectrogram, windows, weightings and test signal.
 
 use otfft_bench_core::spectrum::{
-    Amplitude, Settings, Signal, SpectrumError, Tone, Weighting, Window, analyse, reduce,
+    Amplitude, Settings, Signal, SpectrumError, Tone, Weighting, Window, analyse, log_columns, log_edges, reduce,
+    reduce_columns,
 };
 use std::f64::consts::PI;
 
@@ -248,4 +249,43 @@ fn the_default_signal_shows_the_small_tone_with_hanning_and_hides_it_with_no_win
     };
     assert!(level(Window::Hanning) > 15.0, "Hanning: {:.1} dB above its neighbours", level(Window::Hanning));
     assert!(level(Window::Rectangular) < 3.0, "Rectangular: {:.1} dB above its neighbours", level(Window::Rectangular));
+}
+
+#[test]
+fn log_columns_cover_every_bin_from_one_in_order_at_equal_log_widths() {
+    for (bins, cols) in [(33, 1024), (2049, 1024), (32769, 1024), (5, 3)] {
+        let columns = log_columns(bins, cols);
+        assert_eq!(columns.len(), cols);
+        assert_eq!(columns[0].start, 1, "bin 0 (0 Hz) is left out");
+        assert_eq!(columns[cols - 1].end, bins);
+        for w in columns.windows(2) {
+            assert!(!w[0].is_empty());
+            // in order, no bin skipped; a bin wider than a column repeats in the next
+            assert!(w[1].start == w[0].end || w[1] == w[0] || (w[1].start == w[0].end - 1 && w[1].len() == 1), "{w:?}");
+        }
+        let (lo, hi) = log_edges(bins);
+        // each column is the bins whose centre is in its log span, or the one under its middle
+        for (i, c) in columns.iter().enumerate() {
+            let a = lo * (hi / lo).powf(i as f64 / cols as f64);
+            let b = lo * (hi / lo).powf((i + 1) as f64 / cols as f64);
+            for k in c.clone() {
+                assert!((k as f64 >= a - 0.5 && (k as f64) < b + 0.5), "column {i} [{a:.3}, {b:.3}) has bin {k}");
+            }
+        }
+    }
+    assert!(log_columns(1, 10).is_empty());
+}
+
+#[test]
+fn a_log_grid_keeps_the_greatest_value_of_its_bins() {
+    let blocks: Vec<Vec<f64>> = (0..4).map(|r| (0..9).map(|k| (r * 100 + k) as f64).collect()).collect();
+    let columns = vec![1..2, 2..5, 5..9];
+    let (c, r, cells) = reduce_columns(&blocks, &columns, 2);
+    assert_eq!((c, r), (3, 2));
+    assert_eq!(cells, vec![101.0, 104.0, 108.0, 301.0, 304.0, 308.0]);
+    // a narrow line at a high bin is in the last column of a log grid of a long block
+    let mut wide = vec![vec![0.0; 2049]];
+    wide[0][2000] = 1.0;
+    let (_, _, cells) = reduce_columns(&wide, &log_columns(2049, 64), 1);
+    assert_eq!(cells.iter().filter(|&&v| v == 1.0).count(), 1);
 }

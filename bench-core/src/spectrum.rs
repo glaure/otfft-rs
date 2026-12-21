@@ -4,6 +4,7 @@
 //! module computes.
 
 use otfft_rs::{Complex, RealFft};
+use std::ops::Range;
 
 /// The window a block is multiplied with before the transform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,18 +391,56 @@ fn from_mean_square(ms: f64, k: usize, n: usize, enbw: f64, a: Amplitude) -> f64
 /// and the cells row by row (row 0 is the first block).
 pub fn reduce(blocks: &[Vec<f64>], cols: usize, rows: usize) -> (usize, usize, Vec<f64>) {
     let nb = blocks.first().map_or(0, Vec::len);
-    if blocks.is_empty() || nb == 0 || cols == 0 || rows == 0 {
+    if nb == 0 || cols == 0 {
         return (0, 0, Vec::new());
     }
     let per_col = nb.div_ceil(cols);
+    let columns: Vec<Range<usize>> = (0..nb.div_ceil(per_col)).map(|c| c * per_col..((c + 1) * per_col).min(nb)).collect();
+    reduce_columns(blocks, &columns, rows)
+}
+
+/// The edges of the log frequency axis of the spectrogram, in bins: from the lower edge of bin 1 to the upper
+/// edge of the last of `bins` (bin 0, at 0 Hz, has no place on a log axis).
+pub fn log_edges(bins: usize) -> (f64, f64) {
+    (0.5, bins as f64 - 0.5)
+}
+
+/// `cols` columns of equal width in log frequency between the edges of `log_edges(bins)`, each as the bins it
+/// stands for: those whose centre lies in it, or, where a column is narrower than a bin, the bin under its
+/// middle. Together they cover bins 1 to `bins - 1`, in order.
+pub fn log_columns(bins: usize, cols: usize) -> Vec<Range<usize>> {
+    if bins < 2 || cols == 0 {
+        return Vec::new();
+    }
+    let (lo, hi) = log_edges(bins);
+    let edge = |i: usize| lo * (hi / lo).powf(i as f64 / cols as f64);
+    (0..cols)
+        .map(|i| {
+            let (a, b) = (edge(i), edge(i + 1));
+            let (first, end) = ((a.ceil() as usize).max(1), (b.ceil() as usize).min(bins));
+            if first < end {
+                first..end
+            } else {
+                let k = ((a * b).sqrt().round() as usize).clamp(1, bins - 1);
+                k..k + 1
+            }
+        })
+        .collect()
+}
+
+/// The spectrogram reduced to the given columns (ranges of bins) by at most `rows` blocks: each cell is the
+/// greatest value of its bins and blocks. Returns the columns, the rows and the cells row by row.
+pub fn reduce_columns(blocks: &[Vec<f64>], columns: &[Range<usize>], rows: usize) -> (usize, usize, Vec<f64>) {
+    if blocks.is_empty() || columns.is_empty() || rows == 0 {
+        return (0, 0, Vec::new());
+    }
     let per_row = blocks.len().div_ceil(rows);
-    let (c, r) = (nb.div_ceil(per_col), blocks.len().div_ceil(per_row));
+    let (c, r) = (columns.len(), blocks.len().div_ceil(per_row));
     let mut cells = vec![f64::NEG_INFINITY; c * r];
     for (i, b) in blocks.iter().enumerate() {
         let row = &mut cells[(i / per_row) * c..][..c];
-        for (k, &v) in b.iter().enumerate() {
-            let cell = &mut row[k / per_col];
-            *cell = cell.max(v);
+        for (cell, bins) in row.iter_mut().zip(columns) {
+            *cell = b[bins.clone()].iter().fold(*cell, |m, &v| m.max(v));
         }
     }
     (c, r, cells)
