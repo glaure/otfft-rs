@@ -42,7 +42,7 @@ Rules
     **Built:** Complex forward against RustFFT and real forward against `realfft` (N / 2 + 1 bins; otfft-rs writes N and the first half is compared), for `new` and for every class (`a_wrong_result_is_not_correct_and_a_right_one_is`, `measure_gives_seven_sorted_samples_and_flags_noise`, and the job tests of UI-2); FFTW and C++ OTFFT are checked against the same reference (UI-7). The timing loop, the input data and the error measure are in `bench-measure/`, which the app and `four_way` both use (D85; `the_input_is_the_same_in_every_version`). `four_way` checks its real transforms against FFTW and stops at a wrong result instead of marking it.
 *   **UI-4** `[built]` The app times what the library offers, not only what `new` chooses: for each
     length, every `Kernel` class (CFFT-12) on every `Isa` that `Isa::is_available` says the CPU
-    can run (`Scalar`, `Sse2`, `Avx2`, `Avx2Fma` on x86-64, and later an AVX-512 set when `Isa` has one, with no change to the app or to the profile format; `Scalar`, `Neon` on AArch64), `ComplexFft::new`
+    can run (`Scalar`, `Sse2`, `Avx2`, `Avx2Fma` and, on a CPU with AVX-512, `Avx512` (D153) on x86-64, with no change to the app or to the profile format; `Scalar`, `Neon` on AArch64), `ComplexFft::new`
     (what a caller gets), and `with_threads(t)` (CFFT-16) for the thread counts chosen. This is the
     data `ffttune` produces (TUN-5) and more, so a profile can be turned into a tuning table (TUN-1)
     for that CPU.

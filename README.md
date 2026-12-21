@@ -17,8 +17,9 @@ ported from (D116).
 
 *   **What counts:** the C++ OTFFT of the DEWETRON fork and otfft-rs, built for and run on the same
     machine, timed by the same code (`otfft-bench`, or a benchmark recorded in `docs/benchmarks.md` with
-    the machine, the compilers and the command, AGENTS.md rule 9). On x86-64 the C++ library's AVX2
-    backend is the measure (`--cpp-backend avx2`); its AVX-512 backend is recorded for information only (D127).
+    the machine, the compilers and the command, AGENTS.md rule 9). On x86-64 the measure is the C++ backend of the
+    instruction set that otfft-rs's default runs: the AVX2 backend (`--cpp-backend avx2`) on a CPU without AVX-512, the
+    AVX-512 backend (`--cpp-backend avx512`, which is also the C++ `AUTO` from v11.6.0-rc4) on a CPU with it (D127, D155).
 *   **When it is met:** otfft-rs takes at most the C++ library's time, within the noise of the run, for
     every transform the two share (complex and real, forward and inverse), at every power-of-two length
     from 2^4 to 2^22 and on 1 to all threads, on x86-64 with AVX2 and on AArch64.
@@ -108,6 +109,10 @@ drawn by the app itself: `OTFFT_BENCH_OPEN=<profile.json> OTFFT_BENCH_SCREENSHOT
       `Dit4`, 0.48 to 0.95 `Dit8` and 0.49 to 1.22 `Dit16`, on the Ryzen 3900X). `detect()` chooses SSE2 when AVX2 is missing, with `Dif4` up to 2^19 (D40, B26).
    7. NEON: `Isa::Neon` and the stages of every class are written (D34 to D39), checked by CI only (no ARM machine here, no
       measurement). Next: measure on an ARM machine, then `detect()`.
+   8. AVX-512 (PLN-8): `Isa::Avx512` runs the AVX2 stages compiled with AVX-512 (D153) and the middle stages of `Dif8` on
+      512-bit vectors (D154), with the bits of the scalar stages; its default class is `Dif8` (`Dif16` at 2^7). `detect()` chooses
+      it where the CPU has it (D155): on a Ryzen 9 9950X `new` takes 0.71x to 0.97x of its AVX2 time at most lengths on one
+      thread, complex and real, and 0.74x to 1.00x on 4 and 16 threads (B103).
 
    Complex 16 and 32 with AVX2 run in registers (D58, B43): 13.7 ns and 30.6 ns, at the times of the C++ library and RustFFT; 64 and 128 run their two stages in one function (D138, B86): 0.96x to 0.99x and 1.01x to 1.19x of the C++ time.
 

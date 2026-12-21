@@ -31,8 +31,9 @@ fn assert_close(got: Complex, want: Complex, n: usize, what: &str) {
     assert!(err < 1e-9 * n as f64, "{what}: got {got:?} want {want:?} err {err}");
 }
 
+/// The mixed two-phase transform runs where `detect` gives AVX2 stages with the scalar bits (`Avx2`, `Avx512`).
 fn avx2() -> bool {
-    Isa::detect() == Isa::Avx2
+    matches!(Isa::detect(), Isa::Avx2 | Isa::Avx512)
 }
 
 #[test]

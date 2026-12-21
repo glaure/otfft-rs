@@ -19,8 +19,6 @@
 //! `TwoPhase::run`.
 
 use crate::pool::Pool;
-#[cfg(target_arch = "x86_64")]
-use crate::Isa;
 use crate::{Complex, ComplexFft, Kernel};
 
 /// The data of a threaded plan: the shape and the plans of the two tiles.
@@ -169,7 +167,7 @@ impl TwoPhase {
         // 2^21 one thread puts the rows 16 bytes past a line, where plain stores were fastest; several
         // threads keep the strips at column 0 (B65).
         #[cfg(target_arch = "x86_64")]
-        let avx = matches!(self.plan_r.isa, Isa::Avx2 | Isa::Avx2Fma);
+        let avx = self.plan_r.isa.has_avx2_stages();
         let stream = cfg!(target_arch = "x86_64") && n >= STREAM_MIN && c.is_multiple_of(4);
         // Several threads below 2^21 put the rows on a line too (D148): a piece of 4 values then is one line, not
         // two; phase 1 reads the input and writes `y` at the same columns, and `ComplexFft::work` gives `y` the

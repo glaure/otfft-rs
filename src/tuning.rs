@@ -10,7 +10,7 @@
 //! avx2 17 Dif8
 //! ```
 //!
-//! An entry is `<isa> <log2 N> <class>`: `scalar`, `sse2`, `neon`, `avx2` or `avx2fma`, and a
+//! An entry is `<isa> <log2 N> <class>`: `scalar`, `sse2`, `neon`, `avx2`, `avx2fma` or `avx512`, and a
 //! class name of `Kernel` (`Dif4` to `Dit16`).
 
 use crate::{Isa, Kernel};
@@ -47,6 +47,7 @@ pub fn isa_name(isa: Isa) -> &'static str {
         Isa::Neon => "neon",
         Isa::Avx2 => "avx2",
         Isa::Avx2Fma => "avx2fma",
+        Isa::Avx512 => "avx512",
     }
 }
 

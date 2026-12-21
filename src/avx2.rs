@@ -1,8 +1,9 @@
 //! AVX2 stages (README step 4, D17). One `__m256d` holds two `Complex` values.
 //!
-//! The stages are written once and compiled twice (D24): `plain` has the target feature `avx2`,
-//! `fused` has `avx2` and `fma` and differs only in the complex multiplication, which is one
-//! fused multiply-add and subtract there (`Isa::Avx2Fma`).
+//! The stages are written once and compiled three times (D24, D153): `plain` has the target feature
+//! `avx2`, `fused` has `avx2` and `fma` and differs only in the complex multiplication, which is one
+//! fused multiply-add and subtract there (`Isa::Avx2Fma`), and `evex` has `avx2` and the AVX-512
+//! subsets F, DQ and VL with the multiplication of `plain` (`Isa::Avx512`).
 //!
 //! Every function here is `unsafe` for one reason: it has target features, so the caller must
 //! have checked `is_x86_feature_detected!` for them. `ComplexFft` does that once, in
@@ -1842,3 +1843,7 @@ mod tests {
 
 stages!(plain, "avx2", cmul_plain);
 stages!(fused, "avx2,fma", cmul_fused);
+// `Isa::Avx512` (D153): the same stages with the AVX-512 subsets of the C++ library's AVX-512 backend
+// (C++ D32) enabled, so the compiler may use the EVEX encoding and the 32 vector registers; the
+// multiplication is `cmul_plain`, so the bits stay those of the scalar stages.
+stages!(evex, "avx2,avx512f,avx512dq,avx512vl", cmul_plain);
