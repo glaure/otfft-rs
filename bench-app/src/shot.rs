@@ -24,6 +24,11 @@ impl Screenshot {
         Some(Screenshot { out: PathBuf::from(out), frames: 0, asked: false, done: Arc::new(AtomicBool::new(false)) })
     }
 
+    /// Whether to show the *Spectrum* view (UI-29) in place of the benchmark: `OTFFT_BENCH_VIEW=spectrum`.
+    pub fn spectrum_view() -> bool {
+        std::env::var("OTFFT_BENCH_VIEW").is_ok_and(|v| v == "spectrum")
+    }
+
     /// The profile to show first, from `OTFFT_BENCH_OPEN`.
     pub fn profile_to_open() -> Option<PathBuf> {
         std::env::var_os("OTFFT_BENCH_OPEN").map(PathBuf::from)

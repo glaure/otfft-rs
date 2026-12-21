@@ -115,8 +115,17 @@ fn preset_detail(p: Preset) -> &'static str {
     d.split_once(": ").map_or(d, |(_, rest)| rest)
 }
 
+/// What the window shows: the benchmark, or the frequency view (UI-29).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Benchmark,
+    Spectrum,
+}
+
 pub struct App {
     machine: MachineInfo,
+    mode: Mode,
+    spectrum: crate::spectrum_view::SpectrumView,
     preset: Preset,
     /// The form of the *Custom* preset (UI-2).
     custom: Custom,
@@ -164,6 +173,8 @@ impl App {
     pub fn new() -> Self {
         App {
             machine: MachineInfo::detect(),
+            mode: Mode::Benchmark,
+            spectrum: Default::default(),
             preset: Preset::Quick,
             custom: Custom::default(),
             pin_and_raise: true,
@@ -193,6 +204,11 @@ impl App {
             saved: None,
             message: Note::default(),
         }
+    }
+
+    /// Shows the *Spectrum* view (UI-29), for the picture of UI-26.
+    pub(crate) fn show_spectrum(&mut self) {
+        self.mode = Mode::Spectrum;
     }
 
     pub fn is_running(&self) -> bool {
@@ -472,14 +488,33 @@ impl App {
         self.poll_picking(ui.ctx());
         self.shortcuts(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
-        egui::Panel::top("header").show(ui, |ui| self.header(ui));
+        if self.is_running() {
+            // no analysis next to a measurement (UI-5)
+            self.mode = Mode::Benchmark;
+        }
+        let running = self.is_running();
+        egui::Panel::top("header").show(ui, |ui| self.header(ui, running));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("setup").resizable(true).default_size(340.0).min_size(300.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.run_section(ui);
-                self.libraries_section(ui);
+            egui::ScrollArea::vertical().show(ui, |ui| match self.mode {
+                Mode::Benchmark => {
+                    self.run_section(ui);
+                    self.libraries_section(ui);
+                }
+                Mode::Spectrum => self.spectrum.settings_panel(ui),
             });
         });
+        if self.mode == Mode::Spectrum {
+            egui::CentralPanel::default().show(ui, |ui| self.spectrum.diagrams(ui));
+        } else {
+            self.results_panel(ui);
+        }
+        self.review_window(ui.ctx());
+        self.other_windows(ui);
+    }
+
+    /// The results of the benchmark, in the middle (UI-6).
+    fn results_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             let partial = self.running.as_ref().map(|r| &r.partial).filter(|p| !p.measurements.is_empty());
             if let Some(p) = self.profile.as_ref().or(partial).cloned() {
@@ -496,7 +531,10 @@ impl App {
                 ui.centered_and_justified(|ui| hint(ui, text));
             }
         });
-        self.review_window(ui.ctx());
+    }
+
+    /// The dialogs and the popup, over either view.
+    fn other_windows(&mut self, ui: &mut egui::Ui) {
         self.csv_window(ui.ctx());
         self.score_window(ui.ctx());
         if let Some(shot) = &mut self.screenshot {
@@ -591,11 +629,17 @@ impl App {
     }
 
     /// The machine, in one line: what the numbers belong to.
-    fn header(&self, ui: &mut egui::Ui) {
+    fn header(&mut self, ui: &mut egui::Ui, running: bool) {
         let m = &self.machine;
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.heading("otfft-bench");
+            ui.selectable_value(&mut self.mode, Mode::Benchmark, "Benchmark");
+            ui.add_enabled_ui(!running, |ui| {
+                ui.selectable_value(&mut self.mode, Mode::Spectrum, "Spectrum")
+                    .on_hover_text("The spectrum and the spectrogram of a test signal, for the settings of an FFT channel.")
+                    .on_disabled_hover_text("After the run: an analysis next to it would disturb the measurement.");
+            });
             ui.separator();
             ui.label(&m.cpu_brand);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2188,6 +2232,31 @@ mod tests {
         assert_eq!(p.measurements.len(), 1);
         assert_eq!(p.measurements[0].samples_ns.len(), 3);
         frame(&mut app, &ctx);
+    }
+
+    /// UI-29: the *Spectrum* view draws in the window, and a run shows the benchmark (no analysis next to it).
+    #[test]
+    fn the_spectrum_view_draws_and_a_run_shows_the_benchmark() {
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.show_spectrum();
+        frame(&mut app, &ctx);
+        assert_eq!(app.mode, Mode::Spectrum);
+        app.preset = Preset::Custom;
+        app.pin_and_raise = false;
+        app.custom = Custom { lengths: "16".to_string(), rustfft: false, samples: 3, ..Custom::default() };
+        app.start(&ctx);
+        frame(&mut app, &ctx);
+        assert_eq!(app.mode, Mode::Benchmark);
+        let t0 = std::time::Instant::now();
+        while app.is_running() {
+            assert!(t0.elapsed().as_secs() < 30, "the run did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll();
+        }
+        app.show_spectrum();
+        frame(&mut app, &ctx);
+        assert_eq!(app.mode, Mode::Spectrum, "after the run it can be chosen again");
     }
 
     #[test]

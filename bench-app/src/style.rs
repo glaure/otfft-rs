@@ -201,6 +201,29 @@ pub fn length(n: usize) -> String {
     if n.is_power_of_two() && n >= 1 << 10 { format!("2^{}", n.ilog2()) } else { n.to_string() }
 }
 
+/// A frequency with three significant digits: `812 Hz`, `1.00 kHz`, `12.3 kHz`.
+pub fn frequency(hz: f64) -> String {
+    let (v, unit) = if hz.abs() < 1e3 { (hz, "Hz") } else { (hz / 1e3, "kHz") };
+    let digits = if v.abs() >= 100.0 || v == 0.0 { 0 } else if v.abs() >= 10.0 { 1 } else { 2 };
+    format!("{v:.digits$} {unit}")
+}
+
+/// The sequential ramp of the spectrogram (UI-29): one hue, the blue of the dataviz guidance, from the
+/// surface at `t = 0` (nothing) to its strongest step at `t = 1` (darkest on light, lightest on dark).
+pub fn heat(t: f64, dark: bool, surface: Color32) -> Color32 {
+    // steps 100, 300, 450, 600, 700 of the sequential blue
+    const LIGHT: [u32; 5] = [0xcce3fd, 0x6aabf1, 0x257de0, 0x1757ac, 0x0e3d7e];
+    let steps: Vec<Color32> = std::iter::once(surface)
+        .chain(if dark { LIGHT.iter().rev().copied().map(hex).collect::<Vec<_>>() } else { LIGHT.map(hex).to_vec() })
+        .collect();
+    let x = t.clamp(0.0, 1.0) * (steps.len() - 1) as f64;
+    let i = (x.floor() as usize).min(steps.len() - 2);
+    let f = (x - i as f64) as f32;
+    let (a, b) = (steps[i], steps[i + 1]);
+    let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * f).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
 /// The name of a transform kind for the window.
 pub fn kind_name(kind: &str) -> &str {
     match kind {
@@ -269,6 +292,28 @@ mod tests {
             let s = ctx.style_of(theme);
             assert_eq!(s.visuals.error_fg_color, Tone::Error.color(s.visuals.dark_mode));
             assert_eq!(s.spacing.item_spacing, egui::vec2(8.0, 6.0));
+        }
+    }
+
+    #[test]
+    fn frequencies_keep_three_digits_and_change_unit() {
+        assert_eq!(frequency(0.0), "0 Hz");
+        assert_eq!(frequency(5.86), "5.86 Hz");
+        assert_eq!(frequency(812.4), "812 Hz");
+        assert_eq!(frequency(1000.0), "1.00 kHz");
+        assert_eq!(frequency(12_345.0), "12.3 kHz");
+    }
+
+    #[test]
+    fn the_heat_ramp_starts_at_the_surface_and_goes_one_way() {
+        for (dark, surface) in [(false, Color32::from_gray(248)), (true, Color32::from_gray(27))] {
+            assert_eq!(heat(0.0, dark, surface), surface);
+            assert_eq!(heat(-1.0, dark, surface), surface);
+            assert_eq!(heat(1.0, dark, surface), heat(2.0, dark, surface));
+            // the lightness moves away from the surface's all the way (darker on light, lighter on dark)
+            let l = |c: Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
+            let ls: Vec<u32> = (0..=20).map(|i| l(heat(i as f64 / 20.0, dark, surface))).collect();
+            assert!(ls.windows(2).all(|w| if dark { w[1] >= w[0] } else { w[1] <= w[0] }), "{dark}: {ls:?}");
         }
     }
 }

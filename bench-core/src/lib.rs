@@ -15,4 +15,5 @@ pub mod profile;
 pub mod run;
 pub mod sched;
 pub mod share;
+pub mod spectrum;
 pub mod tuning;
