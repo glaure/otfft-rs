@@ -18,6 +18,7 @@ mod cli;
 mod clock;
 mod settings;
 mod shot;
+mod spectrum_view;
 mod style;
 #[cfg(windows)]
 mod console;
@@ -54,6 +55,9 @@ fn main() {
         if let Some(shot) = shot::Screenshot::from_env() {
             if let Some(profile) = shot::Screenshot::profile_to_open() {
                 app.open_profile(&profile);
+            }
+            if shot::Screenshot::spectrum_view() {
+                app.show_spectrum();
             }
             app.screenshot = Some(shot);
         }

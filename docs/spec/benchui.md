@@ -108,6 +108,42 @@ Rules
     **Built:** `bench-app/src/app.rs`. Tests: `a_run_ends_with_a_popup_of_the_score`,
     `a_loop_runs_again_until_stopped_and_then_shows_the_scores`, `the_stats_of_a_loop`.
 
+### Spectrum
+
+*   **UI-29** `[built]` A second view of the window, *Spectrum* (D158), shows what the settings of an FFT channel do to
+    a signal: the averaged spectrum and the spectrogram of a test signal, transformed with the real FFT of otfft-rs.
+    *Benchmark* and *Spectrum* are chosen in the header; *Spectrum* cannot be chosen during a run, and a run shows the
+    benchmark (UI-5: no analysis next to a measurement). The left panel has the **FFT settings**: *Data size* (powers
+    of two, 64 to 65536 samples), *Window type* with its highest side lobe in the name (Rectangular -13 dB, Hanning
+    -31 dB, Hamming -43 dB, Blackman -58 dB, Blackman-Harris -92 dB, Flat top -93 dB; the periodic windows), *Frequency
+    weighting* (Z, A or C of IEC 61672-1, as a gain per bin), *Overlap* (0 to 90 %), *Amplitude spectrum* (Amplitude:
+    the peak of a sine on a bin; RMS; Power; PSD: the power over the noise bandwidth of a bin) and the scale, dB or
+    linear; below them Δf, the length of a block and the step. Then the **signal**: sample rate (8 to 192 kHz), length
+    (up to 10 s), the noise RMS (white, Gaussian, from a fixed seed) and tones, each a sine of an amplitude from one
+    frequency to another (a linear sweep when they differ); *Add tone*, a remove button per tone and *Reset*. The
+    middle shows the spectrum (averaged over the blocks by their power) above the spectrogram, on one frequency
+    axis; the spectrogram is always in dB, time upwards, its colours a one-hue ramp from the surface (the *Range*
+    below its greatest value, 100 dB at first) to the strongest step, with the two ends written beside a strip of the
+    ramp; drawn from at most 1024 bins by 512 blocks, each cell the greatest value it stands for. Hovering names the
+    frequency and the value, and in the spectrogram the time. The analysis runs on its own thread; a change while one
+    runs is analysed after it, and the last result stays until then. A signal shorter than one block says so.
+    **Built:** `bench-core/src/spectrum.rs` (no window) and `bench-app/src/spectrum_view.rs`; `style::frequency` and
+    `style::heat`. Tests (`bench-core/tests/spectrum.rs`): `the_spectrum_of_a_block_is_the_direct_sum_scaled` (every
+    window, against the direct sum), `a_sine_on_a_bin_reads_its_amplitude_with_every_window`,
+    `the_psd_of_a_rectangular_block_sums_to_its_mean_square`, `the_psd_of_noise_is_its_variance_per_hertz_with_any_window`,
+    `the_side_lobes_of_each_window_are_as_named` (within 1 dB, from the window's transform),
+    `a_and_c_weighting_match_the_table_of_the_standard` (to 0.1 dB, 31.5 Hz to 16 kHz), `the_weighting_is_applied_to_each_bin`,
+    `blocks_step_by_the_overlap_and_are_timed_at_their_middle`, `the_average_is_of_the_powers_of_the_blocks`,
+    `a_sweep_moves_up_in_the_spectrogram`, `a_signal_shorter_than_a_block_or_an_odd_size_is_refused`,
+    `the_reduced_grid_keeps_the_greatest_value_of_each_cell`, `the_test_signal_is_repeatable_and_its_noise_has_the_rms_asked_for`,
+    `the_default_signal_shows_the_small_tone_with_hanning_and_hides_it_with_no_window`; in the app
+    `the_view_draws_the_spectrum_of_the_default_signal`, `every_setting_gives_a_spectrum_that_draws`,
+    `the_spectrogram_is_coloured_again_for_a_new_range_or_theme`, `a_change_while_an_analysis_runs_is_analysed_after_it`,
+    `the_spectrum_view_draws_and_a_run_shows_the_benchmark`,
+    `frequencies_keep_three_digits_and_change_unit`, `the_heat_ramp_starts_at_the_surface_and_goes_one_way`. Looked at
+    by hand in the light theme on Linux (GNOME, Wayland), from the picture of UI-26; not the dark theme, not Windows or
+    macOS. Not built: *Bin reduction* and *Group name* of a channel, a logarithmic frequency axis, a signal from a file.
+
 ### Profile file
 
 *   **UI-9** `[built]` The machine summary: CPU vendor, brand string, family, model and stepping
@@ -272,7 +308,7 @@ Rules
 *   **UI-24** `[built]` One design for the whole window (D88). Layout: the machine in a header line (the CPU
     flags on hover), the run and the libraries to compare with in a panel on the left, the results in the
     middle, the last message (and *Repeat N noisy*) in a status bar, the file actions and settings in a menu
-    bar (UI-25). Every library has one name and one
+    bar (UI-25); in the header, after the name, *Benchmark* and *Spectrum* choose the view (UI-29). Every library has one name and one
     colour wherever it appears: charts, legends and table headers (otfft-rs blue, RustFFT and `realfft`
     orange, C++ OTFFT aqua, FFTW yellow; the first four slots of the dataviz guidance's categorical palette,
     checked for colour-blind separation on egui's light and dark surfaces). States are status icons in
@@ -305,7 +341,8 @@ Rules
     **Built:** `bench-app/src/app.rs` (`menu`, `open_profile`, `opened_note`). Tests: `a_saved_profile_opens_and_says_where_it_came_from`, `the_window_draws_with_each_theme_preference`, `ctrl_s_saves_and_ctrl_o_waits_for_the_run`, and in `bench-app/src/settings.rs` `the_theme_is_read_from_its_line_and_anything_else_is_ignored`, `setting_the_theme_keeps_the_other_lines_and_has_one_theme_line`, `a_theme_saved_to_a_file_is_loaded_again`. Not tested: clicking the menus and the file dialog (the window was opened on Linux, GNOME on Wayland; the clicks were not reported).
 
 *   **UI-26** `[built]` The window can draw its own picture for the documentation (D105). With
-    `OTFFT_BENCH_SCREENSHOT=<file.png>` it opens the profile named by `OTFFT_BENCH_OPEN` (UI-25), draws ten
+    `OTFFT_BENCH_SCREENSHOT=<file.png>` it opens the profile named by `OTFFT_BENCH_OPEN` (UI-25), or with
+    `OTFFT_BENCH_VIEW=spectrum` shows the *Spectrum* view (UI-29), draws ten
     frames, writes what it shows as a PNG through eframe's screenshot command (`ViewportCommand::Screenshot`)
     and closes; in the theme it would use. Nothing is uploaded. `docs/bench-app.png` in the README is made so.
     The status bar and the note name the profile by its file name only, not its folder.
@@ -333,6 +370,7 @@ Decided
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
 *   D156: the system score is the geometric mean of otfft-rs MFLOPS over the powers of two, complex and real, one thread (UI-27).
 *   D157: a run ends with a popup of the score; *Loop* repeats the run until *Stop* and then shows all scores (UI-28).
+*   D158: a *Spectrum* view: the averaged spectrum and the spectrogram of a test signal for the settings of an FFT channel (UI-29).
 *   D152: the Windows power mode is reported only under the Balanced plan (UI-5).
 *   D83: progress and time left go by an estimated cost per length (UI-1).
 *   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).

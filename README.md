@@ -56,6 +56,8 @@ inputs.
 
 `otfft-bench` times otfft-rs against RustFFT, `realfft`, the C++ OTFFT and FFTW on your machine, checks
 every result, and saves a profile that can be sent as a GitHub issue (`docs/spec/benchui.md`).
+Its *Spectrum* view shows the spectrum and the spectrogram of a test signal for the settings of an FFT
+channel: data size, window, A/C/Z weighting, overlap and amplitude spectrum (UI-29).
 
 ![otfft-bench showing a Standard run on a Ryzen 9 3900X: a chart of time per transform against N for
 otfft-rs, RustFFT, the C++ OTFFT and FFTW, and the table of times and ratios](docs/bench-app.png)
