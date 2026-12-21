@@ -98,6 +98,16 @@ Rules
     profile that is opened shows its score too, and the file has no extra key.
     **Built:** `bench-core/src/kpi.rs`. Tests (`bench-core/tests/kpi.rs`): `the_speed_of_a_transform_is_five_n_log_n_over_the_time_and_half_of_that_for_real`, `the_score_of_a_kind_is_the_geometric_mean_of_its_lengths`, `the_score_of_both_kinds_is_the_geometric_mean_of_the_two_and_a_full_run_is_complete`, `only_the_rows_the_score_is_defined_on_count` (other library, class, thread count, instruction set, length that is no power of two or outside 2^4 to 2^22, wrong result), `too_few_lengths_give_no_score_and_a_noisy_length_stays_in_and_is_counted`, `a_real_quick_run_has_a_partial_score_that_says_so`, `the_number_is_written_with_thin_spaces_between_thousands`. The score varies from run to run by the noise of the run: four Standard runs on one machine gave 14 941 to 17 146 (B104); it compares machines only if the runs were under comparable conditions (UI-5). It does not weigh the thread rows or the other libraries.
 
+*   **UI-28** `[built]` A run that ends with a system score (UI-27) shows it in a popup (the number, and its parts)
+    that *OK* closes (D157); a cancelled run, a repeat of noisy rows and a run with no score show none. Next to *Start* is
+    *Loop*: it runs the same preset again and again, with no pause and no popup in between, until *Stop*; the run
+    panel says which run it is and the last score. When the loop is stopped, a popup lists the score of every finished
+    run (the run that was stopped does not count) with the least, the mean and the greatest; the spread is the noise
+    of the system. A run of the loop with no score ends the loop. The window shows the results of the run in
+    progress, and of the last one after the stop.
+    **Built:** `bench-app/src/app.rs`. Tests: `a_run_ends_with_a_popup_of_the_score`,
+    `a_loop_runs_again_until_stopped_and_then_shows_the_scores`, `the_stats_of_a_loop`.
+
 ### Profile file
 
 *   **UI-9** `[built]` The machine summary: CPU vendor, brand string, family, model and stepping
@@ -322,6 +332,7 @@ Decided
 *   D81: FFTW is loaded at run time, found on the system or downloaded (Windows x86-64) with a pinned SHA-256, and timed like the others (UI-7, UI-23).
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
 *   D156: the system score is the geometric mean of otfft-rs MFLOPS over the powers of two, complex and real, one thread (UI-27).
+*   D157: a run ends with a popup of the score; *Loop* repeats the run until *Stop* and then shows all scores (UI-28).
 *   D152: the Windows power mode is reported only under the Balanced plan (UI-5).
 *   D83: progress and time left go by an estimated cost per length (UI-1).
 *   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).
