@@ -86,6 +86,18 @@ Rules
     profile (UI-10) has every library's version next to its numbers.
     **Built:** the window holds one profile at a time, so its table, chart and ratios are always of one run on one machine: a new run, or a profile opened with *File > Open profile...* (UI-25), takes the place of what was shown, never joins it; an opened profile says where it came from and warns when it is another machine's. A repeat of noisy rows (D92) is the same machine and run settings, and is not offered for an opened profile. The CSV and the tuning table are made from one profile each. The profile lists every library with its version (`libraries`). Tests: `the_csv_has_the_columns_of_four_way_and_every_row`, `a_profile_round_trips_through_json`. Nothing enforces it for someone who joins exports by hand.
 
+*   **UI-27** `[built]` After a run the app gives **one number for the system**, the *system score* (D156): the
+    geometric mean, over the complex and the real transform, of the speed of otfft-rs in MFLOPS (`5 N log2 N / time`
+    for the complex transform, half of that for the real one: the usual FFT convention) on one thread, with the
+    plan that `new` gives on the instruction set that `Isa::detect()` returned, over the powers of two 2^4 to 2^22.
+    Only rows with a right result count; noisy rows stay in (their median of 7 samples is the robust value) and the
+    score says how many there were. A kind needs three lengths to have a score; the score of a run that did not cover
+    every length of both kinds says it is *partial* and that it compares only with a run over the same lengths (a
+    Quick run is partial: complex only, 9 lengths). Higher is better. The window shows it above the results with a
+    line of its parts, the command line prints it after the run; it is computed from the rows of the profile, so a
+    profile that is opened shows its score too, and the file has no extra key.
+    **Built:** `bench-core/src/kpi.rs`. Tests (`bench-core/tests/kpi.rs`): `the_speed_of_a_transform_is_five_n_log_n_over_the_time_and_half_of_that_for_real`, `the_score_of_a_kind_is_the_geometric_mean_of_its_lengths`, `the_score_of_both_kinds_is_the_geometric_mean_of_the_two_and_a_full_run_is_complete`, `only_the_rows_the_score_is_defined_on_count` (other library, class, thread count, instruction set, length that is no power of two or outside 2^4 to 2^22, wrong result), `too_few_lengths_give_no_score_and_a_noisy_length_stays_in_and_is_counted`, `a_real_quick_run_has_a_partial_score_that_says_so`, `the_number_is_written_with_thin_spaces_between_thousands`. The score varies from run to run by the noise of the run: four Standard runs on one machine gave 14 941 to 17 146 (B104); it compares machines only if the runs were under comparable conditions (UI-5). It does not weigh the thread rows or the other libraries.
+
 ### Profile file
 
 *   **UI-9** `[built]` The machine summary: CPU vendor, brand string, family, model and stepping
@@ -309,6 +321,7 @@ Decided
 *   D82: the Profile preset: every available instruction set, default-class rows, and thread rows measured unpinned (UI-2, UI-4).
 *   D81: FFTW is loaded at run time, found on the system or downloaded (Windows x86-64) with a pinned SHA-256, and timed like the others (UI-7, UI-23).
 *   D79: the C++ OTFFT is loaded with `libloading` through its C interface (ABI 1) and timed like the others, one thread, `fwd0` (UI-7, UI-22).
+*   D156: the system score is the geometric mean of otfft-rs MFLOPS over the powers of two, complex and real, one thread (UI-27).
 *   D152: the Windows power mode is reported only under the Balanced plan (UI-5).
 *   D83: progress and time left go by an estimated cost per length (UI-1).
 *   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).

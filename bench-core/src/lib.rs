@@ -6,6 +6,7 @@ pub mod csv;
 pub mod custom;
 pub mod fetch;
 pub mod fftw;
+pub mod kpi;
 pub mod machine;
 pub mod power;
 /// The measuring method, shared with `benches/four_way.rs` (D85).

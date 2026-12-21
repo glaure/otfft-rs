@@ -3384,3 +3384,12 @@ B103: `ComplexFft::new` and `RealFft::new` with `detect()` choosing `Avx512` (D1
     One thread: complex 0.71x to 0.88x from 2^8 to 2^18, 0.86x to 0.97x from 2^19, 0.82x and 0.88x at 2^4 and 2^5, 0.99x to 1.01x at 2^6 and 2^7; real 0.71x to 0.99x, 1.00x at 2^21 and 1.03x at 2^5. On 4 and 16 threads 0.74x to 1.00x, real 2^22 on 16 threads 1.02x. In `new-dif8-at-128.csv` real 2^5 was 0.98x and real 2^22 on 16 threads 0.98x.
 *   **Not claimed:** the C++ library on this machine; the inverse; the DCT and lengths that are not powers of two; other CPUs.
 
+
+B104: the system score of the benchmark app on one machine, four runs
+--------------------------------------------------------------------
+*   **Machine:** Intel Core Ultra 7 268V (8 cores, no SMT, AVX2, no AVX-512), Windows 11 Enterprise, AC power, plan *Ultimate Performance*, with VS Code, Firefox and OneDrive running (the background load was not controlled).
+*   **Compiler:** rustc 1.100.0 (0ef1bc386 2026-11-09), release profile, otfft-rs at the state of `main` after PR #159.
+*   **Command:** `otfft-bench run --preset standard` four times in a row, one thread pinned and raised (D76); the score of D156 printed on stderr.
+*   **Result (MFLOPS, complex / real in brackets):** 17 146 (19 014 / 15 461), 14 941 (16 172 / 13 803), 15 041 (16 709 / 13 539), 16 976 (19 016 / 15 155); 2 to 6 noisy rows of 38 in each. Highest over lowest: 1.15.
+*   **Not claimed:** the score on other machines or after a change of the library; the cause of the spread (the background load and the clock were not controlled); that a score of one machine is better or worse than another's.
+

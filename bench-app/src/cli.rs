@@ -161,6 +161,10 @@ fn run_command(args: &[String]) -> i32 {
         (true, Some(cpu)) => eprintln!("pinned to logical CPU {cpu}, priority raised: {}", profile.settings.priority_raised),
         (true, None) => eprintln!("could not pin this thread; priority raised: {}", profile.settings.priority_raised),
     }
+    match otfft_bench_core::kpi::score(&profile) {
+        Some(s) => eprintln!("system score: {}", s.summary()),
+        None => eprintln!("system score: none (needs three right powers of two, 2^4 to 2^22, one thread)"),
+    }
     let logical = profile.machine.logical_cpus;
     eprintln!("conditions: {}", profile.settings.power.summary(logical));
     for w in profile.settings.power.warnings(logical) {
