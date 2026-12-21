@@ -63,7 +63,7 @@ Rules
     `with_threads_follows_the_half_plan`, `a_long_plan_on_threads_round_trips_and_matches_sampled_bins` in
     `tests/real_threads.rs`)
 *   **RFFT-9** `[done]` Every instruction set of this CPU gives the result of the direct sum in both
-    directions (RFFT-1, RFFT-2); `Isa::Sse2` and `Isa::Avx2` give the bits of the scalar one for the
+    directions (RFFT-1, RFFT-2); `Isa::Sse2`, `Isa::Avx2` and `Isa::Avx512` (D153) give the bits of the scalar one for the
     three scales, lengths 2 to 2^11, and `Isa::Avx2Fma` differs by rounding only (below 1e-13 of the
     largest value). (`every_isa_gives_the_scalar_bits_and_the_direct_sum`)
 
@@ -86,7 +86,7 @@ one-function transform of 64 or 128 (D56, D139: `new_reads_its_input_directly_an
 Decided
 -------
 
-*   D41, D42, D98, D122, D139, D142, D145.
+*   D41, D42, D98, D122, D139, D142, D145, D153.
 
 Questions
 ---------

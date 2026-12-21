@@ -245,6 +245,8 @@ impl RealFft {
             Isa::Avx2 => unsafe { crate::avx2::plain::real_split_fwd_pairs::<true>(yp.0, self.n, &self.u, f, ks.clone()) },
             Isa::Avx2Fma if f == 1.0 => unsafe { crate::avx2::fused::real_split_fwd_pairs::<false>(yp.0, self.n, &self.u, f, ks.clone()) },
             Isa::Avx2Fma => unsafe { crate::avx2::fused::real_split_fwd_pairs::<true>(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx512 if f == 1.0 => unsafe { crate::avx2::evex::real_split_fwd_pairs::<false>(yp.0, self.n, &self.u, f, ks.clone()) },
+            Isa::Avx512 => unsafe { crate::avx2::evex::real_split_fwd_pairs::<true>(yp.0, self.n, &self.u, f, ks.clone()) },
             _ => ks.start,
         };
         #[cfg(not(target_arch = "x86_64"))]
@@ -355,6 +357,10 @@ impl RealFft {
             }
             Isa::Avx2Fma => {
                 unsafe { crate::avx2::fused::real_split_inv(&mut lo[..pairs], &hi[..pairs], &w[..pairs], f) };
+                pairs
+            }
+            Isa::Avx512 => {
+                unsafe { crate::avx2::evex::real_split_inv(&mut lo[..pairs], &hi[..pairs], &w[..pairs], f) };
                 pairs
             }
             _ => 0,

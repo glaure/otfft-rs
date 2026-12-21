@@ -32,7 +32,7 @@ pub(crate) struct TwoPhaseMixed {
     hi: Vec<Complex>,
     /// `lo` conjugated, for the inverse transform
     lo_inv: Vec<Complex>,
-    /// AVX2 was detected: the row of twiddle products is computed by `avx2::twiddle_row`
+    /// AVX2 was detected (`Isa::detect()` is `Avx2` or `Avx512`): the row of twiddle products is computed by `avx2::twiddle_row`
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     avx2: bool,
 }
@@ -72,7 +72,7 @@ impl TwoPhaseMixed {
         };
         let lo = table(m, 1);
         let lo_inv = lo.iter().map(|w| w.conj()).collect();
-        let avx2 = cfg!(target_arch = "x86_64") && crate::Isa::detect() == crate::Isa::Avx2;
+        let avx2 = cfg!(target_arch = "x86_64") && crate::Isa::detect().has_plain_avx2();
         Some(TwoPhaseMixed { m, r, plan_m: ComplexFft::new_inner(m).ok()?, plan_r: ComplexFft::new_inner(r).ok()?, lo, hi: table(r, m), lo_inv, avx2 })
     }
 
@@ -115,7 +115,7 @@ impl TwoPhaseMixed {
                 let y_row = &y[k * r..(k + 1) * r];
                 #[cfg(target_arch = "x86_64")]
                 if self.avx2 {
-                    // SAFETY: `self.avx2` is set only when `Isa::detect()` is `Avx2`.
+                    // SAFETY: `self.avx2` is set only when `Isa::detect()` is `Avx2` or `Avx512`, both of which need AVX2.
                     unsafe { crate::avx2::twiddle_row(row, y_row, &hi, lo, k, m) };
                     continue;
                 }

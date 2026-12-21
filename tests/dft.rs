@@ -410,6 +410,8 @@ fn the_default_class_depends_on_the_instruction_set_and_the_length() {
         assert_eq!(Kernel::default_for_isa(n, Isa::Sse2), if log_n <= 19 { Kernel::Dif4 } else { Kernel::Dif8 }, "sse2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2), avx2, "avx2 n={n}");
         assert_eq!(Kernel::default_for_isa(n, Isa::Avx2Fma), avx2, "avx2fma n={n}");
+        let avx512 = if log_n >= 6 && log_n != 7 { Kernel::Dif8 } else { avx2 };
+        assert_eq!(Kernel::default_for_isa(n, Isa::Avx512), avx512, "avx512 n={n}");
     }
     for log_n in 0..=12 {
         let n = 1usize << log_n;
@@ -458,6 +460,55 @@ fn sse2_is_available_on_x86_64_and_detect_chooses_it_only_without_avx2() {
     assert!(Kernel::Dit4.has_sse2());
     assert!(Kernel::Dit8.has_sse2());
     assert!(Kernel::ALL.iter().all(|k| k.has_sse2()));
+}
+
+/// `Avx512` (D153) needs AVX2 and the AVX-512 subsets F, DQ and VL, exists on x86-64 only, and
+/// `detect` chooses it wherever it is available (D155); its bits are tested with the other sets above.
+#[test]
+fn avx512_needs_avx2_and_detect_chooses_it_where_available() {
+    if Isa::Avx512.is_available() {
+        assert!(Isa::Avx2.is_available());
+    }
+    assert!(!Isa::Avx512.is_available() || cfg!(target_arch = "x86_64"));
+    assert_eq!(Isa::detect() == Isa::Avx512, Isa::Avx512.is_available());
+    if Isa::Avx512.is_available() {
+        assert_eq!(ComplexFft::new(1 << 12).unwrap().isa(), Isa::Avx512);
+        assert_eq!(otfft_rs::RealFft::new(1 << 12).unwrap().isa(), Isa::Avx512);
+    }
+}
+
+/// `Avx512` from 2^12 to 2^20, every class, both directions, plain and as the two-phase transform on 1 and 3
+/// threads: the bits of `Avx2` in the same plan (which has the scalar bits, tests above), and the direct sum at
+/// sampled bins. Covers the stages of `avx2::evex` that the short lengths of the tests above do not reach
+/// (strides of 4 and more in the radix-8 and radix-16 stages, plans without a first-stage table).
+#[test]
+fn avx512_has_the_avx2_bits_and_the_direct_sum_at_long_lengths() {
+    if !Isa::Avx512.is_available() {
+        return;
+    }
+    for log_n in [12, 15, 17, 20] {
+        let n = 1usize << log_n;
+        let input = signal(n);
+        for &kernel in Kernel::ALL {
+            for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
+                for threads in [0, 1, 3] {
+                    let run = |isa| {
+                        let fft = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap().with_threads_from(threads, 0);
+                        let mut x = input.clone();
+                        let mut scratch = vec![Complex::default(); fft.scratch_len()];
+                        fft.process(&mut x, &mut scratch, dir, Scale::None).unwrap();
+                        x
+                    };
+                    let x = run(Isa::Avx512);
+                    assert_eq!(x, run(Isa::Avx2), "{kernel:?} n={n} {dir:?} threads={threads}: not the AVX2 bits");
+                    for k in (0..n).step_by(n / 8 + 5) {
+                        let want = direct_bin(&input, k, sign);
+                        assert!((x[k] - want).abs() < 1e-9 * n as f64, "{kernel:?} n={n} k={k} {dir:?} threads={threads}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `Neon` is part of the AArch64 baseline, so a plan with it exists there and on no other
@@ -579,17 +630,19 @@ fn the_last_stage_in_place_keeps_the_scalar_bits() {
     }
 }
 
-/// D138: with AVX2, `new(64)` and `new(128)` run their two stages in one function (`dif8_64`, `dif16_128`);
-/// the result has the bits of the `Dif8` and `Dif16` plans of `with_kernel_isa`, which run the stages one by
-/// one, in both directions, scaled and not, and matches the direct sum in every bin. (Only `new` takes the
-/// one-function path, with the set `Isa::detect()` chooses; on a CPU without AVX2 the test checks nothing.)
+/// D138: with AVX2 stages, `new(64)` and `new(128)` run their two stages in one function where their class
+/// has one (`dif8_64` for `Dif8` at 64, `dif16_128` for `Dif16` at 128); the result has the bits of the plan of
+/// the same class from `with_kernel_isa`, which runs the stages one by one, in both directions, scaled and not,
+/// and matches the direct sum in every bin. (Only `new` takes the one-function path, with the set
+/// `Isa::detect()` chooses; on a CPU without AVX2 the test checks nothing.)
 #[test]
 fn new_64_and_128_keep_the_bits_of_their_class() {
     let isa = Isa::detect();
-    if isa != Isa::Avx2 {
+    if !matches!(isa, Isa::Avx2 | Isa::Avx512) {
         return;
     }
-    for (n, kernel) in [(64, Kernel::Dif8), (128, Kernel::Dif16)] {
+    for n in [64, 128] {
+        let kernel = ComplexFft::new(n).unwrap().kernel().unwrap();
         let input = signal(n);
         for (dir, sign) in [(Direction::Forward, -1.0), (Direction::Inverse, 1.0)] {
             for scale in [Scale::None, Scale::Length, Scale::Unitary] {

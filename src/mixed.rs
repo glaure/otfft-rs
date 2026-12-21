@@ -223,11 +223,18 @@ pub(crate) fn stage<const SCALE: bool>(
     #[cfg(not(target_arch = "x86_64"))]
     let _ = isa;
     #[cfg(target_arch = "x86_64")]
-    if isa == Isa::Avx2 && s == 1 {
+    if isa.has_plain_avx2() && s == 1 {
         macro_rules! first {
             ($r:literal) => {
-                // SAFETY: a plan has `Isa::Avx2` only if the CPU has AVX2 (`Isa::is_available`).
-                unsafe { crate::avx2::plain::mixed_first::<$r, SCALE>(src, dst, twiddle, n, inverse, k) }
+                // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx512` only if the CPU has its features
+                // (`Isa::is_available`).
+                unsafe {
+                    if isa == Isa::Avx512 {
+                        crate::avx2::evex::mixed_first::<$r, SCALE>(src, dst, twiddle, n, inverse, k)
+                    } else {
+                        crate::avx2::plain::mixed_first::<$r, SCALE>(src, dst, twiddle, n, inverse, k)
+                    }
+                }
             };
         }
         match r {
@@ -242,11 +249,18 @@ pub(crate) fn stage<const SCALE: bool>(
         return;
     }
     #[cfg(target_arch = "x86_64")]
-    if isa == Isa::Avx2 && s >= 2 {
+    if isa.has_plain_avx2() && s >= 2 {
         macro_rules! wide {
             ($r:literal) => {
-                // SAFETY: a plan has `Isa::Avx2` only if the CPU has AVX2 (`Isa::is_available`).
-                unsafe { crate::avx2::plain::mixed_stage::<$r, SCALE>(src, dst, twiddle, n, s, inverse, k) }
+                // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx512` only if the CPU has its features
+                // (`Isa::is_available`).
+                unsafe {
+                    if isa == Isa::Avx512 {
+                        crate::avx2::evex::mixed_stage::<$r, SCALE>(src, dst, twiddle, n, s, inverse, k)
+                    } else {
+                        crate::avx2::plain::mixed_stage::<$r, SCALE>(src, dst, twiddle, n, s, inverse, k)
+                    }
+                }
             };
         }
         match r {
@@ -354,7 +368,7 @@ mod tests {
     /// radix, odd and even `s`, both directions, with and without the scale.
     #[test]
     fn a_vector_stage_equals_the_scalar_stage_bit_for_bit() {
-        for isa in [Isa::Avx2, Isa::Sse2, Isa::Neon] {
+        for isa in [Isa::Avx2, Isa::Avx512, Isa::Sse2, Isa::Neon] {
             if !isa.is_available() {
                 continue;
             }

@@ -180,11 +180,11 @@ Rules
     16 bytes, `re` first. A buffer can be handed to C++ code without copying.
     (`complex_has_the_layout_of_the_cpp_complex_t`)
 *   **CFFT-10** `[built]` No allocation in `process`, and no `unsafe` code except in `src/avx2.rs`
-    (CFFT-13).
+    and `src/avx512.rs` (CFFT-13).
 *   **CFFT-12** `[done]` The algorithm class is chosen with `ComplexFft::with_kernel(n, Kernel)`;
     `kernel()` returns it (`None` for a mixed-radix plan). `ComplexFft::new(n)` uses `Kernel::default_for_isa(n, Isa::detect())` (D23): `Dif4` with AVX2 or SSE2
     up to 2^19, `Dif8` otherwise (D40); with AVX2, 2^6 and 2^9 take `Dif8` (D119) and 2^7 `Dif16` (D120:
-    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`). With AVX2, `new` plans
+    `the_default_class_depends_on_the_instruction_set_and_the_length` in `tests/dft.rs`); with `Avx512`, `Dif8` from 2^6 except `Dif16` at 2^7 (D154, D155, same test). With AVX2, `new` plans
     2^15 with `Dif8`, where `default_for_isa` stays `Dif4`; plans held by other plans (the half plan of `RealFft`,
     Bluestein's inner plan, the parts of mixed and two-phase plans) and `with_tuning` without an entry keep
     `default_for_isa` (D145: `new_takes_dif8_at_2_15_with_avx2`). A `Dif8` plan with AVX2 from 16,
@@ -205,22 +205,27 @@ Rules
     With AVX2 and an even stride the radix-2 last stage, in place or not, runs in vectors and keeps the
     scalar bits too (D140, `the_avx2_radix2_last_stage_keeps_the_scalar_bits`).
 *   **CFFT-13** `[done]` The instruction set of the stages is `Isa::Scalar`, `Isa::Sse2` (D28), `Isa::Neon` (D34, AArch64 only),
-    `Isa::Avx2` or `Isa::Avx2Fma` (AVX2 and FMA, D24). `with_kernel_isa(n, kernel, isa)` picks it and returns
+    `Isa::Avx2`, `Isa::Avx2Fma` (AVX2 and FMA, D24) or `Isa::Avx512` (AVX2 and AVX-512 F, DQ and VL, D153). `with_kernel_isa(n, kernel, isa)` picks it and returns
     `Error::IsaUnavailable(isa)` if the CPU lacks it; `new` and `with_kernel` use `Isa::detect()`
-    (`Avx2`, else `Sse2`, else `Scalar`, D40; never `Neon` or `Avx2Fma`); `with_tuning` too, except that
-    an `avx2fma` entry of the table gives `Avx2Fma` (TUN-4, D130); `isa()` returns it. `Isa::Sse2`, `Isa::Neon` and `Isa::Avx2` give the same bits as
+    (`Avx512`, else `Avx2`, else `Sse2`, else `Scalar`, D40, D155; never `Neon` or `Avx2Fma`); `with_tuning` too, except that
+    an `avx2fma` entry of the table gives `Avx2Fma` (TUN-4, D130); `isa()` returns it. `Isa::Sse2`, `Isa::Neon`, `Isa::Avx2` and `Isa::Avx512` give the same bits as
     `Isa::Scalar` for every class and both directions, lengths 1 to 2^11; `Isa::Avx2Fma` differs
     from them by rounding only (below 1e-13 of the largest value); both give the result of CFFT-2
     and CFFT-3. `Isa::Avx2Fma` is not the bits of `Isa::Avx2` (the fused multiply-add is used). Every class
     has vectorised stages (D17, D18, D19, D25, D26, D27); the radix-2 stage and a stage with a
     single butterfly stay scalar. `Isa::Sse2` has stages for every class, like `Isa::Avx2`, except the radix-2 stage
     (`Kernel::has_sse2`, D28 to D33). `Isa::Neon` has stages for every class except the radix-2 stage (`Kernel::has_neon`, D34 to D39); it
-    is available on AArch64 only. The first stage (stride 1) of `Dif4` and `Dif8` is
+    is available on AArch64 only. `Isa::Avx512` runs the stages of `Isa::Avx2` compiled with AVX-512 (D153), and the middle stages of
+    `Dif8` (stride 4 and more) on 512-bit vectors (D154); from 2^12 to 2^20, plain and on 1 and 3 threads, every class gives the bits
+    of `Isa::Avx2` and the direct sum at sampled bins (`avx512_has_the_avx2_bits_and_the_direct_sum_at_long_lengths`,
+    `radix8_mid_has_the_bits_of_the_avx2_stage` in `src/avx512.rs`); `with_isa` gives a mixed-radix plan with it too
+    (`every_instruction_set_gives_the_scalar_bits_for_a_mixed_length` in `tests/mixed.rs`). The first stage (stride 1) of `Dif4` and `Dif8` is
     vectorised too (D20), that of `Dif16` is not. (`every_isa_matches_the_direct_sum_and_the_scalar_bits`,
     `an_unavailable_isa_is_refused_and_detect_is_available`,
     `avx2_fma_is_a_different_instruction_set_that_detect_does_not_choose`,
     `sse2_is_available_on_x86_64_and_detect_chooses_it_only_without_avx2`,
-    `detect_chooses_avx2_then_sse2_then_scalar` (unit test in `src/lib.rs`),
+    `avx512_needs_avx2_and_detect_chooses_it_where_available`,
+    `detect_chooses_avx512_then_avx2_then_sse2_then_scalar` (unit test in `src/lib.rs`),
     `neon_is_available_on_aarch64_and_detect_does_not_choose_it`)
 *   **CFFT-11** `[gap]` Speed: right is at least as fast as the C++ library at the same length. With
     the default class (AVX2) a forward transform takes 0.84x to 2.19x the time of the C++ library
@@ -238,7 +243,7 @@ In the C++ library
 Decided
 -------
 
-*   D2, D3, D5, D8, D9, D10, D12, D13.
+*   D2, D3, D5, D8, D9, D10, D12, D13; the AVX-512 set D153, D154, D155.
 
 Questions
 ---------

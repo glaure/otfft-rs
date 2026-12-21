@@ -102,6 +102,6 @@ fn a_noisy_row_too_slow_to_win_is_kept_in_the_comments() {
 fn a_profile_without_class_rows_or_with_unknown_names_is_refused() {
     let problems = from_profile(&profile(vec![row("avx2", 1024, None, 1.0)])).unwrap_err();
     assert!(problems[0].contains("no timings of the single classes"), "{problems:?}");
-    let problems = from_profile(&profile(vec![row("avx512", 1024, Some("Dif4"), 1.0)])).unwrap_err();
-    assert_eq!(problems, ["complex 2^10 avx512 Dif4: unknown instruction set or class"]);
+    let problems = from_profile(&profile(vec![row("avx10", 1024, Some("Dif4"), 1.0)])).unwrap_err();
+    assert_eq!(problems, ["complex 2^10 avx10 Dif4: unknown instruction set or class"]);
 }

@@ -29,7 +29,7 @@ fn bench(c: &mut Criterion) {
                     Isa::Scalar => true,
                     Isa::Sse2 => kernel.has_sse2(),
                     Isa::Neon => kernel.has_neon(),
-                    Isa::Avx2 | Isa::Avx2Fma => kernel.has_avx2(),
+                    Isa::Avx2 | Isa::Avx2Fma | Isa::Avx512 => kernel.has_avx2(),
                 };
                 if !isa.is_available() || !has {
                     continue;

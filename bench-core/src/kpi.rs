@@ -1,4 +1,4 @@
-//! The system score (UI-26, D153): one number for how fast otfft-rs is on this system, made from a run.
+//! The system score (UI-27, D156): one number for how fast otfft-rs is on this system, made from a run.
 //!
 //! It is the geometric mean of the speed, in MFLOPS, of `ComplexFft::new` and `RealFft::new` on one thread and
 //! the instruction set that `Isa::detect()` gave, over the powers of two from 2^4 to 2^22, using only rows that are
