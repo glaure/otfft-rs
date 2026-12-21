@@ -5,10 +5,10 @@
 
 use crate::style::{self, Tone, hint, lib_color, section, status};
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
-use egui_plot::{HoverPosition, Line, Plot, PlotImage, PlotPoint, PlotPoints};
+use egui_plot::{GridInput, GridMark, HoverPosition, Line, Plot, PlotImage, PlotPoint, PlotPoints};
 use otfft_bench_core::spectrum::{
     Amplitude, Analysis, MAX_OVERLAP, SIZES, Settings, Signal, SpectrumError, Tone as SignalTone, Weighting, Window,
-    analyse, reduce,
+    analyse, log_columns, log_edges, reduce, reduce_columns,
 };
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -32,8 +32,8 @@ struct Picture {
     db: Vec<f64>,
     top_db: f64,
     texture: TextureHandle,
-    /// The range and the theme the texture was coloured for.
-    key: (u32, bool),
+    /// The range, the theme and the axis (log or not) the texture was made for.
+    key: (u32, bool, bool),
 }
 
 pub struct SpectrumView {
@@ -41,6 +41,8 @@ pub struct SpectrumView {
     signal: Signal,
     /// The spectrum in dB (the spectrogram is always in dB).
     db: bool,
+    /// A logarithmic frequency axis, for both diagrams.
+    log: bool,
     /// The span of the spectrogram's colours below its greatest value, in dB.
     range_db: f64,
     /// The last finished analysis and what it was made from.
@@ -56,6 +58,7 @@ impl Default for SpectrumView {
             settings: Settings::default(),
             signal: Signal::default(),
             db: true,
+            log: false,
             range_db: 100.0,
             done: None,
             running: None,
@@ -141,6 +144,12 @@ impl SpectrumView {
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.db, true, "dB");
                     ui.radio_value(&mut self.db, false, "Linear");
+                });
+                ui.end_row();
+                ui.label("Frequency axis");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.log, false, "Linear");
+                    ui.radio_value(&mut self.log, true, "Log");
                 });
                 ui.end_row();
             });
@@ -245,23 +254,43 @@ impl SpectrumView {
                 ),
             );
         });
-        let link = egui::Id::unique("spectrum_frequency_axis");
+        // the plots' x is the frequency, or its log10 on a log axis; each axis has its own plots and link, so
+        // the bounds of one are not taken for the other's
+        let log = self.log;
+        let axis = if log { "log" } else { "linear" };
+        let link = egui::Id::unique(("spectrum_frequency_axis", axis));
+        let hz = move |x: f64| if log { 10f64.powf(x) } else { x };
         let a = s.amplitude;
         let db = self.db;
         let value = move |v: f64| if db { a.db(v) } else { v };
         let unit = a.unit(db);
-        let points: Vec<[f64; 2]> =
-            analysis.spectrum.iter().enumerate().map(|(k, &v)| [k as f64 * analysis.df, value(v)]).collect();
+        let points: Vec<[f64; 2]> = analysis
+            .spectrum
+            .iter()
+            .enumerate()
+            // 0 Hz has no place on a log axis
+            .skip(usize::from(log))
+            .map(|(k, &v)| {
+                let f = k as f64 * analysis.df;
+                [if log { f.log10() } else { f }, value(v)]
+            })
+            .collect();
+        // the x of the edges of the spectrogram's image, which both diagrams start with
+        let fmax = (analysis.spectrum.len() - 1) as f64 * analysis.df;
+        let (f0, f1) = if log {
+            let (lo, hi) = log_edges(analysis.spectrum.len());
+            ((lo * analysis.df).log10(), (hi * analysis.df).log10())
+        } else {
+            (-analysis.df / 2.0, fmax + analysis.df / 2.0)
+        };
         let half = ((ui.available_height() - 60.0) / 2.0).max(120.0);
-        let mut plot = Plot::new("spectrum")
+        let mut plot = frequency_axis(Plot::new(("spectrum", axis)), log, (f0, f1))
             .height(half)
             .link_axis(link, [true, false])
-            .x_axis_label("frequency")
             .y_axis_label(unit)
-            .x_axis_formatter(|m, _| if m.value >= 0.0 { style::frequency(m.value) } else { String::new() })
             .label_formatter(move |pos| match pos {
                 HoverPosition::NearDataPoint { position, .. } => {
-                    Some(format!("{}\n{:.4} {unit}", style::frequency(position.x), position.y))
+                    Some(format!("{}\n{:.4} {unit}", style::frequency(hz(position.x)), position.y))
                 }
                 HoverPosition::Elsewhere { .. } => None,
             });
@@ -283,7 +312,7 @@ impl SpectrumView {
 
         // the spectrogram
         let surface = ui.visuals().extreme_bg_color;
-        let key = (self.range_db.round() as u32, dark);
+        let key = (self.range_db.round() as u32, dark, log);
         if self.picture.as_ref().is_none_or(|p| p.key != key) {
             self.picture = Some(picture_of(ui.ctx(), &analysis, a, key, surface));
         }
@@ -296,17 +325,13 @@ impl SpectrumView {
             }
         });
         let Some(p) = &self.picture else { return };
-        let fmax = (analysis.spectrum.len() - 1) as f64 * analysis.df;
         let dt = if analysis.times.len() > 1 { analysis.times[1] - analysis.times[0] } else { s.size as f64 / fs };
         let (t0, t1) = (analysis.times[0] - dt / 2.0, analysis.times[analysis.times.len() - 1] + dt / 2.0);
-        let (f0, f1) = (-analysis.df / 2.0, fmax + analysis.df / 2.0);
         let (cols, rows, cells, unit_db) = (p.cols, p.rows, &p.db, a.unit(true));
-        Plot::new("spectrogram")
+        frequency_axis(Plot::new(("spectrogram", axis)), log, (f0, f1))
             .height((ui.available_height() - 8.0).max(120.0))
             .link_axis(link, [true, false])
-            .x_axis_label("frequency")
             .y_axis_label("time")
-            .x_axis_formatter(|m, _| if m.value >= 0.0 { style::frequency(m.value) } else { String::new() })
             .y_axis_formatter(|m, _| if m.value >= 0.0 { format!("{:.2} s", m.value) } else { String::new() })
             .allow_drag([true, false])
             .allow_zoom([true, false])
@@ -320,7 +345,7 @@ impl SpectrumView {
                     return None;
                 }
                 let v = cells[r as usize * cols + c as usize];
-                Some(format!("{}\n{:.3} s\n{v:.1} {unit_db}", style::frequency(pos.x), pos.y))
+                Some(format!("{}\n{:.3} s\n{v:.1} {unit_db}", style::frequency(hz(pos.x)), pos.y))
             })
             .show(ui, |plot| {
                 plot.image(PlotImage::new(
@@ -334,23 +359,59 @@ impl SpectrumView {
 
 }
 
-/// The spectrogram of `a` as a texture: the blocks reduced to at most `IMAGE_COLS` by `IMAGE_ROWS`, in dB of
-/// `amp`, coloured from the surface (the range of `key` below the greatest value, and less) to the strongest
-/// step.
-fn picture_of(ctx: &egui::Context, a: &Analysis, amp: Amplitude, key: (u32, bool), surface: Color32) -> Picture {
-        let (cols, rows, cells) = reduce(&a.blocks, IMAGE_COLS, IMAGE_ROWS);
-        let db: Vec<f64> = cells.iter().map(|&v| amp.db(v)).collect();
-        let top_db = db.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let range = key.0 as f64;
-        // the first block at the bottom: the image's first row is the last block
-        let pixels = (0..rows)
-            .rev()
-            .flat_map(|r| db[r * cols..(r + 1) * cols].iter())
-            .map(|&v| style::heat((v - (top_db - range)) / range, key.1, surface))
-            .collect();
-        let image = ColorImage::new([cols, rows], pixels);
-        let texture = ctx.load_texture("spectrogram", image, TextureOptions::NEAREST);
-        Picture { cols, rows, db, top_db, texture, key }
+/// The spectrogram of `a` as a texture: the blocks reduced to at most `IMAGE_COLS` by `IMAGE_ROWS` (on a log
+/// axis, `IMAGE_COLS` columns of equal log width), in dB of `amp`, coloured from the surface (the range of `key`
+/// below the greatest value, and less) to the strongest step.
+fn picture_of(ctx: &egui::Context, a: &Analysis, amp: Amplitude, key: (u32, bool, bool), surface: Color32) -> Picture {
+    let (range, dark, log) = (key.0 as f64, key.1, key.2);
+    let (cols, rows, cells) = if log {
+        reduce_columns(&a.blocks, &log_columns(a.spectrum.len(), IMAGE_COLS), IMAGE_ROWS)
+    } else {
+        reduce(&a.blocks, IMAGE_COLS, IMAGE_ROWS)
+    };
+    let db: Vec<f64> = cells.iter().map(|&v| amp.db(v)).collect();
+    let top_db = db.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    // the first block at the bottom: the image's first row is the last block
+    let pixels = (0..rows)
+        .rev()
+        .flat_map(|r| db[r * cols..(r + 1) * cols].iter())
+        .map(|&v| style::heat((v - (top_db - range)) / range, dark, surface))
+        .collect();
+    let image = ColorImage::new([cols, rows], pixels);
+    let texture = ctx.load_texture("spectrogram", image, TextureOptions::NEAREST);
+    Picture { cols, rows, db, top_db, texture, key }
+}
+
+/// The frequency axis of both diagrams: hertz, or on a log axis log10 of hertz with lines at 1, 2 and 5 of each
+/// decade (the decades stronger) and the frequencies written in hertz, from `x0` to `x1` at first; and a y axis
+/// of the same width.
+fn frequency_axis(plot: Plot<'_>, log: bool, (x0, x1): (f64, f64)) -> Plot<'_> {
+    // the same start and the same width of the y axis for both, so their frequencies line up (unless a label
+    // is wider still); each fitting its own data would not, as the link only acts once one is dragged or zoomed
+    let plot = plot.x_axis_label("frequency").default_x_bounds(x0, x1).y_axis_min_width(80.0);
+    if !log {
+        return plot.x_axis_formatter(|m, _| if m.value >= 0.0 { style::frequency(m.value) } else { String::new() });
+    }
+    plot.x_grid_spacer(log_marks).x_axis_formatter(|m, _| style::frequency(10f64.powf(m.value)))
+}
+
+/// Grid marks of a log10 axis: every decade, and 2 and 5 of each with a smaller step so they are drawn fainter
+/// (and their labels only when there is room).
+fn log_marks(input: GridInput) -> Vec<GridMark> {
+    let (lo, hi) = input.bounds;
+    if !(lo.is_finite() && hi.is_finite()) || hi - lo > 12.0 {
+        return Vec::new();
+    }
+    let mut marks = Vec::new();
+    for e in lo.floor() as i32..=hi.ceil() as i32 {
+        for (m, step) in [(1.0f64, 1.0), (2.0, 0.3), (5.0, 0.3)] {
+            let value = e as f64 + m.log10();
+            if (lo..=hi).contains(&value) {
+                marks.push(GridMark { value, step_size: step });
+            }
+        }
+    }
+    marks
 }
 
 /// The colours of the spectrogram, from `lo` to `hi` dB, as a strip with its two ends named.
@@ -437,10 +498,15 @@ mod tests {
         let first = view.picture.as_ref().unwrap().key;
         view.range_db = 60.0;
         frame(&mut view, &ctx);
-        assert_eq!(view.picture.as_ref().unwrap().key, (60, first.1));
+        assert_eq!(view.picture.as_ref().unwrap().key, (60, first.1, false));
         ctx.set_theme(if first.1 { egui::Theme::Light } else { egui::Theme::Dark });
         frame(&mut view, &ctx);
-        assert_eq!(view.picture.as_ref().unwrap().key, (60, !first.1));
+        assert_eq!(view.picture.as_ref().unwrap().key, (60, !first.1, false));
+        view.log = true;
+        frame(&mut view, &ctx);
+        let p = view.picture.as_ref().unwrap();
+        assert_eq!(p.key, (60, !first.1, true));
+        assert_eq!(p.cols, IMAGE_COLS, "a log axis has columns of equal log width");
     }
 
     #[test]
@@ -454,5 +520,25 @@ mod tests {
         settle(&mut view, &ctx);
         let Some(Ok(a)) = view.current() else { panic!("no analysis") };
         assert_eq!(a.spectrum.len(), 513);
+    }
+
+    #[test]
+    fn the_log_axis_has_lines_at_one_two_and_five_of_each_decade() {
+        let marks = log_marks(GridInput { bounds: (1.5, 3.2), base_step_size: 0.01 });
+        let hz: Vec<f64> = marks.iter().map(|m| (10f64.powf(m.value) * 1e6).round() / 1e6).collect();
+        assert_eq!(hz, vec![50.0, 100.0, 200.0, 500.0, 1000.0]);
+        assert!(marks.iter().all(|m| m.step_size == if m.value.fract() == 0.0 { 1.0 } else { 0.3 }));
+        assert!(log_marks(GridInput { bounds: (f64::NEG_INFINITY, 3.0), base_step_size: 0.01 }).is_empty());
+    }
+
+    #[test]
+    fn the_log_axis_draws_with_every_data_size() {
+        let ctx = egui::Context::default();
+        let mut view = SpectrumView { log: true, signal: Signal { seconds: 1.5, ..Signal::default() }, ..SpectrumView::default() };
+        for size in SIZES {
+            view.settings.size = size;
+            settle(&mut view, &ctx);
+            assert!(matches!(view.current(), Some(Ok(_))), "{size}");
+        }
     }
 }

@@ -117,12 +117,15 @@ Rules
     of two, 64 to 65536 samples), *Window type* with its highest side lobe in the name (Rectangular -13 dB, Hanning
     -31 dB, Hamming -43 dB, Blackman -58 dB, Blackman-Harris -92 dB, Flat top -93 dB; the periodic windows), *Frequency
     weighting* (Z, A or C of IEC 61672-1, as a gain per bin), *Overlap* (0 to 90 %), *Amplitude spectrum* (Amplitude:
-    the peak of a sine on a bin; RMS; Power; PSD: the power over the noise bandwidth of a bin) and the scale, dB or
-    linear; below them Δf, the length of a block and the step. Then the **signal**: sample rate (8 to 192 kHz), length
+    the peak of a sine on a bin; RMS; Power; PSD: the power over the noise bandwidth of a bin), the scale, dB or
+    linear, and the *Frequency axis*, linear or log (D159); below them Δf, the length of a block and the step. Then the **signal**: sample rate (8 to 192 kHz), length
     (up to 10 s), the noise RMS (white, Gaussian, from a fixed seed) and tones, each a sine of an amplitude from one
     frequency to another (a linear sweep when they differ); *Add tone*, a remove button per tone and *Reset*. The
     middle shows the spectrum (averaged over the blocks by their power) above the spectrogram, on one frequency
-    axis; the spectrogram is always in dB, time upwards, its colours a one-hue ramp from the surface (the *Range*
+    axis: both start from the edges of the spectrogram, with y axes of one width, so a frequency is at the same
+    place in both, and dragging or zooming one moves the other. On the log axis 0 Hz is left out, the grid has lines
+    at 1, 2 and 5 of each decade, and the spectrogram has 1024 columns of equal log width, each the greatest of the
+    bins whose centre it holds (or of the one bin under its middle where it is narrower than a bin). The spectrogram is always in dB, time upwards, its colours a one-hue ramp from the surface (the *Range*
     below its greatest value, 100 dB at first) to the strongest step, with the two ends written beside a strip of the
     ramp; drawn from at most 1024 bins by 512 blocks, each cell the greatest value it stands for. Hovering names the
     frequency and the value, and in the spectrogram the time. The analysis runs on its own thread; a change while one
@@ -136,13 +139,16 @@ Rules
     `blocks_step_by_the_overlap_and_are_timed_at_their_middle`, `the_average_is_of_the_powers_of_the_blocks`,
     `a_sweep_moves_up_in_the_spectrogram`, `a_signal_shorter_than_a_block_or_an_odd_size_is_refused`,
     `the_reduced_grid_keeps_the_greatest_value_of_each_cell`, `the_test_signal_is_repeatable_and_its_noise_has_the_rms_asked_for`,
-    `the_default_signal_shows_the_small_tone_with_hanning_and_hides_it_with_no_window`; in the app
+    `the_default_signal_shows_the_small_tone_with_hanning_and_hides_it_with_no_window`,
+    `log_columns_cover_every_bin_from_one_in_order_at_equal_log_widths`, `a_log_grid_keeps_the_greatest_value_of_its_bins`;
+    in the app `the_log_axis_has_lines_at_one_two_and_five_of_each_decade`, `the_log_axis_draws_with_every_data_size`,
     `the_view_draws_the_spectrum_of_the_default_signal`, `every_setting_gives_a_spectrum_that_draws`,
     `the_spectrogram_is_coloured_again_for_a_new_range_or_theme`, `a_change_while_an_analysis_runs_is_analysed_after_it`,
     `the_spectrum_view_draws_and_a_run_shows_the_benchmark`,
     `frequencies_keep_three_digits_and_change_unit`, `the_heat_ramp_starts_at_the_surface_and_goes_one_way`. Looked at
     by hand in the light theme on Linux (GNOME, Wayland), from the picture of UI-26; not the dark theme, not Windows or
-    macOS. Not built: *Bin reduction* and *Group name* of a channel, a logarithmic frequency axis, a signal from a file.
+    macOS; the log axis looked at in the same way. Not built: *Bin reduction* and *Group name* of a channel, a signal
+    from a file.
 
 ### Profile file
 
@@ -371,6 +377,7 @@ Decided
 *   D156: the system score is the geometric mean of otfft-rs MFLOPS over the powers of two, complex and real, one thread (UI-27).
 *   D157: a run ends with a popup of the score; *Loop* repeats the run until *Stop* and then shows all scores (UI-28).
 *   D158: a *Spectrum* view: the averaged spectrum and the spectrogram of a test signal for the settings of an FFT channel (UI-29).
+*   D159: a log frequency axis for the *Spectrum* view, and one frequency axis for both diagrams (UI-29).
 *   D152: the Windows power mode is reported only under the Balanced plan (UI-5).
 *   D83: progress and time left go by an estimated cost per length (UI-1).
 *   D84: a custom run is a list of jobs and a `Scope`, as the presets are; RustFFT stays the reference when it is not timed (UI-2).
