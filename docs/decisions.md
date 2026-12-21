@@ -1728,3 +1728,11 @@ D151: tight streamed stores in the two-phase transform
 *   **Why:** `stream_row` is a call that is not inlined, with its own head and slices, for each 64-byte piece: the cost per piece that D150 found to slow the copies. Without it 2^22 on 2 and 3 threads takes 0.92x of the earlier time, 0.99x and 1.01x of the C++ OTFFT's (1.07x and 1.09x before), and every cell at 2^21 and 2^22 on 1 to 24 threads is 0.87x to 1.04x of the C++ time (B101).
 *   **Safety:** `copy_rows_to` is `unsafe`, with `copy_rows`'s contract; it checks the 16-byte alignment `_mm_stream_pd` needs itself, and every step is a whole number of 16-byte values. `the_tight_streamed_copies_keep_the_bits_of_the_streamed_rows` (`src/threads.rs`) runs it at 2^21 against `stream_row`, both directions, bit for bit; it fails with a broken copy.
 *   **Limit:** measured on one machine (Ryzen 9 3900X), complex forward only.
+
+
+D152: the Windows power mode is reported only under the Balanced plan
+---------------------------------------------------------------------
+*   **Context:** D131 adds `power mode NAME` from `PowerGetEffectiveOverlayScheme` to the plan text. On a machine with the *Ultimate Performance* plan the line read `power mode Balanced` although the user had set *Best performance* (the registry value `ActiveOverlayAcPowerScheme` did change): the overlay belongs to the *Balanced* plan only, and under another plan Windows ignores it and answers *Balanced* (seen on 2026-12-21 on a Core Ultra 7 268V; four Standard runs showed no difference in noise or speed between the two modes there, nothing is claimed about it).
+*   **Decision:** `power::read` adds the power mode only when the active plan is the built-in *Balanced* plan (its fixed identifier) or Windows does not say which plan is active (`power_mode_applies`). Under any other plan the line has the plan name only.
+*   **Limit:** the rule is from one machine's behaviour and from Settings hiding the slider under other plans; a Windows version where an overlay works under another plan would lose its mode line. The profile keeps whatever the plan text says, so older files still have a mode where the old rule wrote one.
+
