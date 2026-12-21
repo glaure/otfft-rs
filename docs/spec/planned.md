@@ -38,9 +38,13 @@ Rules
     outside the library; the built-in table changes only after a measurement and a reviewed
     commit, as in the C++ library. README step 8. Done: `docs/spec/tuning.md` (TUN-1 to TUN-6, D47).
     Open: a threaded table, other lengths, a check of the file against the machine.
-*   **PLN-8** `[planned]` AVX-512 kernels with run-time selection (a new `Isa` variant and the feature check
-    beside the `unsafe` code, AGENTS.md rule 4), later; not in the README plan yet, and not planned until otfft-rs's default plan meets the goal against C++ AVX2 on an AVX-512 machine (D127; B79: C++ AVX-512 at 0.72x to 0.82x of its AVX2 time from 2^18). The benchmark app
-    (`benchui.md`, UI-9, D71) records the CPU flags now, so profiles show which CPUs have them.
+*   **PLN-8** `[done]` AVX-512 kernels with run-time selection: `Isa::Avx512` (D153, CFFT-13), the AVX2 stages compiled with
+    AVX-512 F, DQ and VL and the bits of the scalar stages; 512-bit middle stages of `Dif8`, its default class from 2^6 but
+    2^7 (D154, D155); `detect()` chooses it where the CPU has it (D155), and a tuning table's `avx2` entries apply to it where it
+    has no `avx512` one. README step 4.8. Started on request before the goal against C++ AVX2 was met on an AVX-512 machine,
+    which D127 had waited for. On a Ryzen 9 9950X `new` takes 0.71x to 0.97x of the time it took with AVX2 at most lengths on one
+    thread (B103). Open: 512-bit forms of `Dif16`, `Dit8`, `Dit16` and of the first and last stages; the comparison with the C++
+    AVX-512 backend on the same machine; a CPU that lowers its clock for 512-bit work.
 
 Questions
 ---------

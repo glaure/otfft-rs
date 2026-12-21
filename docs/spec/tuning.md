@@ -11,7 +11,7 @@ Rules
 
 *   **TUN-1** `[done]` A tuning file is text: the first line that is not blank or a comment is
     `otfft-tuning 1`; every later one is `<isa> <log2 N> <class>` with `<isa>` one of `scalar`, `sse2`,
-    `neon`, `avx2`, `avx2fma`, `<log2 N>` from 0 to 40 and `<class>` one of `Dif4`, `Dif8`, `Dif16`,
+    `neon`, `avx2`, `avx2fma`, `avx512` (D153), `<log2 N>` from 0 to 40 and `<class>` one of `Dif4`, `Dif8`, `Dif16`,
     `Dit4`, `Dit8`, `Dit16`. `#` starts a comment, on its own line or behind an entry; blank lines
     are ignored. `Tuning::parse` and `Tuning::load` read it.
     (`a_table_is_read_with_comments_and_blank_lines`)
@@ -26,7 +26,8 @@ Rules
     table, sorted by instruction set and length, behind comment lines, in the format of TUN-1, and
     `parse` gives the same table back. (`text_and_table_round_trip`)
 *   **TUN-4** `[done]` `ComplexFft::with_tuning(n, &tuning)` plans a power of two with the class that
-    the table has for `n` on `Isa::detect()`; where it has none, with the class of its `avx2fma` entry
+    the table has for `n` on `Isa::detect()`; with `Avx512`, where it has no `avx512` entry, with the class of its
+    `avx2` entry on `Avx512` (D155, as C++ D93: `with_tuning_on_avx512_falls_back_to_the_avx2_entry`); where it has none, with the class of its `avx2fma` entry
     for `n` and `Isa::Avx2Fma` if the CPU has AVX2 and FMA (D130: the opt-in to the fused multiply-add
     that D24 promised; `detect()` never chooses it); else with `Kernel::default_for_isa` on
     `Isa::detect()`. Any other length is planned as `ComplexFft::new` does, and 0 is refused. The result

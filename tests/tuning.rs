@@ -10,10 +10,12 @@ fn scratch_file(name: &str) -> std::path::PathBuf {
 #[test]
 fn a_table_is_read_with_comments_and_blank_lines() {
     let t = Tuning::parse(
-        "# first\n\notfft-tuning 1   # header\navx2 17 Dif8\n  sse2 3 Dit16 # tie\nscalar 0 Dif4\n",
+        "# first\n\notfft-tuning 1   # header\navx2 17 Dif8\n  sse2 3 Dit16 # tie\nscalar 0 Dif4\navx512 12 Dit8\n",
     )
     .unwrap();
-    assert_eq!(t.len(), 3);
+    assert_eq!(t.len(), 4);
+    assert_eq!(t.kernel(Isa::Avx512, 1 << 12), Some(Kernel::Dit8));
+    assert_eq!(t.kernel(Isa::Avx2, 1 << 12), None, "avx512 is its own set");
     assert_eq!(t.kernel(Isa::Avx2, 1 << 17), Some(Kernel::Dif8));
     assert_eq!(t.kernel(Isa::Sse2, 8), Some(Kernel::Dit16));
     assert_eq!(t.kernel(Isa::Scalar, 1), Some(Kernel::Dif4));
@@ -95,6 +97,44 @@ fn with_tuning_uses_the_class_of_the_table_and_the_default_elsewhere() {
 
 /// TUN-4, D130: an `avx2fma` entry is used where the CPU has AVX2 and FMA and the table has no entry of the
 /// detected set for the length; an entry of the detected set comes first; without FMA the entry is ignored.
+/// D155: on a CPU where `detect` gives `Avx512`, a length without an `avx512` entry takes the class of its
+/// `avx2` entry, on `Avx512`; an `avx512` entry wins over it. Elsewhere `avx512` entries are not used.
+#[test]
+fn with_tuning_on_avx512_falls_back_to_the_avx2_entry() {
+    let isa = Isa::detect();
+    let mut t = Tuning::new();
+    t.set(Isa::Avx2, 10, Kernel::Dit8);
+    t.set(Isa::Avx2, 11, Kernel::Dit4);
+    t.set(Isa::Avx512, 11, Kernel::Dif16);
+    let at = |n: usize| {
+        let plan = ComplexFft::with_tuning(n, &t).unwrap();
+        (plan.kernel().unwrap(), plan.isa())
+    };
+    match isa {
+        Isa::Avx512 => {
+            assert_eq!(at(1 << 10), (Kernel::Dit8, Isa::Avx512), "the avx2 entry");
+            assert_eq!(at(1 << 11), (Kernel::Dif16, Isa::Avx512), "the avx512 entry wins");
+        }
+        Isa::Avx2 => {
+            assert_eq!(at(1 << 10), (Kernel::Dit8, Isa::Avx2));
+            assert_eq!(at(1 << 11), (Kernel::Dit4, Isa::Avx2), "an avx512 entry is not used");
+        }
+        _ => assert_eq!(at(1 << 10), (Kernel::default_for_isa(1 << 10, isa), isa)),
+    }
+    let n = 1 << 10;
+    let plan = ComplexFft::with_tuning(n, &t).unwrap();
+    let x: Vec<Complex> = (0..n).map(|i| Complex::new((i as f64 * 0.7).cos(), (i as f64 * 0.3).sin())).collect();
+    let mut y = x.clone();
+    let mut scratch = vec![Complex::default(); plan.scratch_len()];
+    plan.process(&mut y, &mut scratch, Direction::Forward, Scale::None).unwrap();
+    for k in [0, 1, 77, n - 1] {
+        let want = x.iter().enumerate().fold(Complex::default(), |acc, (j, &v)| {
+            acc + v * Complex::expj(-2.0 * std::f64::consts::PI * ((j * k) % n) as f64 / n as f64)
+        });
+        assert!((y[k] - want).abs() < 1e-9 * n as f64, "k={k}");
+    }
+}
+
 /// The plan of an `avx2fma` entry gives the direct sum in both directions.
 #[test]
 fn with_tuning_uses_an_avx2fma_entry_where_the_cpu_has_fma() {

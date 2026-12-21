@@ -38,6 +38,8 @@ mod two_mixed;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
+mod avx512;
+#[cfg(target_arch = "x86_64")]
 mod sse2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
@@ -135,8 +137,10 @@ impl std::error::Error for Error {}
 /// feature NEON, which every AArch64 CPU has; `Avx2` needs
 /// the CPU feature AVX2, found at run time (D17), and gives the same result as `Scalar` bit for
 /// bit. `Avx2Fma` needs AVX2 and FMA and uses a fused multiply-add in the complex multiplication
-/// (D24): its result differs from the others in the last bits, by rounding. Kernels without an
-/// AVX2 form (`Kernel::has_avx2`) run their scalar stages under any of them.
+/// (D24): its result differs from the others in the last bits, by rounding. `Avx512` (PLN-8, D153)
+/// needs AVX2 and the AVX-512 subsets F, DQ and VL: the stages of `Avx2` compiled with AVX-512
+/// enabled (EVEX encoding, 32 vector registers), with the same result as `Scalar` bit for bit.
+/// Kernels without an AVX2 form (`Kernel::has_avx2`) run their scalar stages under any of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Isa {
     Scalar,
@@ -144,22 +148,37 @@ pub enum Isa {
     Neon,
     Avx2,
     Avx2Fma,
+    Avx512,
 }
 
 impl Isa {
     /// Every instruction set, scalar first.
-    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Sse2, Isa::Neon, Isa::Avx2, Isa::Avx2Fma];
+    pub const ALL: &'static [Isa] = &[Isa::Scalar, Isa::Sse2, Isa::Neon, Isa::Avx2, Isa::Avx2Fma, Isa::Avx512];
 
-    /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit: `Avx2`,
-    /// else `Sse2` (D40), else `Scalar`. `Avx2Fma` is chosen only by asking for it (D24), and
-    /// `Neon` is not chosen yet (D34).
-    pub fn detect() -> Isa {
-        Isa::choose(Isa::Avx2.is_available(), Isa::Sse2.is_available())
+    /// Whether the plan runs the stages of `avx2.rs` (`Avx2`, `Avx2Fma` and `Avx512`): the same classes,
+    /// tables and paths, in one of the three modules compiled from them.
+    pub(crate) fn has_avx2_stages(self) -> bool {
+        matches!(self, Isa::Avx2 | Isa::Avx2Fma | Isa::Avx512)
     }
 
-    /// The choice of `detect` for a CPU that has AVX2 or not, SSE2 or not.
-    fn choose(avx2: bool, sse2: bool) -> Isa {
-        if avx2 {
+    /// Whether the plan's stages give the bits of `Scalar` with AVX2 (`Avx2`, `Avx512`): the paths that
+    /// exist only in the plain form (mixed radices, the mixed two-phase transform) run under them.
+    pub(crate) fn has_plain_avx2(self) -> bool {
+        matches!(self, Isa::Avx2 | Isa::Avx512)
+    }
+
+    /// The best instruction set of this CPU that gives the result of `Scalar` bit for bit: `Avx512`
+    /// (D155), else `Avx2`, else `Sse2` (D40), else `Scalar`. `Avx2Fma` is chosen only by asking for it
+    /// (D24), and `Neon` is not chosen yet (D34).
+    pub fn detect() -> Isa {
+        Isa::choose(Isa::Avx512.is_available(), Isa::Avx2.is_available(), Isa::Sse2.is_available())
+    }
+
+    /// The choice of `detect` for a CPU that has AVX-512 (with AVX2) or not, AVX2 or not, SSE2 or not.
+    fn choose(avx512: bool, avx2: bool, sse2: bool) -> Isa {
+        if avx512 && avx2 {
+            Isa::Avx512
+        } else if avx2 {
             Isa::Avx2
         } else if sse2 {
             Isa::Sse2
@@ -180,12 +199,19 @@ impl Isa {
             Isa::Avx2Fma => {
                 std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
             }
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx512 => {
+                std::arch::is_x86_feature_detected!("avx2")
+                    && std::arch::is_x86_feature_detected!("avx512f")
+                    && std::arch::is_x86_feature_detected!("avx512dq")
+                    && std::arch::is_x86_feature_detected!("avx512vl")
+            }
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => std::arch::is_aarch64_feature_detected!("neon"),
             #[cfg(not(target_arch = "aarch64"))]
             Isa::Neon => false,
             #[cfg(not(target_arch = "x86_64"))]
-            Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma => false,
+            Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma | Isa::Avx512 => false,
         }
     }
 }
@@ -249,14 +275,20 @@ impl Kernel {
     /// scalar stages (B6) and for the longer lengths. SSE2 follows the same rule (D40, B26). With AVX2,
     /// 2^6 and 2^9 take `Dif8` and 2^7 `Dif16`, whose first stages have a table of their own there (D119,
     /// B72; D120, B73).
+    ///
+    /// `Avx512` takes `Dif8` from 2^6, whose middle stages have a 512-bit form there (D154, B102), except
+    /// at 2^7, where `Dif16` with its one-function transform (`dif16_128`, D138) is faster (D155, B103).
     pub fn default_for_isa(n: usize, isa: Isa) -> Kernel {
-        if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && matches!(n, 64 | 512) {
+        if isa == Isa::Avx512 && n >= 64 && n != 128 {
             return Kernel::Dif8;
         }
-        if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n == 128 {
+        if isa.has_avx2_stages() && matches!(n, 64 | 512) {
+            return Kernel::Dif8;
+        }
+        if isa.has_avx2_stages() && n == 128 {
             return Kernel::Dif16;
         }
-        if matches!(isa, Isa::Sse2 | Isa::Avx2 | Isa::Avx2Fma) && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
+        if (isa == Isa::Sse2 || isa.has_avx2_stages()) && n <= 1 << 19 { Kernel::Dif4 } else { Kernel::Dif8 }
     }
 
     /// Whether the class has stages in AVX2 form: every class has (D17 to D27). Some stages stay
@@ -314,19 +346,31 @@ macro_rules! scaled {
 }
 
 /// Calls the AVX2 form of a stage in the module of the plan's instruction set (`avx2::plain` for
-/// `Isa::Avx2`, `avx2::fused` for `Isa::Avx2Fma`) and returns, when `$cond` holds and the plan has
+/// `Isa::Avx2`, `avx2::fused` for `Isa::Avx2Fma`, `avx2::evex` for `Isa::Avx512`) and returns, when `$cond` holds and the plan has
 /// one of them; otherwise it does nothing.
 #[cfg(target_arch = "x86_64")]
 macro_rules! avx2_stage {
     ($plan:ident, $cond:expr, $f:ident $(::<$g:ident>)? ($($arg:expr),*)) => {
         if $cond {
-            // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if `with_kernel_isa` found the
-            // CPU features of that instruction set.
+            // SAFETY: a plan has `Isa::Avx2`, `Isa::Avx2Fma` or `Isa::Avx512` only if `with_kernel_isa`
+            // found the CPU features of that instruction set.
             match $plan.isa {
                 Isa::Avx2 => return unsafe { avx2::plain::$f$(::<$g>)?($($arg),*) },
                 Isa::Avx2Fma => return unsafe { avx2::fused::$f$(::<$g>)?($($arg),*) },
+                Isa::Avx512 => return unsafe { avx2::evex::$f$(::<$g>)?($($arg),*) },
                 Isa::Scalar | Isa::Sse2 | Isa::Neon => {}
             }
+        }
+    };
+}
+
+/// The same for the 512-bit form of a stage (`Isa::Avx512`, D154), tried before its AVX2 form.
+#[cfg(target_arch = "x86_64")]
+macro_rules! avx512_stage {
+    ($plan:ident, $cond:expr, $f:ident $(::<$g:ident>)? ($($arg:expr),*)) => {
+        if $cond && $plan.isa == Isa::Avx512 {
+            // SAFETY: a plan has `Isa::Avx512` only if `with_kernel_isa` found the CPU features.
+            return unsafe { avx512::$f$(::<$g>)?($($arg),*) };
         }
     };
 }
@@ -402,7 +446,7 @@ impl ComplexFft {
     /// inner plan and the parts of the mixed and two-phase plans.
     pub fn new(n: usize) -> Result<Self, Error> {
         Self::new_with(n, |n, isa| {
-            if matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n == 1 << 15 { Kernel::Dif8 } else { Kernel::default_for_isa(n, isa) }
+            if isa.has_avx2_stages() && n == 1 << 15 { Kernel::Dif8 } else { Kernel::default_for_isa(n, isa) }
         })
     }
 
@@ -419,7 +463,7 @@ impl ComplexFft {
         let isa = Isa::detect();
         let mut plan = Self::with_kernel_isa(n, class(n, isa), isa)?;
         plan.small_simd = cfg!(target_arch = "x86_64")
-            && matches!(plan.isa, Isa::Avx2 | Isa::Avx2Fma)
+            && plan.isa.has_avx2_stages()
             && (matches!(n, 16 | 32)
                 || n == 64 && plan.kernel == Kernel::Dif8 && !plan.first.is_empty()
                 || n == 128 && plan.kernel == Kernel::Dif16 && !plan.first.is_empty());
@@ -451,8 +495,7 @@ impl ComplexFft {
         };
         // AVX2, else SSE2 (D65), else scalar stages; NEON is not chosen (D34, D65)
         let isa = match Isa::detect() {
-            Isa::Avx2 => Isa::Avx2,
-            Isa::Sse2 => Isa::Sse2,
+            isa @ (Isa::Avx2 | Isa::Avx512 | Isa::Sse2) => isa,
             _ => Isa::Scalar,
         };
         Ok(Self::mixed_plan(n, radices, isa))
@@ -502,7 +545,7 @@ impl ComplexFft {
             Kernel::Dif16 => 16,
             _ => return None,
         };
-        (matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && (2 * r..=Self::FIRST_TABLE_MAX).contains(&n)).then_some(r)
+        (isa.has_avx2_stages() && (2 * r..=Self::FIRST_TABLE_MAX).contains(&n)).then_some(r)
     }
 
     pub fn with_kernel(n: usize, kernel: Kernel) -> Result<Self, Error> {
@@ -554,7 +597,9 @@ impl ComplexFft {
         false
     }
 
-    /// Plan for `n` with the class that `tuning` names for the length on `Isa::detect()`; where the
+    /// Plan for `n` with the class that `tuning` names for the length on `Isa::detect()`; with `Avx512`,
+    /// where the table has no `avx512` entry, the class of its `avx2` entry on `Avx512` (D155: the same
+    /// classes, and the tables written before the set existed keep working, as C++ D93 does); where the
     /// table has none, with its `avx2fma` entry for the length if the CPU has AVX2 and FMA (D130: a
     /// table written with `ffttune --isa avx2fma` opts in to the fused multiply-add, which `detect`
     /// never chooses, D24); else the default class (`Kernel::default_for_isa`) on `Isa::detect()`. A
@@ -565,6 +610,11 @@ impl ComplexFft {
         }
         let isa = Isa::detect();
         if let Some(kernel) = tuning.kernel(isa, n) {
+            return Self::with_kernel_isa(n, kernel, isa);
+        }
+        if isa == Isa::Avx512
+            && let Some(kernel) = tuning.kernel(Isa::Avx2, n)
+        {
             return Self::with_kernel_isa(n, kernel, isa);
         }
         if Isa::Avx2Fma.is_available()
@@ -630,7 +680,7 @@ impl ComplexFft {
     pub fn with_threads_from(mut self, threads: usize, min_len: usize) -> Self {
         if !self.radices.is_empty() {
             // a length that is not a power of two: one thread, whatever `threads` (D60)
-            self.two_mixed = (threads >= 1 && self.n >= min_len && self.isa == Isa::Avx2)
+            self.two_mixed = (threads >= 1 && self.n >= min_len && self.isa.has_plain_avx2())
                 .then(|| two_mixed::TwoPhaseMixed::new(self.n).map(Box::new))
                 .flatten();
             return self;
@@ -867,7 +917,7 @@ impl ComplexFft {
         debug_assert!(src.is_none_or(|s| s.len() == self.n) && (src.is_none() || self.n >= 64));
         macro_rules! go {
             ($m:ident) => {
-                // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if the CPU has the features; `sp`, if
+                // SAFETY: a plan has `Isa::Avx2`, `Avx2Fma` or `Avx512` only if the CPU has the features; `sp`, if
                 // given, is `src`, a slice of `n` values that the borrow rules keep apart from `x`.
                 unsafe {
                     let sp = src.map(|s| s.as_ptr());
@@ -887,6 +937,7 @@ impl ComplexFft {
         }
         match self.isa {
             Isa::Avx2 => go!(plain),
+            Isa::Avx512 => go!(evex),
             _ => go!(fused),
         }
     }
@@ -1316,6 +1367,7 @@ impl ComplexFft {
             sse2_stage!(self, true, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, n == 8 && s >= 2, radix8_last::<SCALE>(src, dst, s, inverse, k));
             avx2_stage!(self, s == 1 && !SCALE && self.n >= 16 && n == self.n, radix8_first(src, dst, &self.twiddle, &self.first, inverse));
+            avx512_stage!(self, s >= 4 && n >= 16, radix8_mid::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, s >= 4 && n >= 16, radix8_mid::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
             avx2_stage!(self, self.n >= 16, radix8_stage::<SCALE>(src, dst, &self.twiddle, n, s, inverse, k));
         }
@@ -1407,8 +1459,8 @@ impl ComplexFft {
             4 | 8 if s >= 2 && (n == 4 || radix >= 8) => {
                 macro_rules! go {
                     ($m:ident) => {
-                        // SAFETY: a plan has `Isa::Avx2` or `Isa::Avx2Fma` only if `with_kernel_isa` found
-                        // the CPU features of that instruction set.
+                        // SAFETY: a plan has `Isa::Avx2`, `Avx2Fma` or `Avx512` only if `with_kernel_isa`
+                        // found the CPU features of that instruction set.
                         unsafe {
                             match (n, factor) {
                                 (4, None) => avx2::$m::radix4_last_in_place::<false>(x, s, inverse, 1.0),
@@ -1422,6 +1474,7 @@ impl ComplexFft {
                 match self.isa {
                     Isa::Avx2 => go!(plain),
                     Isa::Avx2Fma => go!(fused),
+                    Isa::Avx512 => go!(evex),
                     Isa::Scalar | Isa::Sse2 | Isa::Neon => return false,
                 }
                 true
@@ -1604,12 +1657,12 @@ mod tests {
     /// `(r - 1) (n / R + FIRST_PAD) + t` (`R` the radix) and is empty otherwise.
     #[test]
     fn the_first_stage_table_is_filled_where_its_stage_runs() {
-        for isa in [Isa::Avx2, Isa::Avx2Fma, Isa::Sse2, Isa::Scalar].into_iter().filter(|i| i.is_available()) {
+        for isa in [Isa::Avx2, Isa::Avx2Fma, Isa::Avx512, Isa::Sse2, Isa::Scalar].into_iter().filter(|i| i.is_available()) {
             for log2 in 3..=17 {
                 let n = 1usize << log2;
                 for kernel in [Kernel::Dif4, Kernel::Dif8, Kernel::Dif16, Kernel::Dit8, Kernel::Dit16] {
                     let plan = ComplexFft::with_kernel_isa(n, kernel, isa).unwrap();
-                    let avx2 = matches!(isa, Isa::Avx2 | Isa::Avx2Fma) && n <= ComplexFft::FIRST_TABLE_MAX;
+                    let avx2 = isa.has_avx2_stages() && n <= ComplexFft::FIRST_TABLE_MAX;
                     let radix = match kernel {
                         Kernel::Dif8 if avx2 && n >= 16 => 8,
                         Kernel::Dif16 if avx2 && n >= 32 => 16,
@@ -1633,11 +1686,13 @@ mod tests {
     /// `detect` takes the best set that the CPU has (D40): the choice for the four combinations of
     /// AVX2 and SSE2, so that the CPU without AVX2 is tested on a machine that has it.
     #[test]
-    fn detect_chooses_avx2_then_sse2_then_scalar() {
-        assert_eq!(Isa::choose(true, true), Isa::Avx2);
-        assert_eq!(Isa::choose(true, false), Isa::Avx2);
-        assert_eq!(Isa::choose(false, true), Isa::Sse2);
-        assert_eq!(Isa::choose(false, false), Isa::Scalar);
+    fn detect_chooses_avx512_then_avx2_then_sse2_then_scalar() {
+        assert_eq!(Isa::choose(true, true, true), Isa::Avx512);
+        assert_eq!(Isa::choose(true, false, true), Isa::Sse2, "AVX-512 without AVX2 is not the set");
+        assert_eq!(Isa::choose(false, true, true), Isa::Avx2);
+        assert_eq!(Isa::choose(false, true, false), Isa::Avx2);
+        assert_eq!(Isa::choose(false, false, true), Isa::Sse2);
+        assert_eq!(Isa::choose(false, false, false), Isa::Scalar);
     }
 
     /// `process_from` gives the bits of `process` on a copy, leaves the source alone, and does not

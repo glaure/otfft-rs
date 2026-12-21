@@ -86,7 +86,8 @@ fn forward_then_inverse_returns_the_signal() {
 fn a_mixed_plan_has_no_class_and_the_class_functions_refuse_it() {
     let plan = ComplexFft::new(12).unwrap();
     assert_eq!(plan.kernel(), None);
-    assert!(matches!(plan.isa(), Isa::Scalar | Isa::Avx2));
+    assert!(matches!(plan.isa(), Isa::Scalar | Isa::Sse2 | Isa::Avx2 | Isa::Avx512));
+    assert_eq!(plan.isa(), Isa::detect());
     assert_eq!(
         ComplexFft::with_kernel(12, otfft_rs::Kernel::Dif4).unwrap_err(),
         Error::UnsupportedLength(12)
@@ -133,7 +134,7 @@ fn every_instruction_set_gives_the_scalar_bits_for_a_mixed_length() {
                     let want = Complex::new(want.re * factor, want.im * factor);
                     assert!((scalar[k] - want).abs() < 1e-9 * n as f64 * factor.max(1e-3), "n={n} k={k} {dir:?}");
                 }
-                for isa in [Isa::Sse2, Isa::Neon, Isa::Avx2] {
+                for isa in [Isa::Sse2, Isa::Neon, Isa::Avx2, Isa::Avx512] {
                     if isa.is_available() {
                         assert_eq!(bits(&run(isa)), bits(&scalar), "{isa:?} n={n} {dir:?} {scale:?}");
                     }

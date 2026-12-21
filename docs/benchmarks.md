@@ -3284,3 +3284,103 @@ B101: tight streamed stores in the two-phase transform from 2^21 (D151)
     2^22 on 2 and 3 threads 0.92x of `main`'s time, against the C++ library 0.99x and 1.01x (1.07x and 1.09x before); every cell at 2^21 and 2^22 0.87x to 1.04x of the C++ time. A first check of three rounds with `thread_one.rs` (`quick.csv`) gave 0.92x to 0.99x on 1 to 24 threads, 1.01x at 2^22 on 12 threads.
 *   **What is left at 2^22** (2 threads, `perf record`, cycles a call): the copies and twiddles of our pass about 159 M against about 161 M for the C++ pass; the tile transforms about 75 M against 63 M, the gap of the stages themselves (B96). `Dif8` and `Dif16` tiles took 1.07x to 1.30x of `Dif4`'s time at 2^22 on 2 to 4 threads (three rounds of `thread_one.rs` with `TILE`), so the class stays.
 *   **Not claimed:** the real FFT (its half plan from 2^22 runs this path; not measured); the inverse; other machines.
+
+
+B102: `Isa::Avx512`: the AVX2 stages compiled with AVX-512, then 512-bit middle stages of `Dif8` (D153, D154)
+------------------------------------------------------------------------------------------------------------
+*   **Machine and compiler:** AMD Ryzen 9 9950X (Zen 5, 16 cores, AVX-512 F, DQ, BW, VL and more), Ubuntu 26.04.1 LTS, Linux 7.0.0-48, rustc 1.100.0; `main` at 4cb1cf4 with the change. The C++ OTFFT was not built on this machine, so it is not in this entry. Data, probes and summaries are in `docs/benchmark-data/2026-12-21-ryzen9950x-b102/`.
+*   **Commands:** `isa_probe.rs` and `plan_probe.rs` there, built as examples of `otfft-rs` for the run and not kept in `examples/`, on CPU 2 (`taskset -c 2`), forward, `Scale::Unitary` (the probes' loop; the values stay bounded), a `scratch_len()` work space. `isa_probe 5 0.08` times each class with `Avx2` and with `Avx512` in one process, `with_threads(0)`, the order of the two alternating by round, five rounds: `evex.csv` with the stages of D153 only, `radix8_mid.csv` with the 512-bit `radix8_mid` of D154 too; `python3 -I summarize_isa.py FILE`. `plan_probe 5 0.1` times `ComplexFft::new(n)` (the default, `Avx2`) against `ComplexFft::with_isa(n, Avx512).with_threads(1)` and `RealFft::new(n)` (`process_fwd`, `Scale::None`) against `RealFft::with_kernel_isa(n, default_for_isa(n / 2, Avx512), Avx512).with_threads(1)`, with the default class of D154, five rounds (`plans.csv`, `python3 -I summarize_plans.py plans.csv`). Medians.
+*   **Each class, `Avx512` time over `Avx2` time:** the columns of the classes with the stages of D153 alone (`evex.csv`); `Dif8` with the 512-bit middle stages of D154 (`radix8_mid.csv`); and the fastest class on each set in that run, with the ratio of the two.
+
+    | N | Dif4 | Dif8 | Dif16 | Dit4 | Dit8 | Dit16 | `Dif8`, 512-bit | fastest `Avx2`, ns | fastest `Avx512`, ns | ratio |
+    |--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 2^6 | 1.02 | 1.00 | 0.96 | 1.01 | 0.92 | 0.92 | 1.00 | 40 (`Dif8`) | 40 (`Dif8`) | 1.00 |
+    | 2^7 | 1.04 | 0.97 | 0.96 | 1.02 | 0.93 | 0.91 | 0.85 | 96 (`Dif4`) | 84 (`Dif8`) | 0.88 |
+    | 2^8 | 1.00 | 0.98 | 0.97 | 1.01 | 0.97 | 0.86 | 0.84 | 188 (`Dif4`) | 162 (`Dif8`) | 0.87 |
+    | 2^9 | 1.01 | 0.97 | 0.96 | 0.99 | 0.95 | 0.84 | 0.83 | 409 (`Dif8`) | 342 (`Dif8`) | 0.83 |
+    | 2^10 | 1.01 | 0.96 | 0.96 | 1.00 | 0.97 | 0.90 | 0.77 | 878 (`Dif4`) | 797 (`Dif8`) | 0.91 |
+    | 2^11 | 1.01 | 0.94 | 0.96 | 0.99 | 0.97 | 0.91 | 0.78 | 2181 (`Dif4`) | 1791 (`Dif8`) | 0.82 |
+    | 2^12 | 1.00 | 0.94 | 0.96 | 1.00 | 0.95 | 0.88 | 0.82 | 4645 (`Dif4`) | 3944 (`Dif8`) | 0.85 |
+    | 2^13 | 0.99 | 0.93 | 0.96 | 1.00 | 0.97 | 0.91 | 0.77 | 10589 (`Dif4`) | 8739 (`Dif8`) | 0.83 |
+    | 2^14 | 1.00 | 0.94 | 0.95 | 1.00 | 0.97 | 0.91 | 0.79 | 21676 (`Dif4`) | 18315 (`Dif8`) | 0.84 |
+    | 2^15 | 1.00 | 0.94 | 0.96 | 1.00 | 0.96 | 0.91 | 0.84 | 53379 (`Dif8`) | 44829 (`Dif8`) | 0.84 |
+    | 2^16 | 0.99 | 0.94 | 0.98 | 1.01 | 0.96 | 0.89 | 0.82 | 131534 (`Dif8`) | 108150 (`Dif8`) | 0.82 |
+    | 2^17 | 0.99 | 0.95 | 0.95 | 1.00 | 0.97 | 0.90 | 0.88 | 273741 (`Dif8`) | 240440 (`Dif8`) | 0.88 |
+    | 2^18 | 0.99 | 0.95 | 0.96 | 1.00 | 0.97 | 0.90 | 0.88 | 555789 (`Dif8`) | 489472 (`Dif8`) | 0.88 |
+    | 2^19 | 0.99 | 0.94 | 0.91 | 1.00 | 0.97 | 0.91 | 0.92 | 1335147 (`Dif8`) | 1226473 (`Dif8`) | 0.92 |
+    | 2^20 | 0.99 | 0.94 | 0.87 | 0.98 | 1.01 | 0.89 | 0.96 | 5546898 (`Dif8`) | 5300558 (`Dif8`) | 0.96 |
+    | 2^21 | 1.00 | 0.99 | 0.86 | 0.98 | 1.02 | 0.94 | 0.98 | 16860579 (`Dif8`) | 16460570 (`Dif8`) | 0.98 |
+    | 2^22 | 1.02 | 0.99 | 0.85 | 1.00 | 1.02 | 0.95 | 0.97 | 41568379 (`Dif8`) | 40436629 (`Dif8`) | 0.97 |
+
+    With D153 alone the classes with radix-8 and radix-16 butterflies gain (0.84x to 0.99x, `Dit8` 0.92x to 1.02x), `Dif4` and `Dit4` do not (0.98x to 1.04x). The 512-bit middle stages take `Dif8` to 0.77x to 0.88x from 2^7 to 2^18 and 0.92x to 0.98x from 2^19, where the transform waits for memory. On `Avx512`, `Dif8` is the fastest class at every length; the next took at least 1.07x of its time (`Dit8` at 2^22; `radix8_mid.csv`).
+*   **The plans a caller gets:** `ComplexFft::new` against the plan with `Avx512` and its default class `Dif8`, and the same for the real FFT.
+
+    | N | complex new, ns | complex avx512, ns | avx512 / new | real new, ns | real avx512, ns | avx512 / new |
+    |--|--:|--:|--:|--:|--:|--:|
+    | 2^6 | 36 | 40 | 1.13 | 51 | 51 | 1.00 |
+    | 2^7 | 88 | 86 | 0.98 | 57 | 62 | 1.09 |
+    | 2^8 | 188 | 160 | 0.85 | 120 | 125 | 1.04 |
+    | 2^9 | 404 | 339 | 0.84 | 250 | 233 | 0.93 |
+    | 2^10 | 896 | 793 | 0.88 | 547 | 473 | 0.86 |
+    | 2^11 | 2415 | 1668 | 0.69 | 1172 | 1063 | 0.91 |
+    | 2^12 | 4906 | 3824 | 0.78 | 2732 | 2353 | 0.86 |
+    | 2^13 | 10902 | 8628 | 0.79 | 5723 | 4976 | 0.87 |
+    | 2^14 | 21330 | 18132 | 0.85 | 12515 | 11572 | 0.92 |
+    | 2^15 | 53670 | 45021 | 0.84 | 28109 | 24209 | 0.86 |
+    | 2^16 | 153128 | 129539 | 0.85 | 78116 | 56981 | 0.73 |
+    | 2^17 | 342326 | 294873 | 0.86 | 183076 | 147806 | 0.81 |
+    | 2^18 | 577493 | 506112 | 0.88 | 336793 | 345002 | 1.02 |
+    | 2^19 | 2578672 | 2404532 | 0.93 | 672610 | 630682 | 0.94 |
+    | 2^20 | 6908472 | 6729824 | 0.97 | 3304684 | 3153212 | 0.95 |
+    | 2^21 | 11774330 | 11337061 | 0.96 | 8466283 | 8732645 | 1.03 |
+    | 2^22 | 25628644 | 23703310 | 0.92 | 14538149 | 13619566 | 0.94 |
+
+    Complex 0.69x to 0.88x from 2^8 to 2^18 and 0.92x to 0.97x from 2^19. At 2^6 and 2^7 the comparison is not of the same plan: `new` runs 64 and 128 values in one function (D138), which `with_isa` does not set up, so those two rows say nothing about the stages. The real FFT 0.73x to 0.95x at most lengths and 1.02x to 1.09x at 2^7, 2^8, 2^18 and 2^21.
+*   **Not claimed:** the C++ library on this machine (neither its AVX2 nor its AVX-512 backend); the inverse; more than one thread; other CPUs, in particular those that lower their clock for 512-bit work; why the real FFT loses at 2^18 and 2^21.
+
+
+B103: `ComplexFft::new` and `RealFft::new` with `detect()` choosing `Avx512` (D155)
+-----------------------------------------------------------------------------------
+*   **Machine and compiler:** as B102 (Ryzen 9 9950X, Ubuntu 26.04.1 LTS, rustc 1.100.0). `main` at 4cb1cf4 (`detect()` gives `Avx2`) against the change (`detect()` gives `Avx512`, D153 to D155). Data, probe and `summarize.py` are in `docs/benchmark-data/2026-12-21-ryzen9950x-b103/`.
+*   **Command:** `new_probe.rs` there, built as an example of each tree (`main` from `git archive 4cb1cf4`) and not kept in `examples/`; `new_probe LABEL 0.1` times `ComplexFft::new(n)` (forward, `Scale::Unitary`, `scratch_len()` work space) and `RealFft::new(n)` (`process_fwd`, `Scale::None`), one thread from 2^4 to 2^22 and `with_threads(t)` for 4 and 16 threads from 2^16, unpinned; the two builds alternate, the first by round, five rounds; `python3 -I summarize.py new.csv` (medians). `new-dif8-at-128.csv` is the same run with `Dif8` as `Avx512`'s class at 2^7; `n128.csv` compares the two classes there, seven rounds alternating (`Dif16` 0.94x of `Dif8`'s time complex, 0.98x real; 2^6 and 2^8 1.00x to 1.01x).
+*   **Result (`new.csv`):**
+
+    | N | threads | complex main, ns | complex change, ns | change / main | real main, ns | real change, ns | change / main |
+    |--|--:|--:|--:|--:|--:|--:|--:|
+    | 2^4 | 1 | 12 | 10 | 0.88 | 15 | 15 | 0.99 |
+    | 2^5 | 1 | 20 | 16 | 0.82 | 19 | 20 | 1.03 |
+    | 2^6 | 1 | 36 | 36 | 1.01 | 43 | 37 | 0.87 |
+    | 2^7 | 1 | 83 | 82 | 0.99 | 57 | 55 | 0.97 |
+    | 2^8 | 1 | 198 | 159 | 0.80 | 122 | 120 | 0.99 |
+    | 2^9 | 1 | 406 | 342 | 0.84 | 246 | 231 | 0.94 |
+    | 2^10 | 1 | 895 | 784 | 0.88 | 526 | 464 | 0.88 |
+    | 2^11 | 1 | 2351 | 1673 | 0.71 | 1164 | 1048 | 0.90 |
+    | 2^12 | 1 | 4765 | 3658 | 0.77 | 2810 | 2286 | 0.81 |
+    | 2^13 | 1 | 10782 | 8174 | 0.76 | 5949 | 5224 | 0.88 |
+    | 2^14 | 1 | 21891 | 18184 | 0.83 | 12849 | 11450 | 0.89 |
+    | 2^15 | 1 | 53480 | 44766 | 0.84 | 27475 | 23917 | 0.87 |
+    | 2^16 | 1 | 152188 | 128568 | 0.84 | 75524 | 53371 | 0.71 |
+    | 2^17 | 1 | 284014 | 260061 | 0.92 | 171249 | 135788 | 0.79 |
+    | 2^18 | 1 | 638500 | 492706 | 0.77 | 329011 | 291870 | 0.89 |
+    | 2^19 | 1 | 2630924 | 2518014 | 0.96 | 651516 | 634000 | 0.97 |
+    | 2^20 | 1 | 7083317 | 6844530 | 0.97 | 3180676 | 3062479 | 0.96 |
+    | 2^21 | 1 | 11824123 | 11269447 | 0.95 | 8293606 | 8301118 | 1.00 |
+    | 2^22 | 1 | 25819153 | 22167225 | 0.86 | 14037851 | 13929330 | 0.99 |
+    | 2^16 | 4 | 120495 | 117485 | 0.98 | 72967 | 54147 | 0.74 |
+    | 2^17 | 4 | 308862 | 232757 | 0.75 | 169393 | 133171 | 0.79 |
+    | 2^18 | 4 | 470342 | 428719 | 0.91 | 328364 | 292267 | 0.89 |
+    | 2^19 | 4 | 1031257 | 994972 | 0.96 | 574801 | 547915 | 0.95 |
+    | 2^20 | 4 | 1353300 | 1314563 | 0.97 | 1142411 | 1106893 | 0.97 |
+    | 2^21 | 4 | 6085250 | 5901620 | 0.97 | 2119928 | 1995119 | 0.94 |
+    | 2^22 | 4 | 12172491 | 11754475 | 0.97 | 7263087 | 7143758 | 0.98 |
+    | 2^16 | 16 | 48779 | 47528 | 0.97 | 75684 | 59908 | 0.79 |
+    | 2^17 | 16 | 137712 | 134992 | 0.98 | 176015 | 134988 | 0.77 |
+    | 2^18 | 16 | 180349 | 167329 | 0.93 | 178008 | 174552 | 0.98 |
+    | 2^19 | 16 | 545460 | 527031 | 0.97 | 341287 | 331073 | 0.97 |
+    | 2^20 | 16 | 662987 | 647366 | 0.98 | 689367 | 675911 | 0.98 |
+    | 2^21 | 16 | 4524044 | 4503024 | 1.00 | 1384420 | 1366878 | 0.99 |
+    | 2^22 | 16 | 9386356 | 9191616 | 0.98 | 5577352 | 5663169 | 1.02 |
+
+    One thread: complex 0.71x to 0.88x from 2^8 to 2^18, 0.86x to 0.97x from 2^19, 0.82x and 0.88x at 2^4 and 2^5, 0.99x to 1.01x at 2^6 and 2^7; real 0.71x to 0.99x, 1.00x at 2^21 and 1.03x at 2^5. On 4 and 16 threads 0.74x to 1.00x, real 2^22 on 16 threads 1.02x. In `new-dif8-at-128.csv` real 2^5 was 0.98x and real 2^22 on 16 threads 0.98x.
+*   **Not claimed:** the C++ library on this machine; the inverse; the DCT and lengths that are not powers of two; other CPUs.
+
